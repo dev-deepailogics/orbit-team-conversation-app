@@ -36,6 +36,11 @@ enum NotificationType {
   THREAD_REPLY
   HUDDLE_INVITE
   SYSTEM
+  TEST_ASSIGNED
+  DEFECT_ASSIGNED
+  TEST_FAILED
+  RELEASE_APPROVAL_REQUESTED
+  RELEASE_APPROVED
 }
 
 enum SystemRole {
@@ -91,6 +96,20 @@ model User {
   ticketComments    TicketComment[]
   identities        UserIdentity[]
   createdCanvases   Canvas[]          @relation("CanvasCreator")
+
+  // QA module
+  projectMemberRoles      ProjectMemberRole[] @relation("ProjectMemberRoles")
+  auditLogs               AuditLog[]          @relation("AuditActor")
+  createdReleases         Release[]           @relation("ReleaseCreator")
+  createdTestCases        TestCase[]          @relation("TestCaseCreator")
+  createdTestCaseVersions TestCaseVersion[]   @relation("TestCaseVersionCreator")
+  createdTestSuites       TestSuite[]         @relation("TestSuiteCreator")
+  ownedTestPlans          TestPlan[]          @relation("TestPlanOwner")
+  createdTestPlans        TestPlan[]          @relation("TestPlanCreator")
+  createdTestCycles       TestCycle[]         @relation("TestCycleCreator")
+  assignedTestRuns        TestRun[]           @relation("TestRunAssignee")
+  executedTestRuns        TestRun[]           @relation("TestRunExecutor")
+  releaseApprovals        ReleaseApproval[]   @relation("ReleaseApprover")
 
   @@index([email])
   @@index([username])
@@ -251,15 +270,29 @@ model Attachment {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
+  // QA module: evidence on tickets, test cases, runs and failed steps
+  ticketId         String?
+  testCaseId       String?
+  testRunId        String?
+  testStepResultId String?
+
   workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   channel         Channel?  @relation(fields: [channelId], references: [id], onDelete: SetNull)
   message         Message?  @relation(fields: [messageId], references: [id], onDelete: Cascade)
   uploader        User?     @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+  ticket         Ticket?         @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  testCase       TestCase?       @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+  testRun        TestRun?        @relation(fields: [testRunId], references: [id], onDelete: Cascade)
+  testStepResult TestStepResult? @relation(fields: [testStepResultId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, isDeleted])
   @@index([channelId, isDeleted])
   @@index([messageId])
   @@index([uploaderId])
+  @@index([ticketId])
+  @@index([testCaseId])
+  @@index([testRunId])
+  @@index([testStepResultId])
 }
 
 model Reaction {
@@ -398,6 +431,9 @@ model Project {
   clientUsername    String?
   clientEmail       String?
 
+  // QA module: next number for test case keys (TC-1, TC-2 ...)
+  testCaseCounter Int @default(0)
+
   workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   creator     User            @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: Cascade)
   notificationChannel Channel?  @relation("ProjectNotificationChannel", fields: [notificationChannelId], references: [id], onDelete: SetNull)
@@ -405,6 +441,17 @@ model Project {
   tickets     Ticket[]
   documents   ProjectDocument[]
   canvases    Canvas[]
+
+  // QA module
+  memberRoles   ProjectMemberRole[]
+  auditLogs     AuditLog[]
+  sprints       Sprint[]
+  releases      Release[]
+  testFolders   TestFolder[]
+  testCases     TestCase[]
+  testSuites    TestSuite[]
+  testPlans     TestPlan[]
+  evidenceLinks EvidenceLink[]
 
   @@index([workspaceId])
   @@index([createdById])
@@ -417,6 +464,8 @@ model ProjectColumn {
   name       String
   color      String?  @default("#6B7280")
   orderIndex Int      @default(0)
+  // Whether tickets in this column count as open or done (used by QA reports)
+  category   ColumnCategory @default(TODO)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -459,15 +508,39 @@ model Ticket {
   loom        String?
   status      String?
 
+  // QA module
+  type       TicketType      @default(TASK)
+  severity   DefectSeverity? // DEFECT tickets only
+  parentId   String? // story -> epic
+  sprintId   String?
+  releaseId  String?
+  resolvedAt DateTime? // set when moved into a DONE column
+
   project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
   column      ProjectColumn  @relation(fields: [columnId], references: [id], onDelete: Cascade)
   creator     User           @relation("TicketCreator", fields: [createdById], references: [id], onDelete: Cascade)
   assignee    User?          @relation("TicketAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   comments    TicketComment[]
 
+  // QA module
+  parent        Ticket?          @relation("TicketHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children      Ticket[]         @relation("TicketHierarchy")
+  sprint        Sprint?          @relation(fields: [sprintId], references: [id], onDelete: SetNull)
+  release       Release?         @relation(fields: [releaseId], references: [id], onDelete: SetNull)
+  testCaseLinks TicketTestCase[]
+  runDefects    TestRunDefect[]
+  linksFrom     TicketLink[]     @relation("TicketLinkSource")
+  linksTo       TicketLink[]     @relation("TicketLinkTarget")
+  attachments   Attachment[]
+  evidenceLinks EvidenceLink[]
+
   @@index([projectId])
   @@index([columnId, orderIndex])
   @@index([assigneeId])
+  @@index([projectId, type])
+  @@index([sprintId])
+  @@index([releaseId])
+  @@index([parentId])
 }
 
 model ProjectDocument {
@@ -511,7 +584,6 @@ model ProjectDocumentShare {
   @@index([documentId])
   @@index([userId])
 }
-
 
 model PushSubscription {
   id        String   @id @default(uuid())
@@ -565,7 +637,6 @@ model AvailabilityBreak {
 
   @@index([availabilityId])
 }
-
 
 model TicketComment {
   id            String    @id @default(uuid())
@@ -665,4 +736,515 @@ model Canvas {
   @@index([workspaceId])
   @@index([channelId])
   @@index([projectId])
+}
+
+// ==========================================
+// QA / Testing module (SOW section 13)
+// Tickets act as requirements; test cases, runs and defects live in the
+// same project and share its permissions and notifications.
+// ==========================================
+
+enum TicketType {
+  EPIC
+  STORY
+  TASK
+  DEFECT
+}
+
+enum DefectSeverity {
+  CRITICAL
+  MAJOR
+  MINOR
+  TRIVIAL
+}
+
+enum ColumnCategory {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum ProjectRole {
+  MANAGER
+  QA_LEAD
+  TESTER
+  DEVELOPER
+  VIEWER
+}
+
+enum SprintStatus {
+  PLANNED
+  ACTIVE
+  CLOSED
+}
+
+enum ReleaseStatus {
+  PLANNED
+  IN_QA
+  READY
+  APPROVED
+  RELEASED
+}
+
+enum TestCaseStatus {
+  DRAFT
+  READY
+  DEPRECATED
+}
+
+enum TestPlanStatus {
+  DRAFT
+  ACTIVE
+  COMPLETED
+  ARCHIVED
+}
+
+enum TestCycleStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum TestRunStatus {
+  NOT_RUN
+  IN_PROGRESS
+  PASSED
+  FAILED
+  BLOCKED
+  SKIPPED
+}
+
+enum StepResultStatus {
+  NOT_RUN
+  PASS
+  FAIL
+  BLOCKED
+}
+
+enum TicketLinkType {
+  DEFECT_OF
+  BLOCKS
+  RELATES
+  DUPLICATES
+}
+
+enum EvidenceKind {
+  BUILD
+  DEPLOYMENT
+  LOG
+  OTHER
+}
+
+enum GateMetric {
+  MIN_PASS_RATE
+  MAX_OPEN_DEFECTS
+  MIN_COVERAGE
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+}
+
+enum AuditEntity {
+  TICKET
+  TEST_CASE
+  TEST_SUITE
+  TEST_PLAN
+  TEST_CYCLE
+  TEST_RUN
+  SPRINT
+  RELEASE
+  QUALITY_GATE
+  PROJECT_MEMBER
+}
+
+enum AuditAction {
+  CREATED
+  UPDATED
+  STATUS_CHANGED
+  DELETED
+  APPROVED
+  REJECTED
+}
+
+// Who is on a project and what they may do there.
+model ProjectMemberRole {
+  id        String      @id @default(uuid())
+  projectId String
+  userId    String
+  role      ProjectRole @default(DEVELOPER)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation("ProjectMemberRoles", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([userId])
+}
+
+// Append-only history of every QA change.
+model AuditLog {
+  id         String      @id @default(uuid())
+  projectId  String
+  entityType AuditEntity
+  entityId   String
+  actorId    String?
+  action     AuditAction
+  changes    Json? // { field: { from, to } }
+  createdAt  DateTime    @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  actor   User?   @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([projectId, createdAt])
+}
+
+model Sprint {
+  id        String       @id @default(uuid())
+  projectId String
+  name      String
+  goal      String?      @db.Text
+  startDate DateTime?
+  endDate   DateTime?
+  status    SprintStatus @default(PLANNED)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tickets   Ticket[]
+  testPlans TestPlan[]
+
+  @@index([projectId, status])
+}
+
+model Release {
+  id          String        @id @default(uuid())
+  projectId   String
+  name        String
+  version     String?
+  description String?       @db.Text
+  targetDate  DateTime?
+  releasedAt  DateTime?
+  status      ReleaseStatus @default(PLANNED)
+  createdById String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  project   Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  creator   User?             @relation("ReleaseCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  tickets   Ticket[]
+  testPlans TestPlan[]
+  gates     QualityGate[]
+  approvals ReleaseApproval[]
+
+  @@unique([projectId, name])
+  @@index([projectId, status])
+}
+
+model TicketLink {
+  id          String         @id @default(uuid())
+  sourceId    String
+  targetId    String
+  type        TicketLinkType
+  createdById String?
+  createdAt   DateTime       @default(now())
+
+  source Ticket @relation("TicketLinkSource", fields: [sourceId], references: [id], onDelete: Cascade)
+  target Ticket @relation("TicketLinkTarget", fields: [targetId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceId, targetId, type])
+  @@index([targetId])
+}
+
+model TestFolder {
+  id         String   @id @default(uuid())
+  projectId  String
+  parentId   String?
+  name       String
+  orderIndex Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  project   Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  parent    TestFolder?  @relation("TestFolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  TestFolder[] @relation("TestFolderTree")
+  testCases TestCase[]
+
+  @@index([projectId, parentId])
+}
+
+model TestCase {
+  id             String         @id @default(uuid())
+  projectId      String
+  folderId       String?
+  key            String // "TC-12", from Project.testCaseCounter
+  title          String
+  description    String?        @db.Text
+  priority       TicketPriority @default(MEDIUM)
+  status         TestCaseStatus @default(DRAFT)
+  currentVersion Int            @default(1)
+  isDeleted      Boolean        @default(false)
+  createdById    String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  folder           TestFolder?       @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  creator          User?             @relation("TestCaseCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  versions         TestCaseVersion[]
+  suiteLinks       TestSuiteCase[]
+  planItems        TestPlanItem[]
+  runs             TestRun[]
+  requirementLinks TicketTestCase[]
+  attachments      Attachment[]
+
+  @@unique([projectId, key])
+  @@index([projectId, folderId, isDeleted])
+}
+
+// Immutable snapshot. Steps: [{ id, action, expectedResult, testData? }]
+model TestCaseVersion {
+  id            String   @id @default(uuid())
+  testCaseId    String
+  version       Int
+  title         String
+  preconditions String?  @db.Text
+  steps         Json     @default("[]")
+  changeNote    String?
+  createdById   String?
+  createdAt     DateTime @default(now())
+
+  testCase TestCase  @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+  creator  User?     @relation("TestCaseVersionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  runs     TestRun[]
+
+  @@unique([testCaseId, version])
+}
+
+model TestSuite {
+  id          String   @id @default(uuid())
+  projectId   String
+  name        String
+  description String?  @db.Text
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project   Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  creator   User?           @relation("TestSuiteCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  cases     TestSuiteCase[]
+  planItems TestPlanItem[]
+
+  @@index([projectId])
+}
+
+model TestSuiteCase {
+  suiteId    String
+  testCaseId String
+  orderIndex Int    @default(0)
+
+  suite    TestSuite @relation(fields: [suiteId], references: [id], onDelete: Cascade)
+  testCase TestCase  @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+
+  @@id([suiteId, testCaseId])
+  @@index([testCaseId])
+}
+
+model TestPlan {
+  id          String         @id @default(uuid())
+  projectId   String
+  name        String
+  description String?        @db.Text
+  releaseId   String?
+  sprintId    String?
+  ownerId     String?
+  status      TestPlanStatus @default(DRAFT)
+  startDate   DateTime?
+  endDate     DateTime?
+  createdById String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  project Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  release Release?       @relation(fields: [releaseId], references: [id], onDelete: SetNull)
+  sprint  Sprint?        @relation(fields: [sprintId], references: [id], onDelete: SetNull)
+  owner   User?          @relation("TestPlanOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  creator User?          @relation("TestPlanCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items   TestPlanItem[]
+  cycles  TestCycle[]
+
+  @@index([projectId, status])
+  @@index([releaseId])
+  @@index([sprintId])
+}
+
+// A plan holds single test cases and/or whole suites.
+model TestPlanItem {
+  id         String  @id @default(uuid())
+  planId     String
+  testCaseId String?
+  suiteId    String?
+  orderIndex Int     @default(0)
+
+  plan     TestPlan   @relation(fields: [planId], references: [id], onDelete: Cascade)
+  testCase TestCase?  @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+  suite    TestSuite? @relation(fields: [suiteId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, testCaseId])
+  @@unique([planId, suiteId])
+}
+
+model TestCycle {
+  id          String          @id @default(uuid())
+  planId      String
+  name        String
+  buildRef    String?
+  environment String?
+  startDate   DateTime?
+  endDate     DateTime?
+  status      TestCycleStatus @default(PLANNED)
+  createdById String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  plan    TestPlan  @relation(fields: [planId], references: [id], onDelete: Cascade)
+  creator User?     @relation("TestCycleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  runs    TestRun[]
+
+  @@index([planId, status])
+}
+
+model TestRun {
+  id                String        @id @default(uuid())
+  cycleId           String
+  testCaseId        String
+  testCaseVersionId String
+  attempt           Int           @default(1)
+  assigneeId        String?
+  scheduledFor      DateTime?
+  status            TestRunStatus @default(NOT_RUN)
+  executedById      String?
+  startedAt         DateTime?
+  executedAt        DateTime?
+  notes             String?       @db.Text
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  cycle           TestCycle        @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  testCase        TestCase         @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+  testCaseVersion TestCaseVersion  @relation(fields: [testCaseVersionId], references: [id], onDelete: Restrict)
+  assignee        User?            @relation("TestRunAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  executedBy      User?            @relation("TestRunExecutor", fields: [executedById], references: [id], onDelete: SetNull)
+  stepResults     TestStepResult[]
+  defects         TestRunDefect[]
+  attachments     Attachment[]
+  evidenceLinks   EvidenceLink[]
+
+  @@unique([cycleId, testCaseId, attempt])
+  @@index([assigneeId, status])
+  @@index([testCaseId])
+}
+
+// stepId refers to an id inside TestCaseVersion.steps
+model TestStepResult {
+  id           String           @id @default(uuid())
+  runId        String
+  stepId       String
+  stepIndex    Int
+  status       StepResultStatus @default(NOT_RUN)
+  actualResult String?          @db.Text
+  notes        String?          @db.Text
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  run         TestRun         @relation(fields: [runId], references: [id], onDelete: Cascade)
+  defects     TestRunDefect[]
+  attachments Attachment[]
+
+  @@unique([runId, stepId])
+}
+
+// Requirement (ticket) <-> test case coverage
+model TicketTestCase {
+  ticketId    String
+  testCaseId  String
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  ticket   Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  testCase TestCase @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+
+  @@id([ticketId, testCaseId])
+  @@index([testCaseId])
+}
+
+// Defect ticket raised from a run (and optionally a specific failed step)
+model TestRunDefect {
+  id           String   @id @default(uuid())
+  testRunId    String
+  stepResultId String?
+  ticketId     String
+  createdById  String?
+  createdAt    DateTime @default(now())
+
+  testRun    TestRun         @relation(fields: [testRunId], references: [id], onDelete: Cascade)
+  stepResult TestStepResult? @relation(fields: [stepResultId], references: [id], onDelete: SetNull)
+  ticket     Ticket          @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@unique([testRunId, ticketId])
+  @@index([ticketId])
+}
+
+model EvidenceLink {
+  id          String       @id @default(uuid())
+  projectId   String
+  url         String
+  label       String?
+  kind        EvidenceKind @default(OTHER)
+  testRunId   String?
+  ticketId    String?
+  createdById String?
+  createdAt   DateTime     @default(now())
+
+  project Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  testRun TestRun? @relation(fields: [testRunId], references: [id], onDelete: Cascade)
+  ticket  Ticket?  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([testRunId])
+  @@index([ticketId])
+}
+
+model QualityGate {
+  id          String          @id @default(uuid())
+  releaseId   String
+  metric      GateMetric
+  threshold   Float // % for pass rate / coverage, count for defects
+  severity    DefectSeverity? // MAX_OPEN_DEFECTS: this severity and worse
+  isBlocking  Boolean         @default(true)
+  description String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  release Release @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+
+  @@index([releaseId])
+}
+
+model ReleaseApproval {
+  id              String           @id @default(uuid())
+  releaseId       String
+  approverId      String?
+  decision        ApprovalDecision
+  comment         String?          @db.Text
+  metricsSnapshot Json
+  gatesPassed     Boolean
+  createdAt       DateTime         @default(now())
+
+  release  Release @relation(fields: [releaseId], references: [id], onDelete: Cascade)
+  approver User?   @relation("ReleaseApprover", fields: [approverId], references: [id], onDelete: SetNull)
+
+  @@index([releaseId, createdAt])
 }

@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
-import { ProjectColumn, Ticket, TicketPriority, WorkspaceMember } from '@orbit/types';
+import { DefectSeverity, ProjectColumn, Ticket, TicketPriority, TicketType, WorkspaceMember } from '@orbit/types';
+import { SEVERITIES, SEVERITY_META, TICKET_TYPES, TYPE_META } from '../qa/ui';
+import { TicketQaPanel } from '../qa/TicketQaPanel';
 import { api } from '../../lib/api';
 import { RichTextEditor, RichTextEditorRef } from '../chat/RichTextEditor';
 import {
@@ -57,6 +59,8 @@ export const TicketModal: React.FC<TicketModalProps> = ({
   const [title, setTitle] = useState(ticket?.title || initialTitle || '');
   const [columnId, setColumnId] = useState(ticket?.columnId || defaultColumnId || columns[0]?.id || '');
   const [priority, setPriority] = useState<TicketPriority>(ticket?.priority || 'MEDIUM');
+  const [type, setType] = useState<TicketType>(ticket?.type || 'TASK');
+  const [severity, setSeverity] = useState<DefectSeverity>(ticket?.severity || 'MAJOR');
   const [assigneeId, setAssigneeId] = useState<string | null>(ticket?.assigneeId || null);
   const [dueDate, setDueDate] = useState<string>(
     ticket?.dueDate ? new Date(ticket.dueDate).toISOString().split('T')[0] : ''
@@ -84,6 +88,8 @@ export const TicketModal: React.FC<TicketModalProps> = ({
           priority,
           assigneeId: assigneeId || null,
           dueDate: dueDate ? new Date(dueDate).toISOString() : null,
+          type,
+          severity: type === 'DEFECT' ? severity : null,
         });
         onTicketUpdated?.(res.data);
       } else {
@@ -94,6 +100,8 @@ export const TicketModal: React.FC<TicketModalProps> = ({
           priority,
           assigneeId: assigneeId || null,
           dueDate: dueDate ? new Date(dueDate).toISOString() : null,
+          type,
+          severity: type === 'DEFECT' ? severity : null,
         });
         onTicketCreated?.(res.data);
       }
@@ -122,7 +130,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({
   return (
     <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in">
       <div
-        className="rounded-2xl w-full max-w-xl p-6 shadow-2xl overflow-hidden relative border"
+        className="rounded-2xl w-full max-w-xl p-6 shadow-2xl max-h-[92vh] overflow-y-auto relative border"
         style={{
           backgroundColor: 'var(--theme-bg-surface)',
           borderColor: 'var(--theme-border)',
@@ -216,6 +224,68 @@ export const TicketModal: React.FC<TicketModalProps> = ({
                 minHeight="80px"
               />
             </div>
+          </div>
+
+          {/* Ticket type (Feature / Requirement / Task / Bug) & bug severity */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                className="block text-xs font-semibold uppercase tracking-wider mb-1.5"
+                style={{ color: 'var(--theme-text-muted)' }}
+              >
+                Type
+              </label>
+              <div
+                className="flex items-center gap-1 border p-1 rounded-xl"
+                style={{ backgroundColor: 'var(--theme-bg-surface-hover)', borderColor: 'var(--theme-border)' }}
+              >
+                {TICKET_TYPES.map((t) => {
+                  const meta = TYPE_META[t];
+                  const Icon = meta.icon;
+                  const isSelected = type === t;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      title={meta.hint}
+                      onClick={() => setType(t)}
+                      className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-semibold transition inline-flex items-center justify-center gap-1 ${isSelected ? 'shadow' : 'hover:opacity-80'}`}
+                      style={{
+                        backgroundColor: isSelected ? meta.color : 'transparent',
+                        color: isSelected ? '#FFFFFF' : 'var(--theme-text-muted)',
+                      }}
+                    >
+                      <Icon size={11} />
+                      {meta.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {type === 'DEFECT' && (
+              <div>
+                <label
+                  className="block text-xs font-semibold uppercase tracking-wider mb-1.5"
+                  style={{ color: 'var(--theme-text-muted)' }}
+                >
+                  Severity
+                </label>
+                <select
+                  value={severity}
+                  onChange={(e) => setSeverity(e.target.value as DefectSeverity)}
+                  className="w-full rounded-xl px-3 py-2 text-sm border focus:outline-none transition cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--theme-bg-surface-hover)',
+                    borderColor: 'var(--theme-border)',
+                    color: 'var(--theme-text-primary)',
+                  }}
+                >
+                  {SEVERITIES.map((s) => (
+                    <option key={s} value={s}>{SEVERITY_META[s].label}</option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Column Status & Priority Grid */}
@@ -364,6 +434,11 @@ export const TicketModal: React.FC<TicketModalProps> = ({
               />
             </div>
           </div>
+
+          {/* QA: covering tests, traced bugs, origin run */}
+          {isEditing && ticket && (
+            <TicketQaPanel projectId={projectId} ticketId={ticket.id} canWrite />
+          )}
 
           {/* Footer Actions */}
           <div

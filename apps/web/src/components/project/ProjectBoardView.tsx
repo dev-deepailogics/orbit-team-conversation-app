@@ -21,6 +21,13 @@ import { TicketDetailModal } from "./TicketDetailModal";
 import { ProjectViewSwitcher } from "./ProjectViewSwitcher";
 import { IssueChatModal } from "./IssueChatModal";
 import { IssueTimelineModal } from "./IssueTimelineModal";
+import { BacklogView } from "../qa/BacklogView";
+import { TestCasesView } from "../qa/TestCasesView";
+import { TestRunsView } from "../qa/TestRunsView";
+import { ReleasesView } from "../qa/ReleasesView";
+import { QaDashboardView } from "../qa/QaDashboardView";
+import { ProjectMembersModal } from "../qa/ProjectMembersModal";
+import { SeverityBadge, TypeBadge } from "../qa/ui";
 import {
   Plus,
   Search,
@@ -47,6 +54,9 @@ import {
   Eye,
   Tag,
   GitBranch,
+  Users,
+  FlaskConical,
+  Bug,
 } from "lucide-react";
 
 interface ProjectBoardViewProps {
@@ -126,6 +136,8 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
   } = useProjectStore();
 
   const project = currentProject || initialProject;
+
+  const [showMembersModal, setShowMembersModal] = useState(false);
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState("");
@@ -752,6 +764,17 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                   <button
                     onClick={() => {
                       setShowProjectMenu(false);
+                      setShowMembersModal(true);
+                    }}
+                    className="w-full px-3 py-2 text-xs text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 transition"
+                    style={{ color: "var(--theme-text-primary)" }}
+                  >
+                    <Users size={14} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>Team & roles</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowProjectMenu(false);
                       handleDeleteProject();
                     }}
                     className="w-full px-3 py-2 text-xs text-left flex items-center gap-2 text-red-500 hover:bg-red-500/10 transition"
@@ -1199,6 +1222,34 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                                   ticket.id.slice(0, 5)}
                               </span>
 
+                              {/* QA: type, severity, test/bug badges */}
+                              {ticket.type && ticket.type !== "TASK" && (
+                                <TypeBadge type={ticket.type} />
+                              )}
+                              <SeverityBadge severity={ticket.severity} />
+                              {ticket.qaSummary && ticket.qaSummary.testsTotal > 0 && (
+                                <span
+                                  title="Linked tests passing"
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
+                                    ticket.qaSummary.testsPassed === ticket.qaSummary.testsTotal
+                                      ? "bg-green-500/15 text-green-700 dark:text-green-400"
+                                      : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                                  }`}
+                                >
+                                  <FlaskConical size={10} />
+                                  {ticket.qaSummary.testsPassed}/{ticket.qaSummary.testsTotal}
+                                </span>
+                              )}
+                              {ticket.qaSummary && ticket.qaSummary.openDefects > 0 && (
+                                <span
+                                  title="Open bugs"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-red-500/15 text-red-700 dark:text-red-400"
+                                >
+                                  <Bug size={10} />
+                                  {ticket.qaSummary.openDefects}
+                                </span>
+                              )}
+
                               {/* Labels */}
                               {ticket.labels &&
                                 Array.isArray(ticket.labels) &&
@@ -1514,7 +1565,23 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
             )}
           </div>
         </>
-      ) : null}
+      ) : (
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+          {activeSection === "backlog" && <BacklogView projectId={project.id} />}
+          {activeSection === "testcases" && <TestCasesView projectId={project.id} />}
+          {activeSection === "testruns" && <TestRunsView projectId={project.id} members={members} />}
+          {activeSection === "releases" && <ReleasesView projectId={project.id} />}
+          {activeSection === "qa" && <QaDashboardView projectId={project.id} />}
+        </div>
+      )}
+
+      {showMembersModal && (
+        <ProjectMembersModal
+          projectId={project.id}
+          members={members}
+          onClose={() => setShowMembersModal(false)}
+        />
+      )}
 
       {/* Ticket Create / Edit Modal */}
       {showTicketModal && (

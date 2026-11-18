@@ -345,6 +345,7 @@ export interface ProjectColumn {
   name: string;
   color: string | null;
   orderIndex: number;
+  category?: ColumnCategory;
   createdAt: string;
   updatedAt: string;
   tickets?: Ticket[];
@@ -383,6 +384,14 @@ export interface Ticket {
   testPlan?: string | null;
   loom?: string | null;
   status?: string | null;
+  // QA module
+  type?: TicketType;
+  severity?: DefectSeverity | null;
+  parentId?: string | null;
+  sprintId?: string | null;
+  releaseId?: string | null;
+  resolvedAt?: string | null;
+  qaSummary?: TicketQaSummary;
   _count?: {
     comments?: number;
   };
@@ -489,6 +498,9 @@ export const SOCKET_EVENTS = {
 
   // Employee Availability & Time Tracking
   AVAILABILITY_UPDATE: "availability:update",
+
+  // QA module: one generic event; clients refetch the affected entity
+  QA_CHANGED: "qa:changed",
 } as const;
 
 // ==========================================
@@ -514,4 +526,272 @@ export interface UserAvailabilityRecord {
   isOnBreak: boolean;
   isAutoCheckedOut: boolean;
   breaks: AvailabilityBreakItem[];
+}
+
+// ==========================================
+// 11. QA / Testing module
+// ==========================================
+export type TicketType = "EPIC" | "STORY" | "TASK" | "DEFECT";
+export type DefectSeverity = "CRITICAL" | "MAJOR" | "MINOR" | "TRIVIAL";
+export type ColumnCategory = "TODO" | "IN_PROGRESS" | "DONE";
+export type ProjectRole = "MANAGER" | "QA_LEAD" | "TESTER" | "DEVELOPER" | "VIEWER";
+export type SprintStatus = "PLANNED" | "ACTIVE" | "CLOSED";
+export type ReleaseStatus = "PLANNED" | "IN_QA" | "READY" | "APPROVED" | "RELEASED";
+export type TestCaseStatus = "DRAFT" | "READY" | "DEPRECATED";
+export type TestPlanStatus = "DRAFT" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
+export type TestCycleStatus = "PLANNED" | "IN_PROGRESS" | "COMPLETED";
+export type TestRunStatus = "NOT_RUN" | "IN_PROGRESS" | "PASSED" | "FAILED" | "BLOCKED" | "SKIPPED";
+export type StepResultStatus = "NOT_RUN" | "PASS" | "FAIL" | "BLOCKED";
+export type TicketLinkType = "DEFECT_OF" | "BLOCKS" | "RELATES" | "DUPLICATES";
+export type EvidenceKind = "BUILD" | "DEPLOYMENT" | "LOG" | "OTHER";
+export type GateMetric = "MIN_PASS_RATE" | "MAX_OPEN_DEFECTS" | "MIN_COVERAGE";
+export type ApprovalDecision = "APPROVED" | "REJECTED";
+
+export type QaEntity =
+  | "member" | "sprint" | "release" | "folder" | "testCase" | "suite"
+  | "plan" | "cycle" | "run" | "gate" | "approval" | "ticketLink";
+
+export interface QaChangedEvent {
+  projectId: string;
+  entity: QaEntity;
+  id?: string;
+}
+
+export interface TicketQaSummary {
+  testsTotal: number;
+  testsPassed: number;
+  openDefects: number;
+}
+
+type UserLite = Pick<UserProfile, "id" | "username" | "displayName" | "avatarUrl">;
+
+export interface ProjectMemberRole {
+  id: string;
+  projectId: string;
+  userId: string;
+  role: ProjectRole;
+  user?: UserLite;
+}
+
+export interface Sprint {
+  id: string;
+  projectId: string;
+  name: string;
+  goal: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  status: SprintStatus;
+  _count?: { tickets?: number };
+}
+
+export interface Release {
+  id: string;
+  projectId: string;
+  name: string;
+  version: string | null;
+  description: string | null;
+  targetDate: string | null;
+  releasedAt: string | null;
+  status: ReleaseStatus;
+  gates?: QualityGate[];
+  approvals?: ReleaseApproval[];
+  _count?: { tickets?: number; testPlans?: number };
+}
+
+export interface TestFolder {
+  id: string;
+  projectId: string;
+  parentId: string | null;
+  name: string;
+  orderIndex: number;
+}
+
+export interface TestStep {
+  id: string;
+  action: string;
+  expectedResult: string;
+  testData?: string | null;
+}
+
+export interface TestCaseVersion {
+  id: string;
+  testCaseId: string;
+  version: number;
+  title: string;
+  preconditions: string | null;
+  steps: TestStep[];
+  changeNote: string | null;
+  createdAt: string;
+  creator?: UserLite | null;
+}
+
+export interface TestCase {
+  id: string;
+  projectId: string;
+  folderId: string | null;
+  key: string;
+  title: string;
+  description: string | null;
+  priority: TicketPriority;
+  status: TestCaseStatus;
+  currentVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  creator?: UserLite | null;
+  latest?: TestCaseVersion;
+  requirementLinks?: { ticket: Pick<Ticket, "id" | "title" | "issueNumber" | "type"> }[];
+  lastRunStatus?: TestRunStatus | null;
+}
+
+export interface TestSuite {
+  id: string;
+  projectId: string;
+  name: string;
+  description: string | null;
+  cases?: { testCaseId: string; orderIndex: number; testCase?: TestCase }[];
+  _count?: { cases?: number };
+}
+
+export interface TestPlan {
+  id: string;
+  projectId: string;
+  name: string;
+  description: string | null;
+  releaseId: string | null;
+  sprintId: string | null;
+  ownerId: string | null;
+  status: TestPlanStatus;
+  startDate: string | null;
+  endDate: string | null;
+  owner?: UserLite | null;
+  release?: Pick<Release, "id" | "name" | "version"> | null;
+  sprint?: Pick<Sprint, "id" | "name"> | null;
+  items?: { id: string; testCaseId: string | null; suiteId: string | null; testCase?: TestCase | null; suite?: TestSuite | null }[];
+  cycles?: TestCycle[];
+}
+
+export interface RunCounts {
+  total: number;
+  NOT_RUN: number;
+  IN_PROGRESS: number;
+  PASSED: number;
+  FAILED: number;
+  BLOCKED: number;
+  SKIPPED: number;
+}
+
+export interface TestCycle {
+  id: string;
+  planId: string;
+  name: string;
+  buildRef: string | null;
+  environment: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  status: TestCycleStatus;
+  counts?: RunCounts;
+}
+
+export interface TestStepResult {
+  id: string;
+  runId: string;
+  stepId: string;
+  stepIndex: number;
+  status: StepResultStatus;
+  actualResult: string | null;
+  notes: string | null;
+  attachments?: QaAttachment[];
+}
+
+export interface QaAttachment {
+  id: string;
+  fileName: string;
+  fileUrl: string;
+  fileType: string;
+  fileSize: number;
+  createdAt: string;
+}
+
+export interface EvidenceLink {
+  id: string;
+  url: string;
+  label: string | null;
+  kind: EvidenceKind;
+  testRunId: string | null;
+  ticketId: string | null;
+  createdAt: string;
+}
+
+export interface TestRun {
+  id: string;
+  cycleId: string;
+  testCaseId: string;
+  testCaseVersionId: string;
+  attempt: number;
+  assigneeId: string | null;
+  scheduledFor: string | null;
+  status: TestRunStatus;
+  executedById: string | null;
+  startedAt: string | null;
+  executedAt: string | null;
+  notes: string | null;
+  testCase?: Pick<TestCase, "id" | "key" | "title" | "priority">;
+  testCaseVersion?: TestCaseVersion;
+  assignee?: UserLite | null;
+  executedBy?: UserLite | null;
+  cycle?: Pick<TestCycle, "id" | "name" | "planId"> & { plan?: Pick<TestPlan, "id" | "name"> };
+  stepResults?: TestStepResult[];
+  defects?: { id: string; stepResultId: string | null; ticket: Pick<Ticket, "id" | "title" | "issueNumber" | "severity" | "columnId"> }[];
+  attachments?: QaAttachment[];
+  evidenceLinks?: EvidenceLink[];
+}
+
+export interface QualityGate {
+  id: string;
+  releaseId: string;
+  metric: GateMetric;
+  threshold: number;
+  severity: DefectSeverity | null;
+  isBlocking: boolean;
+  description: string | null;
+}
+
+export interface GateEvaluation {
+  gate: QualityGate;
+  actual: number;
+  passed: boolean;
+}
+
+export interface ReleaseApproval {
+  id: string;
+  releaseId: string;
+  approverId: string | null;
+  decision: ApprovalDecision;
+  comment: string | null;
+  metricsSnapshot: QaMetrics & { gates: GateEvaluation[] };
+  gatesPassed: boolean;
+  createdAt: string;
+  approver?: UserLite | null;
+}
+
+export interface QaMetrics {
+  runs: RunCounts;
+  executed: number;
+  passRate: number;          // % of executed runs that passed
+  progress: number;          // % of runs executed
+  requirements: number;
+  coveredRequirements: number;
+  coverage: number;          // % of requirements with >= 1 test
+  openDefects: Record<DefectSeverity | "NONE", number>;
+  openDefectsTotal: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  entityType: string;
+  entityId: string;
+  action: string;
+  changes: Record<string, { from: unknown; to: unknown }> | null;
+  createdAt: string;
+  actor?: UserLite | null;
 }

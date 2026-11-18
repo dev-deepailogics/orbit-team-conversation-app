@@ -10,6 +10,11 @@ import {
   Sparkles,
   ChevronDown,
   LayoutGrid,
+  ListTodo,
+  FlaskConical,
+  PlayCircle,
+  Rocket,
+  BarChart3,
 } from "lucide-react";
 
 export interface ViewOption {
@@ -44,6 +49,12 @@ export const ProjectViewSwitcher: React.FC<ProjectViewSwitcherProps> = ({
       count: ticketCount,
       isAvailable: true,
     },
+    // QA / testing module
+    { id: "backlog", label: "Backlog", icon: ListTodo, isAvailable: true },
+    { id: "testcases", label: "Test Cases", icon: FlaskConical, isAvailable: true },
+    { id: "testruns", label: "Test Runs", icon: PlayCircle, isAvailable: true },
+    { id: "releases", label: "Releases", icon: Rocket, isAvailable: true },
+    { id: "qa", label: "QA Dashboard", icon: BarChart3, isAvailable: true },
   ];
 
   const upcomingViews: ViewOption[] = [

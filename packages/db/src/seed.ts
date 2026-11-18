@@ -1,5 +1,6 @@
 import { prisma } from './index';
 import bcrypt from 'bcryptjs';
+import { seedQaDemo } from './seedQa';
 
 async function main() {
   console.log('🌱 Seeding database...');
@@ -106,6 +107,9 @@ async function main() {
       },
     });
   }
+
+  // 5. QA / testing module demo project
+  await seedQaDemo(prisma, { workspaceId: workspace.id, managerId: demoUser.id, testerId: sarah.id });
 
   console.log('✅ Seeding complete! Demo account: demo@orbit.chat / password123');
 }

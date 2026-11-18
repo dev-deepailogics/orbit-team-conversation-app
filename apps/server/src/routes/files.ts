@@ -5,6 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import { storageDriver, classifyFileType, formatBytes } from '../services/storage.js';
 import { verifyChannelAccess } from '../utils/security.js';
+import { requireProject } from '../utils/projectAccess.js';
 
 export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   // 1. Upload File with rich metadata
@@ -34,6 +35,43 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       fields.messageId?.value ||
       fields.messageId ||
       null;
+
+    // QA evidence: files attached to a ticket, test case, run or failed step.
+    // Pass these as query params (multipart fields only arrive before the file).
+    const field = (name: string): string | null =>
+      (request.query as any)?.[name] || fields[name]?.value || null;
+    const qaIds = {
+      ticketId: field('ticketId'),
+      testCaseId: field('testCaseId'),
+      testRunId: field('testRunId'),
+      testStepResultId: field('testStepResultId'),
+    };
+    const isQaUpload = Object.values(qaIds).some(Boolean);
+    if (isQaUpload) {
+      const projectId = field('projectId');
+      if (!projectId) {
+        return reply.status(400).send({ error: 'projectId is required for QA attachments' });
+      }
+      const access = await requireProject(request, reply, 'write', projectId);
+      if (!access) return;
+      const inProject = await Promise.all([
+        !qaIds.ticketId || prisma.ticket.count({ where: { id: qaIds.ticketId, projectId } }),
+        !qaIds.testCaseId || prisma.testCase.count({ where: { id: qaIds.testCaseId, projectId } }),
+        !qaIds.testRunId || prisma.testRun.count({ where: { id: qaIds.testRunId, cycle: { plan: { projectId } } } }),
+        !qaIds.testStepResultId ||
+          prisma.testStepResult.count({
+            where: {
+              id: qaIds.testStepResultId,
+              run: { cycle: { plan: { projectId } } },
+              ...(qaIds.testRunId ? { runId: qaIds.testRunId } : {}),
+            },
+          }),
+      ]);
+      if (inProject.some((ok) => !ok)) {
+        return reply.status(400).send({ error: 'Attachment target not found in this project' });
+      }
+      workspaceId = access.project.workspaceId;
+    }
 
     // If workspaceId is not explicitly provided, try to find it via channelId
     if (!workspaceId && channelId) {
@@ -90,12 +128,16 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       // If a messageId is explicitly provided, insert Attachment record immediately;
       // otherwise, if the user is just staging/attaching the file in the composer,
       // return the file metadata and ONLY save it into the database when the message is sent.
-      if (messageId) {
+      if (messageId || isQaUpload) {
         const attachment = await prisma.attachment.create({
           data: {
             workspaceId,
             channelId: channelId || undefined,
-            messageId,
+            messageId: messageId || undefined,
+            ticketId: qaIds.ticketId || undefined,
+            testCaseId: qaIds.testCaseId || undefined,
+            testRunId: qaIds.testRunId || undefined,
+            testStepResultId: qaIds.testStepResultId || undefined,
             uploaderId: userId,
             fileName: originalFileName,
             fileKey: uploadResult.fileKey,

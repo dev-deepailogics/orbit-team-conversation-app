@@ -32,6 +32,7 @@ import {
 import { driveRoutes } from "./routes/drive.js";
 import { canvasRoutes } from "./routes/canvases.js";
 import { documentRoutes } from "./routes/documents.js";
+import { qaRoutes } from "./routes/qa/index.js";
 import { registerPushMiddleware } from "./services/pushService.js";
 
 import { setupSocketServer } from "./socket/index.js";
@@ -159,6 +160,7 @@ async function bootstrap() {
   await fastify.register(fileRoutes, { prefix: "/api/files" });
   await fastify.register(adminRoutes, { prefix: "/api/admin" });
   await fastify.register(projectRoutes, { prefix: "/api/projects" });
+  await fastify.register(qaRoutes, { prefix: "/api/projects" });
   await fastify.register(pushRoutes, { prefix: "/api/push" });
   await fastify.register(availabilityRoutes, { prefix: "/api/availability" });
   await fastify.register(driveRoutes, { prefix: "/api" });
