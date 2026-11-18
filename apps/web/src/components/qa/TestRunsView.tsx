@@ -2,38 +2,33 @@
 
 import React, { useMemo, useState } from 'react';
 import type { Release, Sprint, TestCase, TestCycle, TestPlan, TestRun, TestSuite, WorkspaceMember } from '@orbit/types';
-import { ArrowLeft, Bug, Download, ListChecks, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Bug, Download, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { downloadFile, errorMessage, qaPath, useProjectAccess, useQa } from '../../lib/qaApi';
 import {
   Btn, Card, Empty, ErrorText, Field, Input, Loading, Modal, Pill, RunBadge, RunProgress, SectionHeader, Select, TextArea,
-  fmtDate, memberOptions, toDateInput, useConfirm,
+  fmtDate, memberOptions, toDateInput, useConfirm, Checkbox,
 } from './ui';
 import { RunExecution } from './RunExecution';
 
 type PlanRow = TestPlan & { cycles: TestCycle[]; _count?: { items: number } };
 type RunRow = TestRun & { _count?: { defects: number } };
 
-export const TestRunsView: React.FC<{ projectId: string; members: WorkspaceMember[] }> = ({ projectId, members }) => {
+// `view="mine"` renders the tester's own queue (Testing → My Tests);
+// the default renders plans → cycles → runs (Testing → Test Runs).
+export const TestRunsView: React.FC<{ projectId: string; members: WorkspaceMember[]; view?: 'plans' | 'mine' }> = ({ projectId, members, view = 'plans' }) => {
   const can = useProjectAccess(projectId);
-  const [tab, setTab] = useState<'plans' | 'mine'>('plans');
   const [planId, setPlanId] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
 
   return (
     <div className="p-3 sm:p-6 w-full">
-      {!planId && (
-        <div className="flex gap-1 mb-4">
-          <Btn variant={tab === 'plans' ? 'outline' : 'ghost'} onClick={() => setTab('plans')}>Test plans</Btn>
-          <Btn variant={tab === 'mine' ? 'outline' : 'ghost'} onClick={() => setTab('mine')}><ListChecks size={13} /> My tests</Btn>
-        </div>
-      )}
-      {planId ? (
-        <PlanDetail projectId={projectId} planId={planId} members={members} canQa={can.qa} onBack={() => setPlanId(null)} onOpenRun={setRunId} />
-      ) : tab === 'plans' ? (
-        <PlanList projectId={projectId} members={members} canQa={can.qa} onOpen={setPlanId} />
-      ) : (
+      {view === 'mine' ? (
         <MyRuns projectId={projectId} onOpenRun={setRunId} />
+      ) : planId ? (
+        <PlanDetail projectId={projectId} planId={planId} members={members} canQa={can.qa} onBack={() => setPlanId(null)} onOpenRun={setRunId} />
+      ) : (
+        <PlanList projectId={projectId} members={members} canQa={can.qa} onOpen={setPlanId} />
       )}
       {runId && <RunExecution projectId={projectId} runId={runId} members={members} onClose={() => setRunId(null)} onOpenRun={setRunId} />}
     </div>
@@ -269,7 +264,7 @@ const ScopeModal: React.FC<{ projectId: string; plan: TestPlan; onClose: () => v
           <div className="flex flex-wrap gap-2">
             {suites.data.map((s) => (
               <label key={s.id} className="inline-flex items-center gap-1.5 text-xs border rounded-lg px-2 py-1 cursor-pointer" style={{ borderColor: 'var(--theme-border)' }}>
-                <input type="checkbox" checked={suiteIds.has(s.id)} onChange={() => toggle(suiteIds, setSuiteIds, s.id)} /> {s.name} <span className="opacity-60">({s._count?.cases ?? 0})</span>
+                <Checkbox checked={suiteIds.has(s.id)} onChange={() => toggle(suiteIds, setSuiteIds, s.id)} /> {s.name} <span className="opacity-60">({s._count?.cases ?? 0})</span>
               </label>
             ))}
           </div>
@@ -283,7 +278,7 @@ const ScopeModal: React.FC<{ projectId: string; plan: TestPlan; onClose: () => v
         <div className="max-h-64 overflow-y-auto rounded-lg border divide-y" style={{ borderColor: 'var(--theme-border)' }}>
           {cases.loading ? <Loading /> : shown.map((c) => (
             <label key={c.id} className="flex items-center gap-2 px-2.5 py-1.5 text-xs cursor-pointer" style={{ borderColor: 'var(--theme-border)' }}>
-              <input type="checkbox" checked={caseIds.has(c.id)} onChange={() => toggle(caseIds, setCaseIds, c.id)} />
+              <Checkbox checked={caseIds.has(c.id)} onChange={() => toggle(caseIds, setCaseIds, c.id)} />
               <span className="font-mono w-14 shrink-0">{c.key}</span>
               <span className="truncate flex-1">{c.title}</span>
               {c.status !== 'READY' && <Pill color="#64748B">{c.status.toLowerCase()}</Pill>}
@@ -370,7 +365,7 @@ const CycleRuns: React.FC<{ projectId: string; cycle: TestCycle; members: Worksp
     <Card className="overflow-hidden">
       <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 border-b" style={{ borderColor: 'var(--theme-border)' }}>
         <span className="text-xs font-bold flex-1">{cycle.name} · runs</span>
-        <label className="text-[11px] inline-flex items-center gap-1 opacity-80"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> all attempts</label>
+        <label className="text-[11px] inline-flex items-center gap-1 opacity-80"><Checkbox checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> all attempts</label>
         <Btn small variant="ghost" onClick={() => downloadFile(projectId, `/qa/export.csv?report=runs&cycleId=${cycle.id}`, 'runs.csv').catch((e) => setError(errorMessage(e)))}><Download size={11} /> CSV</Btn>
         {canQa && (
           <>
@@ -402,7 +397,7 @@ const CycleRuns: React.FC<{ projectId: string; cycle: TestCycle; members: Worksp
         <div className="divide-y" style={{ borderColor: 'var(--theme-border)' }}>
           {rows.map((r) => (
             <div key={r.id} className="flex items-center gap-2 px-3 py-2 text-xs hover:bg-black/[0.03] dark:hover:bg-white/[0.03]" style={{ borderColor: 'var(--theme-border)' }}>
-              {canQa && <input type="checkbox" checked={selected.has(r.id)} onChange={() => setSelected((s) => { const n = new Set(s); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; })} />}
+              {canQa && <Checkbox checked={selected.has(r.id)} onChange={() => setSelected((s) => { const n = new Set(s); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; })} />}
               <button onClick={() => onOpenRun(r.id)} className="flex-1 min-w-0 flex items-center gap-2 text-left">
                 <span className="font-mono font-semibold w-14 shrink-0">{r.testCase?.key}</span>
                 <span className="truncate flex-1">{r.testCase?.title}</span>

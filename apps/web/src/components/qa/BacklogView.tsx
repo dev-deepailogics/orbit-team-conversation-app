@@ -7,7 +7,7 @@ import { api } from '../../lib/api';
 import { errorMessage, qaPath, useProjectAccess, useQa } from '../../lib/qaApi';
 import {
   Btn, Card, ErrorText, Field, Input, Loading, Modal, Pill, Select, SeverityBadge,
-  TextArea, TICKET_TYPES, TYPE_META, TypeBadge, fmtDate, toDateInput, useConfirm,
+  TextArea, TICKET_TYPES, TYPE_META, TypeBadge, fmtDate, toDateInput, useConfirm, Checkbox,
 } from './ui';
 
 interface BacklogTicket {
@@ -120,7 +120,7 @@ export const BacklogView: React.FC<{ projectId: string }> = ({ projectId }) => {
       <div>
         <div className={`${ROW_GRID} px-4 py-2 text-[10px] font-semibold uppercase tracking-wider border-b`} style={{ color: 'var(--theme-text-muted)', borderColor: 'var(--theme-border)' }}>
           {can.write ? (
-            <input type="checkbox" aria-label="Select all" checked={rows.every((r) => selected.has(r.id))} onChange={() => toggleAll(rows)} className="accent-[var(--theme-primary,#007A5A)]" />
+            <Checkbox aria-label="Select all" checked={rows.every((r) => selected.has(r.id))} onChange={() => toggleAll(rows)} />
           ) : <span />}
           <span className="hidden md:block">Type</span>
           <span>Title</span>
@@ -137,7 +137,7 @@ export const BacklogView: React.FC<{ projectId: string }> = ({ projectId }) => {
               style={{ borderColor: 'var(--theme-border)', backgroundColor: isSel ? 'color-mix(in srgb, var(--theme-primary, #007A5A) 8%, transparent)' : undefined }}
             >
               {can.write ? (
-                <input type="checkbox" checked={isSel} onChange={() => toggle(t.id)} className="accent-[var(--theme-primary,#007A5A)]" />
+                <Checkbox checked={isSel} onChange={() => toggle(t.id)} />
               ) : <span />}
               <span className="hidden md:block"><TypeBadge type={t.type} /></span>
               <span className="min-w-0 flex items-center gap-2">

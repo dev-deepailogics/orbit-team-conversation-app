@@ -10,7 +10,7 @@ import type {
   TicketType,
   WorkspaceMember,
 } from '@orbit/types';
-import { Bug, CheckSquare, BookOpen, Layers, Loader2, X } from 'lucide-react';
+import { Bug, Check, CheckSquare, BookOpen, Layers, Loader2, X } from 'lucide-react';
 
 // ---- labels: technical enum -> friendly UI name ----
 export const TYPE_META: Record<TicketType, { label: string; hint: string; color: string; icon: any }> = {
@@ -263,3 +263,22 @@ export function useConfirm() {
   ) : null;
   return [ask, confirmEl] as const;
 }
+
+// Themed checkbox: the native one renders as a filled dark box under a dark
+// color-scheme even when unchecked, which reads as "selected".
+export const Checkbox: React.FC<Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'>> = ({ checked, className = '', style, ...rest }) => (
+  <span className={`relative inline-flex w-4 h-4 shrink-0 ${className}`}>
+    <input
+      type="checkbox"
+      checked={checked}
+      className="appearance-none m-0 w-4 h-4 rounded-[4px] border cursor-pointer transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+      style={{
+        borderColor: checked ? 'var(--theme-primary, #007A5A)' : 'var(--theme-text-muted)',
+        backgroundColor: checked ? 'var(--theme-primary, #007A5A)' : 'transparent',
+        ...style,
+      }}
+      {...rest}
+    />
+    {checked && <Check size={11} strokeWidth={3.5} className="absolute inset-0 m-auto text-white pointer-events-none" />}
+  </span>
+);

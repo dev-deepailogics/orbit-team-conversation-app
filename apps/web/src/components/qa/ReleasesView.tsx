@@ -7,7 +7,7 @@ import { api } from '../../lib/api';
 import { downloadFile, errorMessage, qaPath, useProjectAccess, useQa } from '../../lib/qaApi';
 import {
   Btn, Card, Empty, ErrorText, Field, Input, Loading, Modal, Pill, RELEASE_META, RunProgress, SectionHeader, SEVERITIES, SEVERITY_META, Select, TextArea,
-  fmtDate, toDateInput, useConfirm,
+  fmtDate, toDateInput, useConfirm, Checkbox,
 } from './ui';
 
 interface Readiness {
@@ -279,7 +279,7 @@ const GateModal: React.FC<{ projectId: string; releaseId: string; gate: Partial<
           </Field>
         )}
       </div>
-      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={form.isBlocking} onChange={(e) => setForm({ ...form, isBlocking: e.target.checked })} /> Blocking (approval is impossible while this fails)</label>
+      <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.isBlocking} onChange={(e) => setForm({ ...form, isBlocking: e.target.checked })} /> Blocking (approval is impossible while this fails)</label>
       <Field label="Note"><Input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field>
     </Modal>
   );

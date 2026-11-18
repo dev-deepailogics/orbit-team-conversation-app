@@ -18,7 +18,7 @@ import { getSocket } from "../../lib/socket";
 import { useProjectStore } from "../../stores/projectStore";
 import { TicketModal } from "./TicketModal";
 import { TicketDetailModal } from "./TicketDetailModal";
-import { ProjectViewSwitcher } from "./ProjectViewSwitcher";
+import { ProjectSubTabs, ProjectViewSwitcher } from "./ProjectViewSwitcher";
 import { IssueChatModal } from "./IssueChatModal";
 import { IssueTimelineModal } from "./IssueTimelineModal";
 import { BacklogView } from "../qa/BacklogView";
@@ -138,6 +138,32 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
   const project = currentProject || initialProject;
 
   const [showMembersModal, setShowMembersModal] = useState(false);
+  const [myOpenTests, setMyOpenTests] = useState(0);
+
+  // Open each project on the screen that fits the user's role (testers on
+  // their queue, QA leads on the quality overview, viewers on releases), and
+  // keep the "My Tests" badge current. Applied once per project so it never
+  // overrides where the user navigated to.
+  const roleDefaultApplied = useRef<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const projectId = initialProject.id;
+    Promise.all([
+      api.get(`/api/projects/${projectId}/my-access`).catch(() => null),
+      api.get(`/api/projects/${projectId}/test-runs`, { params: { mine: 1, status: "NOT_RUN,IN_PROGRESS" } }).catch(() => null),
+    ]).then(([access, runs]) => {
+      if (cancelled) return;
+      setMyOpenTests(Array.isArray(runs?.data) ? runs!.data.length : 0);
+      if (roleDefaultApplied.current === projectId) return;
+      roleDefaultApplied.current = projectId;
+      const role = access?.data?.role as string | undefined;
+      const landing = role === "TESTER" ? "mytests" : role === "QA_LEAD" ? "qa" : role === "VIEWER" ? "releases" : null;
+      if (landing && useProjectStore.getState().activeSection === "board") setActiveSection(landing);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialProject.id, activeSection, setActiveSection]);
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState("");
@@ -788,6 +814,12 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
           </div>
         </div>
       </div>
+
+      <ProjectSubTabs
+        activeSection={activeSection}
+        onSectionChange={(sec) => setActiveSection(sec as any)}
+        counts={{ mytests: myOpenTests }}
+      />
 
       {activeSection === "board" ? (
         <>
@@ -1570,6 +1602,7 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
           {activeSection === "backlog" && <BacklogView projectId={project.id} />}
           {activeSection === "testcases" && <TestCasesView projectId={project.id} />}
           {activeSection === "testruns" && <TestRunsView projectId={project.id} members={members} />}
+          {activeSection === "mytests" && <TestRunsView projectId={project.id} members={members} view="mine" />}
           {activeSection === "releases" && <ReleasesView projectId={project.id} />}
           {activeSection === "qa" && <QaDashboardView projectId={project.id} />}
         </div>
