@@ -121,7 +121,7 @@ export async function reportRoutes(fastify: FastifyInstance) {
       prisma.ticket.findMany({
         where: {
           projectId: access.project.id,
-          type: "DEFECT",
+          type: "BUG",
           column: { category: { not: "DONE" } },
           ...(scope.releaseId ? { releaseId: scope.releaseId } : {}),
           ...(scope.sprintId ? { sprintId: scope.sprintId } : {}),
@@ -180,7 +180,7 @@ export async function reportRoutes(fastify: FastifyInstance) {
 
     if (report === "defects") {
       const defects = await prisma.ticket.findMany({
-        where: { projectId: access.project.id, type: "DEFECT", ...(scope.releaseId ? { releaseId: scope.releaseId } : {}), ...(scope.sprintId ? { sprintId: scope.sprintId } : {}) },
+        where: { projectId: access.project.id, type: "BUG", ...(scope.releaseId ? { releaseId: scope.releaseId } : {}), ...(scope.sprintId ? { sprintId: scope.sprintId } : {}) },
         select: { issueNumber: true, title: true, severity: true, priority: true, createdAt: true, resolvedAt: true, column: { select: { name: true } }, assignee: { select: { displayName: true } }, creator: { select: { displayName: true } } },
         orderBy: { createdAt: "desc" },
         take: 10000,

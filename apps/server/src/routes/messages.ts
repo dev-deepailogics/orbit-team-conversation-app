@@ -1,3 +1,4 @@
+import { getThreadParticipantIds } from '../services/threadParticipants.js';
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
@@ -355,6 +356,16 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       }
     }
 
+    // Alert only the people in the thread (the parent's author and earlier repliers), not the whole channel. Everyone
+    // in the channel still gets the message:new above, so reply counts and an open thread stay current silently.
+    if (fastify.io) {
+      const threadPeople = await getThreadParticipantIds(parent.id, parent.channelId, userId);
+      const alert = access.channel.isAnonymous ? publicReply : fullReplyMessage;
+      for (const id of threadPeople) {
+        fastify.io.to(`user:${id}`).emit(SOCKET_EVENTS.THREAD_REPLY_NOTIFY, { ...alert, isThreadReply: true });
+      }
+    }
+
     // Process mentions in thread reply & trigger DM notifications (skip if anonymous channel)
     if (!access.channel.isAnonymous) {
       handleMessageMentions({
@@ -463,7 +474,8 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: 'Cannot edit a deleted message' });
     }
 
-    if (access.message.userId !== userId && !access.isSuperAdmin) {
+    // Only the author edits a message. Admins (including super admins) can delete one, never rewrite what someone said.
+    if (access.message.userId !== userId) {
       return reply.status(403).send({ error: 'You can only edit your own messages' });
     }
 
@@ -545,6 +557,13 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(403).send({ error: 'You do not have permission to delete this message' });
     }
 
+    // When an admin deletes someone else's message, record who, so the placeholder can say "deleted by <name>"
+    let deletedBy: { deletedById: string; deletedByName: string } | null = null;
+    if (!isAuthor) {
+      const admin = await prisma.user.findUnique({ where: { id: userId }, select: { displayName: true, username: true } });
+      deletedBy = { deletedById: userId, deletedByName: admin?.displayName || admin?.username || 'an admin' };
+    }
+
     // Soft delete: set isDeleted to true, clear content, and unpin
     const updated = await prisma.message.update({
       where: { id: messageId },
@@ -552,6 +571,7 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
         isDeleted: true,
         content: '',
         isPinned: false,
+        ...(deletedBy ?? {}),
       },
       include: {
         user: {

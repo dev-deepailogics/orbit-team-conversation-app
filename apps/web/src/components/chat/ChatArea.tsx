@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Channel, Message, UserProfile } from '@orbit/types';
 import {
   Hash,
@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { getSocket } from '../../lib/socket';
+import { loadDraft, saveDraft, clearDraft } from '../../lib/drafts';
 import { useChatStore } from '../../stores/chatStore';
 import { EmojiPickerPopover } from './EmojiPickerPopover';
 import { getTopEmojis, recordEmojiUsage } from '../../lib/emojiStore';
@@ -48,6 +49,8 @@ import { PinnedMessagesModal } from './PinnedMessagesModal';
 import { AnonymousPersonaModal } from '../channel/AnonymousPersonaModal';
 import { UserHoverCard } from './UserHoverCard';
 import { Presence } from '../availability/useTeamPresence';
+import { useTimeFormat, formatMessageTime } from '../../lib/timeFormat';
+import { MessageChangeNote } from './MessageChangeNote';
 
 
 interface ChatAreaProps {
@@ -95,7 +98,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   presence = {},
   onHuddleUser,
 }) => {
-  const [content, setContent] = useState('');
+  const timeFormat = useTimeFormat();
+  // Unsent text for this channel, restored from this device when the composer mounts (see lib/drafts.ts).
+  const initialDraft = useMemo(
+    () => (currentUser ? loadDraft(currentUser.id, channel.id) : undefined),
+    [currentUser?.id, channel.id],
+  );
+  const [content, setContent] = useState(initialDraft ?? '');
+  useEffect(() => {
+    setContent(initialDraft ?? '');
+  }, [initialDraft, channel.id]);
   const sendingRef = useRef(false);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(null);
   const [showEmoji, setShowEmoji] = useState(false);
@@ -282,6 +294,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const handleTyping = (text: string) => {
     setContent(text);
+    if (currentUser) saveDraft(currentUser.id, channel.id, editorRef.current?.getMarkdown() ?? text);
     const socket = getSocket();
 
     if (currentUser) {
@@ -313,6 +326,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       if (cmd === '/call' || cmd === '/meet' || cmd === '/huddle') {
         editorRef.current?.clear();
         setContent('');
+        clearDraft(currentUser.id, channel.id);
         onStartHuddle(channel);
         return;
       }
@@ -328,6 +342,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         }
         editorRef.current?.clear();
         setContent('');
+        clearDraft(currentUser.id, channel.id);
         setReplyingToMessage(null);
         return;
       } catch (err: any) {
@@ -343,6 +358,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     // Clear input immediately so a second Enter can't resend
     editorRef.current?.clear();
     setContent('');
+    clearDraft(currentUser.id, channel.id); // cleared now, not after the request, so text typed while it sends isn't wiped
+    // Stop the typing indicator for everyone now, not after the request finishes
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    getSocket().emit('typing:stop', { channelId: channel.id });
     setAttachments([]);
     setReplyingToMessage(null);
 
@@ -363,6 +382,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       console.error('Failed to send message', err);
       setAttachments(sentAttachments);
       setReplyingToMessage(sentReplyTo);
+      // Put the unsent text back (unless the user already started a new one) so a failed send isn't lost
+      if (!editorRef.current?.getText()) {
+        editorRef.current?.setMarkdown(trimmed);
+        setContent(trimmed);
+        saveDraft(currentUser.id, channel.id, trimmed);
+      }
     } finally {
       sendingRef.current = false;
     }
@@ -418,6 +443,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
     const files = Array.from(fileList);
     setPendingCompressFiles(files);
+    setShowCompressModal(true);
+  };
+
+  // Pasted images/files (Ctrl+V) go through the same confirmation and upload as the file picker
+  const handlePasteFiles = (files: File[]) => {
+    setPendingCompressFiles((prev) => (showCompressModal ? [...prev, ...files] : files));
     setShowCompressModal(true);
   };
 
@@ -525,7 +556,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const dmIntro = channel.type === 'DIRECT' && (
     <div className="py-6 border-b mb-2" style={{ borderColor: 'var(--theme-border)' }}>
       <img
-        src={(dmPeer ?? currentUser)?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${dmName}`}
+        src={(dmPeer ?? currentUser)?.avatarUrl || `/api/avatar/bottts/svg?seed=${dmName}`}
         alt={dmName}
         className="w-16 h-16 rounded-xl object-cover mb-3"
       />
@@ -872,7 +903,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             const isBot = !!msg.bot;
             const isAnon = channel.isAnonymous || msg.isAnonymous;
             const isSelf = msg.isSelf || (!isAnon && msg.userId === currentUser.id);
-            const canEdit = !msg.isDeleted && (isSelf || isSuperAdmin);
+            const canEdit = !msg.isDeleted && isSelf; // admins can delete a message, not edit it
             const canDelete = !msg.isDeleted && (isSelf || isWsAdmin || isSuperAdmin);
             const authorName = isAnon
               ? (msg.anonName || 'Anonymous')
@@ -881,8 +912,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               : (msg.user?.displayName || 'Unknown');
             const anonEmoji = msg.anonEmoji || '🎭';
             const avatarUrl = isBot
-              ? (msg.bot?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${msg.bot?.name}`)
-              : (msg.user?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${authorName}`);
+              ? (msg.bot?.avatarUrl || `/api/avatar/bottts/svg?seed=${msg.bot?.name}`)
+              : (msg.user?.avatarUrl || `/api/avatar/bottts/svg?seed=${authorName}`);
             // Profile hover card: real people only (not bots / anonymous posts)
             const author = !isAnon && !isBot ? msg.user : undefined;
             const withCard = (node: React.ReactNode, className?: string) =>
@@ -962,17 +993,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     </span>
                     )}
                     <span className="text-[11px]" style={{ color: 'var(--theme-text-muted)' }}>
-                      {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {formatMessageTime(msg.createdAt, timeFormat)}
                     </span>
-                    {msg.isEdited && !msg.isDeleted && (
-                      <span
-                        className="text-[10px] italic select-none font-medium opacity-80"
-                        style={{ color: 'var(--theme-text-muted)' }}
-                        title="Edited"
-                      >
-                        (edited)
-                      </span>
-                    )}
+                    <MessageChangeNote message={msg} timeFormat={timeFormat} className="text-[10px] opacity-80" />
                   </div>
 
                   {msg.isDeleted ? (
@@ -981,7 +1004,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       style={{ color: 'var(--theme-text-muted)' }}
                     >
                       <Trash2 size={13} className="opacity-60 shrink-0" />
-                      <span>This message was deleted</span>
+                      <span>{msg.deletedByName ? `This message was deleted by ${msg.deletedByName}` : 'This message was deleted'}</span>
                     </div>
                   ) : editingMessageId === msg.id ? (
                     <div className="mt-2 space-y-2">
@@ -1399,6 +1422,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <RichTextEditor
             key={channel.id}
             ref={editorRef}
+            initialValue={initialDraft}
             autoFocus={true}
             placeholder={
               isDragOver
@@ -1413,6 +1437,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             mentionUsers={mentionUsers}
             onTyping={(text) => handleTyping(text)}
             onSubmit={() => handleSendMessage()}
+            onPasteFiles={handlePasteFiles}
           />
 
           {/* Action Bar */}

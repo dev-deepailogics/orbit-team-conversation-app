@@ -6,11 +6,12 @@ import { X, Upload, Check, LogOut, User, KeyRound, Loader2 } from 'lucide-react'
 import { api } from '../../lib/api';
 import { useAuthStore } from '../../stores/authStore';
 import { Presence, PRESENCE_STYLE } from '../availability/useTeamPresence';
+import { TimeFormat, getTimeFormat, setTimeFormat } from '../../lib/timeFormat';
 
-const AVATAR_STYLES = ['bottts', 'avataaars', 'adventurer', 'lorelei', 'notionists', 'fun-emoji'];
+const AVATAR_STYLES = ['bottts', 'avataaars', 'open-peeps', 'lorelei', 'notionists', 'thumbs'];
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
-export const defaultAvatar = (username: string) => `https://api.dicebear.com/7.x/bottts/svg?seed=${username}`;
+export const defaultAvatar = (username: string) => `/api/avatar/bottts/svg?seed=${username}`;
 
 const input =
   'w-full bg-[var(--theme-bg-surface)] border border-[var(--theme-border)] rounded-lg px-3 py-2 text-sm text-[var(--theme-text)] placeholder:text-[var(--theme-text-muted)] focus:outline-none focus:border-[var(--theme-primary)] disabled:opacity-60';
@@ -36,6 +37,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, workspaceId, p
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl || defaultAvatar(user.username));
   const [isUploading, setIsUploading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [timeFormat, setTimeFormatState] = useState<TimeFormat>(getTimeFormat);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // Password tab
@@ -47,7 +49,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, workspaceId, p
   const [success, setSuccess] = useState('');
 
   const presets = AVATAR_STYLES.flatMap((style) =>
-    [user.username, `${user.username}-alt`].map((seed) => `https://api.dicebear.com/7.x/${style}/svg?seed=${encodeURIComponent(seed)}`),
+    [user.username, `${user.username}-alt`].map((seed) => `/api/avatar/${style}/svg?seed=${encodeURIComponent(seed)}`),
   );
 
   const switchTab = (t: typeof tab) => {
@@ -96,6 +98,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, workspaceId, p
     }
   };
 
+  const handleTimeFormatChange = (format: TimeFormat) => {
+    setTimeFormatState(format);
+    setTimeFormat(format);
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -103,7 +110,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, workspaceId, p
     if (newPassword !== confirmPassword) return setError('New passwords do not match.');
     setIsSaving(true);
     try {
-      await api.post('/api/auth/me/password', { currentPassword, newPassword });
+      const res = await api.post('/api/auth/me/password', { currentPassword, newPassword });
+      // Other devices were signed out; this one gets a fresh session.
+      if (res.data?.accessToken) setAuth(user, res.data.accessToken, res.data.refreshToken);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -239,6 +248,31 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, workspaceId, p
               <div>
                 <label htmlFor="profile-email" className={label}>Email</label>
                 <input id="profile-email" value={user.email} disabled className={input} />
+              </div>
+
+              <div>
+                <span className={label}>Time format</span>
+                <div className="flex gap-1 p-1 rounded-xl bg-[var(--theme-bg-surface)]">
+                  {(['12', '24'] as TimeFormat[]).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => handleTimeFormatChange(f)}
+                      aria-pressed={timeFormat === f}
+                      className="flex-1 py-2 rounded-lg text-sm font-semibold transition"
+                      style={
+                        timeFormat === f
+                          ? { backgroundColor: 'var(--theme-primary)', color: 'var(--theme-primary-text)' }
+                          : { color: 'var(--theme-text-muted)' }
+                      }
+                    >
+                      {f === '12' ? '12-hour (AM/PM)' : '24-hour'}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-[var(--theme-text-muted)] mt-1">
+                  Current time: {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: timeFormat === '12' })}
+                </p>
               </div>
 
               <div className="flex justify-end">

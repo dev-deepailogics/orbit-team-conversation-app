@@ -2,7 +2,8 @@
 
 import React, { useState, useRef } from 'react';
 import { DefectSeverity, ProjectColumn, Ticket, TicketPriority, TicketType, WorkspaceMember } from '@orbit/types';
-import { SEVERITIES, SEVERITY_META, TICKET_TYPES, TYPE_META } from '../qa/ui';
+import { TICKET_TYPES } from '../../lib/ticketTypes';
+import { SEVERITIES, SEVERITY_META } from '../qa/ui';
 import { TicketQaPanel } from '../qa/TicketQaPanel';
 import { api } from '../../lib/api';
 import { RichTextEditor, RichTextEditorRef } from '../chat/RichTextEditor';
@@ -86,10 +87,10 @@ export const TicketModal: React.FC<TicketModalProps> = ({
           description: desc || null,
           columnId,
           priority,
+          type,
           assigneeId: assigneeId || null,
           dueDate: dueDate ? new Date(dueDate).toISOString() : null,
-          type,
-          severity: type === 'DEFECT' ? severity : null,
+          severity: type === 'BUG' ? severity : null,
         });
         onTicketUpdated?.(res.data);
       } else {
@@ -98,10 +99,10 @@ export const TicketModal: React.FC<TicketModalProps> = ({
           description: desc || null,
           columnId,
           priority,
+          type,
           assigneeId: assigneeId || null,
           dueDate: dueDate ? new Date(dueDate).toISOString() : null,
-          type,
-          severity: type === 'DEFECT' ? severity : null,
+          severity: type === 'BUG' ? severity : null,
         });
         onTicketCreated?.(res.data);
       }
@@ -226,43 +227,51 @@ export const TicketModal: React.FC<TicketModalProps> = ({
             </div>
           </div>
 
-          {/* Ticket type (Feature / Requirement / Task / Bug) & bug severity */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label
-                className="block text-xs font-semibold uppercase tracking-wider mb-1.5"
-                style={{ color: 'var(--theme-text-muted)' }}
-              >
-                Type
-              </label>
-              <div
-                className="flex items-center gap-1 border p-1 rounded-xl"
-                style={{ backgroundColor: 'var(--theme-bg-surface-hover)', borderColor: 'var(--theme-border)' }}
-              >
-                {TICKET_TYPES.map((t) => {
-                  const meta = TYPE_META[t];
-                  const Icon = meta.icon;
-                  const isSelected = type === t;
-                  return (
-                    <button
-                      key={t}
-                      type="button"
-                      title={meta.hint}
-                      onClick={() => setType(t)}
-                      className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-semibold transition inline-flex items-center justify-center gap-1 ${isSelected ? 'shadow' : 'hover:opacity-80'}`}
-                      style={{
-                        backgroundColor: isSelected ? meta.color : 'transparent',
-                        color: isSelected ? '#FFFFFF' : 'var(--theme-text-muted)',
-                      }}
-                    >
-                      <Icon size={11} />
-                      {meta.label}
-                    </button>
-                  );
-                })}
-              </div>
+          {/* Ticket type & bug severity */}
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_180px] gap-3 items-end">
+          {/* Ticket Type */}
+          <div>
+            <label
+              className="block text-xs font-semibold uppercase tracking-wider mb-1.5"
+              style={{ color: 'var(--theme-text-muted)' }}
+            >
+              Type
+            </label>
+            <div
+              className="flex items-center gap-1 border p-1 rounded-xl"
+              role="radiogroup"
+              aria-label="Ticket type"
+              style={{
+                backgroundColor: 'var(--theme-bg-surface-hover)',
+                borderColor: 'var(--theme-border)',
+              }}
+            >
+              {TICKET_TYPES.map(({ value, label, color, icon: Icon, description }) => {
+                const isSelected = type === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    title={description}
+                    onClick={() => setType(value)}
+                    className={`flex-1 flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-xs font-semibold transition ${
+                      isSelected ? 'shadow' : 'hover:opacity-80'
+                    }`}
+                    style={{
+                      backgroundColor: isSelected ? color : 'transparent',
+                      color: isSelected ? '#FFFFFF' : 'var(--theme-text-muted)',
+                    }}
+                  >
+                    <Icon size={13} />
+                    {label}
+                  </button>
+                );
+              })}
             </div>
-            {type === 'DEFECT' && (
+            </div>
+            {type === 'BUG' && (
               <div>
                 <label
                   className="block text-xs font-semibold uppercase tracking-wider mb-1.5"

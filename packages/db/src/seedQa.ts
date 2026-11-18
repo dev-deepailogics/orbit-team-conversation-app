@@ -212,7 +212,7 @@ export async function seedQaDemo(
     resolved?: number,
   ) => {
     const t = await ticket({
-      title, type: 'DEFECT', severity, priority: severity === 'CRITICAL' ? 'URGENT' : 'HIGH',
+      title, type: 'BUG', severity, priority: severity === 'CRITICAL' ? 'URGENT' : 'HIGH',
       columnId: col(column), assigneeId: managerId, releaseId: decRelease.id, sprintId: sprint5.id,
       description: `Found by a failed test in Cycle 1 (build #145, Staging).`,
       createdAt: daysAgo(created), resolvedAt: resolved !== undefined ? daysAgo(resolved) : null,

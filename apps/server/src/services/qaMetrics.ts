@@ -98,7 +98,7 @@ export async function computeMetrics(projectId: string, scope: QaScope = {}): Pr
   const where = await ticketScope(projectId, scope);
   const openDefectWhere: Prisma.TicketWhereInput = {
     ...where,
-    type: "DEFECT",
+    type: "BUG",
     column: { category: { not: "DONE" } },
   };
 
@@ -165,10 +165,10 @@ export const blockingGatesPass = (evals: ReturnType<typeof evaluateGates>) =>
 export async function defectTrend(projectId: string, days: number, releaseId?: string) {
   return prisma.$queryRaw<{ day: string; opened: number; resolved: number }[]>`
     SELECT to_char(d, 'YYYY-MM-DD') AS day,
-      (SELECT count(*) FROM "Ticket" t WHERE t."projectId" = ${projectId} AND t."type" = 'DEFECT'
+      (SELECT count(*) FROM "Ticket" t WHERE t."projectId" = ${projectId} AND t."type" = 'BUG'
          AND (${releaseId ?? null}::text IS NULL OR t."releaseId" = ${releaseId ?? null})
          AND t."createdAt" >= d AND t."createdAt" < d + interval '1 day')::int AS opened,
-      (SELECT count(*) FROM "Ticket" t WHERE t."projectId" = ${projectId} AND t."type" = 'DEFECT'
+      (SELECT count(*) FROM "Ticket" t WHERE t."projectId" = ${projectId} AND t."type" = 'BUG'
          AND (${releaseId ?? null}::text IS NULL OR t."releaseId" = ${releaseId ?? null})
          AND t."resolvedAt" >= d AND t."resolvedAt" < d + interval '1 day')::int AS resolved
     FROM generate_series(current_date - (${days}::int - 1), current_date, interval '1 day') d

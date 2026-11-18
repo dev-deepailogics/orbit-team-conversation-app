@@ -9,7 +9,7 @@ import { latestRunStatuses } from "../../services/qaMetrics.js";
 
 const USER_LITE = { select: { id: true, username: true, displayName: true, avatarUrl: true } } as const;
 const ROLES = ["MANAGER", "QA_LEAD", "TESTER", "DEVELOPER", "VIEWER"] as const;
-const TICKET_TYPES = ["EPIC", "STORY", "TASK", "DEFECT"] as const;
+const TICKET_TYPES = ["EPIC", "STORY", "TASK", "BUG"] as const;
 
 const sprintFields = {
   name: z.string().min(1).max(100),

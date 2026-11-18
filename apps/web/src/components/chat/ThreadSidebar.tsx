@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Message, UserProfile, Channel } from '@orbit/types';
 import { X, Send, CornerUpLeft, Smile, SmilePlus, Type, Paperclip, FileText, Loader2, Pencil, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { loadDraft, saveDraft, clearDraft } from '../../lib/drafts';
 import { useChatStore } from '../../stores/chatStore';
 import { EmojiPickerPopover } from './EmojiPickerPopover';
 import { getTopEmojis, recordEmojiUsage } from '../../lib/emojiStore';
@@ -12,6 +13,8 @@ import { RichTextEditor, RichTextEditorRef } from './RichTextEditor';
 import { FileAttachmentList, formatFileSize, getFileCategory } from './FileAttachmentList';
 import { CompressFileConfirmModal } from './CompressFileConfirmModal';
 import { compressFile } from '../../lib/compression';
+import { useTimeFormat, formatMessageTime } from '../../lib/timeFormat';
+import { MessageChangeNote } from './MessageChangeNote';
 
 interface ThreadSidebarProps {
   parentMessage: Message;
@@ -34,7 +37,17 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   onSelectUserDM,
   onSelectChannel,
 }) => {
-  const [content, setContent] = useState('');
+  const timeFormat = useTimeFormat();
+  // Unsent reply for this thread, restored from this device when the composer mounts (see lib/drafts.ts).
+  const draftScope = `thread:${parentMessage.id}`;
+  const initialDraft = useMemo(
+    () => (currentUser ? loadDraft(currentUser.id, draftScope) : undefined),
+    [currentUser?.id, draftScope],
+  );
+  const [content, setContent] = useState(initialDraft ?? '');
+  useEffect(() => {
+    setContent(initialDraft ?? '');
+  }, [initialDraft, draftScope]);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [threadAttachments, setThreadAttachments] = useState<any[]>([]);
@@ -244,6 +257,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
       onReplyAdded(res.data);
       editorRef.current?.clear();
       setContent('');
+      if (currentUser) clearDraft(currentUser.id, draftScope);
       setThreadAttachments([]);
       setReplyingToMessage(null);
       setShowComposerEmoji(false);
@@ -266,13 +280,13 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   };
 
   const isParentSelf = parentMessage.isSelf || (!isParentAnon && parentMessage.userId === currentUser?.id);
-  const canEditParent = !parentMessage.isDeleted && (isParentSelf || isSuperAdmin);
+  const canEditParent = !parentMessage.isDeleted && isParentSelf; // admins can delete a message, not edit it
   const canDeleteParent = !parentMessage.isDeleted && (isParentSelf || isWsAdmin || isSuperAdmin);
   const authorName = isParentAnon
     ? (parentMessage.anonName || 'Anonymous')
     : (parentMessage.user?.displayName || parentMessage.bot?.name || 'Unknown');
   const parentAnonEmoji = parentMessage.anonEmoji || '🎭';
-  const avatarUrl = parentMessage.user?.avatarUrl || parentMessage.bot?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${authorName}`;
+  const avatarUrl = parentMessage.user?.avatarUrl || parentMessage.bot?.avatarUrl || `/api/avatar/bottts/svg?seed=${authorName}`;
 
   return (
     <div className="w-full h-full bg-[var(--theme-bg-surface)] border-l border-[var(--theme-border)] flex flex-col select-none">
@@ -319,19 +333,19 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                 </span>
               )}
               <span className="text-[10px] text-[var(--theme-text-muted)]">
-                {new Date(parentMessage.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {formatMessageTime(parentMessage.createdAt, timeFormat)}
               </span>
-              {parentMessage.isEdited && !parentMessage.isDeleted && (
-                <span className="text-[9px] italic select-none text-[var(--theme-text-muted)] font-medium">
-                  (edited)
-                </span>
-              )}
+              <MessageChangeNote message={parentMessage} timeFormat={timeFormat} className="text-[9px]" />
             </div>
 
             {parentMessage.isDeleted ? (
               <div className="flex items-center gap-1.5 py-1 text-xs italic select-none text-[var(--theme-text-muted)]">
                 <Trash2 size={12} className="opacity-60 shrink-0" />
-                <span>This message was deleted</span>
+                <span>
+                  {parentMessage.deletedByName
+                    ? `This message was deleted by ${parentMessage.deletedByName}`
+                    : 'This message was deleted'}
+                </span>
               </div>
             ) : editingMessageId === parentMessage.id ? (
               <div className="mt-2 space-y-2">
@@ -527,13 +541,13 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
         {replies.map((reply, idx) => {
           const isReplyAnon = !!reply.isAnonymous || isParentAnon;
           const isReplySelf = reply.isSelf || (!isReplyAnon && reply.userId === currentUser?.id);
-          const canEditReply = !reply.isDeleted && (isReplySelf || isSuperAdmin);
+          const canEditReply = !reply.isDeleted && isReplySelf;
           const canDeleteReply = !reply.isDeleted && (isReplySelf || isWsAdmin || isSuperAdmin);
           const replyAuthor = isReplyAnon
             ? (reply.anonName || 'Anonymous')
             : (reply.user?.displayName || 'Unknown');
           const replyEmoji = reply.anonEmoji || '🎭';
-          const replyAvatar = reply.user?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${replyAuthor}`;
+          const replyAvatar = reply.user?.avatarUrl || `/api/avatar/bottts/svg?seed=${replyAuthor}`;
 
           return (
             <div
@@ -566,19 +580,17 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                     </span>
                   )}
                   <span className="text-[10px] text-[var(--theme-text-muted)]">
-                    {new Date(reply.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {formatMessageTime(reply.createdAt, timeFormat)}
                   </span>
-                  {reply.isEdited && !reply.isDeleted && (
-                    <span className="text-[9px] italic select-none text-[var(--theme-text-muted)] font-medium">
-                      (edited)
-                    </span>
-                  )}
+                  <MessageChangeNote message={reply} timeFormat={timeFormat} className="text-[9px]" />
                 </div>
 
                 {reply.isDeleted ? (
                   <div className="flex items-center gap-1.5 py-1 text-xs italic select-none text-[var(--theme-text-muted)]">
                     <Trash2 size={12} className="opacity-60 shrink-0" />
-                    <span>This message was deleted</span>
+                    <span>
+                      {reply.deletedByName ? `This message was deleted by ${reply.deletedByName}` : 'This message was deleted'}
+                    </span>
                   </div>
                 ) : editingMessageId === reply.id ? (
                   <div className="mt-2 space-y-2">
@@ -844,13 +856,21 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
           <RichTextEditor
             key={parentMessage.id}
             ref={editorRef}
+            initialValue={initialDraft}
             autoFocus={true}
             placeholder={isParentAnon ? 'Reply anonymously...' : 'Reply...'}
             showToolbar={showFormatting}
             mentionUsers={mentionUsers}
             minHeight="44px"
-            onTyping={(text) => setContent(text)}
+            onTyping={(text) => {
+              setContent(text);
+              if (currentUser) saveDraft(currentUser.id, draftScope, editorRef.current?.getMarkdown() ?? text);
+            }}
             onSubmit={() => handleSendReply()}
+            onPasteFiles={(files) => {
+              setPendingCompressFiles((prev) => (showCompressModal ? [...prev, ...files] : files));
+              setShowCompressModal(true);
+            }}
           />
           <div className="flex items-center justify-between px-2 py-1.5 bg-[var(--theme-bg-app)] border-t border-[var(--theme-border)] rounded-b-lg">
             <div className="flex items-center gap-1">

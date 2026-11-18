@@ -525,7 +525,7 @@ export async function executionRoutes(fastify: FastifyInstance) {
           columnId: column.id,
           title: data.title,
           description,
-          type: "DEFECT",
+          type: "BUG",
           severity: data.severity,
           priority: data.priority,
           assigneeId: data.assigneeId ?? null,

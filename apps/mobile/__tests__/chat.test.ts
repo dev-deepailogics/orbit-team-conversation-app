@@ -1,7 +1,17 @@
 import type { Channel, Message } from '@orbit/types';
 import { useChatStore } from '../src/features/chat/store';
-import { formatBytes, groupReactions, isImage, messagePermissions, showHeader, typingLabel } from '../src/features/chat/utils';
-import { channelLabel, parseInviteCode, splitChannels } from '../src/features/workspaces/utils';
+import {
+  deletedLabel,
+  formatBytes,
+  groupReactions,
+  isImage,
+  messageChangeLabel,
+  messagePermissions,
+  senderAvatarUrl,
+  showHeader,
+  typingLabel,
+} from '../src/features/chat/utils';
+import { channelLabel, dmAvatarUrl, parseInviteCode, pendingDMUserId, splitChannels } from '../src/features/workspaces/utils';
 
 const msg = (over: Partial<Message>) =>
   ({ id: 'm1', channelId: 'c1', userId: 'u1', parentMessageId: null, createdAt: '2026-10-26T10:00:00Z', ...over }) as Message;
@@ -15,6 +25,27 @@ test('DM labels name the other people, or "(you)" for a self-DM', () => {
   const { channels, dms } = splitChannels([chan({ id: '1', name: 'zeta' }), chan({ id: '2', type: 'DIRECT' }), chan({ id: '3', name: 'alpha' })], 'me');
   expect(channels.map(c => c.id)).toEqual(['3', '1']);
   expect(dms.map(c => c.id)).toEqual(['2']);
+});
+
+test('every workspace member gets a DM row; existing DMs are not duplicated', () => {
+  const members = [member('me', 'Me'), member('u2', 'Bo'), member('u3', 'Al')];
+  const existing = chan({ id: 'd1', type: 'DIRECT', members: [members[0], members[1]] });
+  const { dms } = splitChannels([existing], 'me', members);
+  expect(dms.map(c => [c.id, pendingDMUserId(c)])).toEqual([
+    ['pending-dm:u3', 'u3'],
+    ['d1', undefined],
+    ['pending-dm:me', 'me'],
+  ]);
+});
+
+test('avatars: photo for real senders and 1:1 DM peers, never for anonymous posts', () => {
+  const user = { avatarUrl: '/api/files/download/a.png' } as any;
+  expect(senderAvatarUrl(msg({ user }))).toBe('/api/files/download/a.png');
+  expect(senderAvatarUrl(msg({ user, isAnonymous: true }))).toBeNull();
+  expect(senderAvatarUrl(msg({ user, isAnonymous: true, bot: { avatarUrl: '/b.png' } as any }))).toBe('/b.png');
+  const peer = { userId: 'u2', user } as any;
+  expect(dmAvatarUrl(chan({ type: 'DIRECT', members: [member('me', 'Me'), peer] }), 'me')).toBe('/api/files/download/a.png');
+  expect(dmAvatarUrl(chan({ type: 'GROUP_DIRECT', members: [peer] }), 'me')).toBeNull();
 });
 
 test('parseInviteCode accepts links and bare codes', () => {
@@ -92,4 +123,41 @@ test('only authors edit; authors and workspace admins delete; nothing once delet
   expect(messagePermissions(msg({ userId: 'u2' }), 'me', false)).toEqual({ canEdit: false, canDelete: false });
   expect(messagePermissions(msg({ userId: 'u2' }), 'me', true)).toEqual({ canEdit: false, canDelete: true });
   expect(messagePermissions(msg({ userId: 'me', isDeleted: true }), 'me', true)).toEqual({ canEdit: false, canDelete: false });
+});
+
+describe('messageChangeLabel', () => {
+  const sent = '2026-11-17T10:42:00';
+  const make = (over: Partial<Message>) => ({ createdAt: sent, updatedAt: sent, isEdited: false, isDeleted: false, ...over }) as Message;
+
+  test('nothing for a message that was never edited or deleted', () => {
+    expect(messageChangeLabel(make({ updatedAt: '2026-11-17T10:45:00' }))).toBeNull(); // e.g. only pinned
+  });
+
+  test('hidden when updatedAt equals createdAt, or is missing or invalid', () => {
+    expect(messageChangeLabel(make({ isEdited: true }))).toBeNull();
+    expect(messageChangeLabel(make({ isEdited: true, updatedAt: undefined as never }))).toBeNull();
+    expect(messageChangeLabel(make({ isEdited: true, updatedAt: 'nope' }))).toBeNull();
+  });
+
+  test('says edited or deleted with the time it happened', () => {
+    expect(messageChangeLabel(make({ isEdited: true, updatedAt: '2026-11-17T10:45:00' }))).toMatch(/^edited 10:45/);
+    expect(messageChangeLabel(make({ isDeleted: true, updatedAt: '2026-11-17T11:00:00' }))).toMatch(/^deleted 11:00/);
+    // edited and then deleted reads as deleted
+    expect(messageChangeLabel(make({ isEdited: true, isDeleted: true, updatedAt: '2026-11-17T11:00:00' }))).toMatch(/^deleted/);
+  });
+
+  test('adds the date when it happened on a different day than it was sent', () => {
+    expect(messageChangeLabel(make({ isEdited: true, updatedAt: '2026-11-18T09:05:00' }))).toMatch(/^edited .+, 9:05/);
+  });
+});
+
+describe('deletedLabel', () => {
+  test('plain placeholder when the author deleted it', () => {
+    expect(deletedLabel({})).toBe('This message was deleted.');
+    expect(deletedLabel({ deletedByName: null })).toBe('This message was deleted.');
+  });
+
+  test('names the admin who deleted it', () => {
+    expect(deletedLabel({ deletedByName: 'Maria' })).toBe('This message was deleted by Maria.');
+  });
 });

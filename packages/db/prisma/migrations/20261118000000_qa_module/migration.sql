@@ -1,7 +1,4 @@
 -- CreateEnum
-CREATE TYPE "TicketType" AS ENUM ('EPIC', 'STORY', 'TASK', 'DEFECT');
-
--- CreateEnum
 CREATE TYPE "DefectSeverity" AS ENUM ('CRITICAL', 'MAJOR', 'MINOR', 'TRIVIAL');
 
 -- CreateEnum
@@ -80,8 +77,7 @@ ALTER TABLE "Ticket" ADD COLUMN     "parentId" TEXT,
 ADD COLUMN     "releaseId" TEXT,
 ADD COLUMN     "resolvedAt" TIMESTAMP(3),
 ADD COLUMN     "severity" "DefectSeverity",
-ADD COLUMN     "sprintId" TEXT,
-ADD COLUMN     "type" "TicketType" NOT NULL DEFAULT 'TASK';
+ADD COLUMN     "sprintId" TEXT;
 
 -- CreateTable
 CREATE TABLE "ProjectMemberRole" (
@@ -651,7 +647,6 @@ ALTER TABLE "ReleaseApproval" ADD CONSTRAINT "ReleaseApproval_releaseId_fkey" FO
 
 -- AddForeignKey
 ALTER TABLE "ReleaseApproval" ADD CONSTRAINT "ReleaseApproval_approverId_fkey" FOREIGN KEY ("approverId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
-
 
 -- ==========================================
 -- Data backfill

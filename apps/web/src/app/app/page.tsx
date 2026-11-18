@@ -50,6 +50,9 @@ import {
   Plus,
 } from "lucide-react";
 
+// Longest a typing indicator stays up without a new typing:start (senders refresh it on every keystroke)
+const TYPING_TTL_MS = 6000;
+
 export default function AppDashboard() {
   const router = useRouter();
   const { user, token, isLoading, fetchMe, logout } = useAuthStore();
@@ -106,6 +109,7 @@ export default function AppDashboard() {
   const [showOrgControl, setShowOrgControl] = useState(false);
   const [showCanvasHub, setShowCanvasHub] = useState(false);
   const [showDocsHub, setShowDocsHub] = useState(false);
+  const [showProjectsPanel, setShowProjectsPanel] = useState(false);
   const [docsInitialId, setDocsInitialId] = useState<string | null>(null);
   const [orgControlResetKey, setOrgControlResetKey] = useState(0);
   const [messageForTicket, setMessageForTicket] = useState<Message | null>(
@@ -517,29 +521,36 @@ export default function AppDashboard() {
       if (granted) registerPush();
     });
 
+    // Chime + desktop notification for a message addressed to this user
+    const alertForMessage = (msg: any) => {
+      sounds.playMessageSound();
+      DesktopNotifier.send(
+        msg.user?.displayName || msg.bot?.name || "New Message",
+        msg.content,
+        msg.user?.avatarUrl || msg.bot?.avatarUrl,
+        () => {
+          window.focus();
+          const allChannels = useChatStore.getState().channels;
+          const targetChannel = allChannels.find((c) => c.id === msg.channelId);
+          if (targetChannel) {
+            handleSelectChannel(targetChannel);
+          }
+        },
+      );
+    };
+
     const onNewMessage = (msg: any) => {
       const activeChannel = currentChannelRef.current;
       const isFromOther = !msg.userId || msg.userId !== user.id;
 
-      // Play message chime if message is from another user or bot
-      if (isFromOther) {
-        sounds.playMessageSound();
-        DesktopNotifier.send(
-          msg.user?.displayName || msg.bot?.name || "New Message",
-          msg.content,
-          msg.user?.avatarUrl || msg.bot?.avatarUrl,
-          () => {
-            window.focus();
-            const allChannels = useChatStore.getState().channels;
-            const targetChannel = allChannels.find(
-              (c) => c.id === msg.channelId,
-            );
-            if (targetChannel) {
-              handleSelectChannel(targetChannel);
-            }
-          },
-        );
+      // Alert for channel messages from another user or bot. Thread replies reach everyone in the channel (to keep
+      // reply counts and open threads current), but only the people in the thread are alerted, via thread:reply_notify.
+      if (isFromOther && !msg.parentMessageId) {
+        alertForMessage(msg);
       }
+
+      // Their message arrived, so they are no longer typing it
+      if (msg.userId && !msg.parentMessageId) clearTyping(msg.channelId, msg.userId);
 
       if (msg.parentMessageId) {
         addThreadReply(msg);
@@ -564,17 +575,36 @@ export default function AppDashboard() {
       }
     };
 
-    const onTypingStart = ({ channelId, username }: any) => {
-      setTypingUser(channelId, username, true);
+    // Typing indicators are tracked per user id. They clear on typing:stop, when that person's message arrives, and
+    // after TYPING_TTL_MS without a refresh, so a lost stop event (closed tab, dropped connection) can't leave one stuck.
+    const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const clearTyping = (channelId: string, userId: string) => {
+      const key = `${channelId}:${userId}`;
+      clearTimeout(typingTimers.get(key));
+      typingTimers.delete(key);
+      setTypingUser(channelId, { userId, username: "" }, false);
     };
 
-    const onTypingStop = ({ channelId }: any) => {
-      setTypingUser(channelId, "", false);
+    const onTypingStart = ({ channelId, username, userId }: any) => {
+      if (!channelId || !userId || userId === user.id) return;
+      setTypingUser(channelId, { userId, username }, true);
+      const key = `${channelId}:${userId}`;
+      clearTimeout(typingTimers.get(key));
+      typingTimers.set(
+        key,
+        setTimeout(() => clearTyping(channelId, userId), TYPING_TTL_MS),
+      );
+    };
+
+    const onTypingStop = ({ channelId, userId }: any) => {
+      if (channelId && userId) clearTyping(channelId, userId);
     };
 
     const onCallStarted = (callData: any) => {
-      // If someone else started a call, notify user
-      if (callData.hostUserId !== user.id) {
+      // If someone else started a call, notify user, unless we're already in that call
+      const huddle = useHuddleStore.getState();
+      const alreadyInCall = huddle.isActive && huddle.channelId === callData.channelId;
+      if (callData.hostUserId !== user.id && !alreadyInCall) {
         setIncomingCall(callData);
       }
       if (callData.channelId) {
@@ -584,7 +614,10 @@ export default function AppDashboard() {
 
     const onCallEnded = (payload: { channelId: string }) => {
       if (payload?.channelId) {
-        useHuddleStore.getState().clearChannelParticipants(payload.channelId);
+        const huddle = useHuddleStore.getState();
+        huddle.clearChannelParticipants(payload.channelId);
+        // The call is over, so stop ringing for it
+        if (huddle.incomingCall?.channelId === payload.channelId) huddle.dismissIncomingCall();
         setActiveHuddleChannel(null);
       }
     };
@@ -706,6 +739,7 @@ export default function AppDashboard() {
 
     socket.on("account:deactivated", onAccountDeactivated);
     socket.on("message:new", onNewMessage);
+    socket.on("thread:reply_notify", alertForMessage);
     socket.on("message:reaction", onReaction);
     socket.on("message:updated", onMessageUpdated);
     socket.on("message:pinned", onMessagePinned);
@@ -739,12 +773,15 @@ export default function AppDashboard() {
     return () => {
       socket.off("account:deactivated", onAccountDeactivated);
       socket.off("message:new", onNewMessage);
+      socket.off("thread:reply_notify", alertForMessage);
       socket.off("message:reaction", onReaction);
       socket.off("message:updated", onMessageUpdated);
       socket.off("message:pinned", onMessagePinned);
       socket.off("message:deleted", onMessageDeleted);
       socket.off("typing:start", onTypingStart);
       socket.off("typing:stop", onTypingStop);
+      typingTimers.forEach(clearTimeout);
+      typingTimers.clear();
       socket.off("huddle:started", onCallStarted);
       socket.off("channel:new", onChannelNew);
       socket.off("channel:updated", onChannelUpdated);
@@ -760,7 +797,7 @@ export default function AppDashboard() {
     setActiveThread(message);
     try {
       const res = await api.get(`/api/messages/${message.id}/replies`);
-      setThreadReplies(res.data.replies || []);
+      setThreadReplies(res.data.replies || [], message.id);
     } catch (err) {
       console.error("Failed to load thread replies", err);
     }
@@ -822,18 +859,25 @@ export default function AppDashboard() {
     );
   }
 
-  // Workspace rail feature shortcuts (Home / Canvas / Docs)
+  // Workspace rail feature shortcuts (Home / Canvas / Docs / Projects)
   const docsActive = showDocsHub && !!currentWorkspace;
   const railProps = {
     presence,
     onLogout: logout,
-    activeFeature: showCanvasHub ? ("canvas" as const) : docsActive ? ("docs" as const) : ("home" as const),
+    activeFeature: showCanvasHub
+      ? ("canvas" as const)
+      : docsActive
+      ? ("docs" as const)
+      : showProjectsPanel
+      ? ("projects" as const)
+      : ("home" as const),
     // Home: back to the channel / project view
     onGoHome: currentWorkspace
       ? () => {
           setShowCanvasHub(false);
           setShowDocsHub(false);
           setShowOrgControl(false);
+          setShowProjectsPanel(false);
           syncUrlToCurrent();
         }
       : undefined,
@@ -844,15 +888,33 @@ export default function AppDashboard() {
             setShowDocsHub(false);
             syncUrlToCurrent();
           }
+          if (showOrgControl) setShowOrgControl(false);
+          setShowProjectsPanel(false);
           setShowCanvasHub((v) => !v);
         }
       : undefined,
     // Docs are workspace-level, not tied to the open project
     onOpenDocs: currentWorkspace
       ? () => {
-          if (!showDocsHub) return handleOpenDocs();
+          if (showOrgControl) setShowOrgControl(false);
+          if (!showDocsHub) {
+            setShowProjectsPanel(false);
+            return handleOpenDocs();
+          }
           setShowDocsHub(false);
           syncUrlToCurrent();
+        }
+      : undefined,
+    // Projects & Boards: toggles the list back open in the channel sidebar
+    onOpenProjects: currentWorkspace
+      ? () => {
+          if (showCanvasHub) setShowCanvasHub(false);
+          if (showDocsHub) {
+            setShowDocsHub(false);
+            syncUrlToCurrent();
+          }
+          if (showOrgControl) setShowOrgControl(false);
+          setShowProjectsPanel((v) => !v);
         }
       : undefined,
   };
@@ -883,7 +945,7 @@ export default function AppDashboard() {
                 handleSelectWorkspace(ws);
               }}
             />
-            {currentWorkspace && !showCanvasHub && !docsActive && (
+            {currentWorkspace && !showCanvasHub && !docsActive && !showOrgControl && (
               <ChannelSidebar
                 workspace={currentWorkspace}
                 channels={channels}
@@ -892,6 +954,7 @@ export default function AppDashboard() {
                 members={members}
                 projects={projects}
                 currentProject={currentProject}
+                showProjects={showProjectsPanel}
                 activeHuddleChannelId={
                   activeHuddleChannel || activeHuddleChannelId
                 }
@@ -965,7 +1028,7 @@ export default function AppDashboard() {
       </div>
 
       {/* 2. Channels & Members Sidebar (Desktop) */}
-      {currentWorkspace && !showCanvasHub && !docsActive && (
+      {currentWorkspace && !showCanvasHub && !docsActive && !showOrgControl && (
         <div className="hidden md:flex shrink-0 h-full">
           <ChannelSidebar
             workspace={currentWorkspace}
@@ -975,6 +1038,7 @@ export default function AppDashboard() {
             members={members}
             projects={projects}
             currentProject={currentProject}
+            showProjects={showProjectsPanel}
             activeHuddleChannelId={activeHuddleChannel || activeHuddleChannelId}
             onSelectChannel={handleSelectChannel}
             onSelectUserDM={handleSelectUserDM}
@@ -1179,7 +1243,7 @@ export default function AppDashboard() {
           channel={currentChannel}
           messages={messages}
           currentUser={user}
-          typingUsers={typingUsers[currentChannel.id] || []}
+          typingUsers={(typingUsers[currentChannel.id] || []).map((t) => t.username)}
           hasMoreMessages={hasMoreMessages}
           isLoadingOlder={isLoadingOlder}
           onLoadOlderMessages={handleLoadOlderMessages}

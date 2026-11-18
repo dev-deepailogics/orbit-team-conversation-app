@@ -10,16 +10,16 @@ import type {
   TicketType,
   WorkspaceMember,
 } from '@orbit/types';
-import { Bug, Check, CheckSquare, BookOpen, Layers, Loader2, X } from 'lucide-react';
+import { Check, Loader2, X } from 'lucide-react';
+import { TICKET_TYPES as BASE_TICKET_TYPES } from '../../lib/ticketTypes';
 
 // ---- labels: technical enum -> friendly UI name ----
-export const TYPE_META: Record<TicketType, { label: string; hint: string; color: string; icon: any }> = {
-  EPIC: { label: 'Feature', hint: 'A large piece of work made of several requirements', color: '#8B5CF6', icon: Layers },
-  STORY: { label: 'Requirement', hint: 'What a user needs; test cases verify it', color: '#10B981', icon: BookOpen },
-  TASK: { label: 'Task', hint: 'Technical work', color: '#3B82F6', icon: CheckSquare },
-  DEFECT: { label: 'Bug', hint: 'Something does not work as expected', color: '#EF4444', icon: Bug },
-};
-export const TICKET_TYPES: TicketType[] = ['STORY', 'TASK', 'DEFECT', 'EPIC'];
+// Labels, colours and icons come from the app-wide ticket type list so the
+// board and the QA screens always use the same names.
+export const TYPE_META = Object.fromEntries(
+  BASE_TICKET_TYPES.map((t) => [t.value, { label: t.label, hint: t.description, color: t.color, icon: t.icon }]),
+) as Record<TicketType, { label: string; hint: string; color: string; icon: any }>;
+export const TICKET_TYPES: TicketType[] = BASE_TICKET_TYPES.map((t) => t.value);
 
 export const SEVERITY_META: Record<DefectSeverity, { label: string; color: string }> = {
   CRITICAL: { label: 'Critical', color: '#DC2626' },

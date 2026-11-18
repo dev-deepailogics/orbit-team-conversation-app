@@ -193,6 +193,9 @@ export interface Message {
   content: string; // Markdown or rich text
   isEdited: boolean;
   isDeleted: boolean;
+  // When an admin (not the author) deleted the message: who. Absent when the author deleted it.
+  deletedById?: string | null;
+  deletedByName?: string | null;
   isPinned: boolean;
   createdAt: string;
   updatedAt: string;
@@ -307,6 +310,7 @@ export interface SlashCommandPayload {
 // 8. Projects & Kanban Boards (Trello-like)
 // ==========================================
 export type TicketPriority = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+export type TicketType = "TASK" | "BUG" | "STORY" | "EPIC";
 
 export interface Project {
   id: string;
@@ -358,6 +362,7 @@ export interface Ticket {
   title: string;
   description: string | null;
   priority: TicketPriority;
+  type: TicketType;
   orderIndex: number;
   dueDate: string | null;
   createdById: string;
@@ -385,7 +390,6 @@ export interface Ticket {
   loom?: string | null;
   status?: string | null;
   // QA module
-  type?: TicketType;
   severity?: DefectSeverity | null;
   parentId?: string | null;
   sprintId?: string | null;
@@ -494,6 +498,8 @@ export const SOCKET_EVENTS = {
 
   // Presence & Notifications
   USER_STATUS_CHANGE: "user:status_change",
+  // Sent only to the people in a thread (not the whole channel) when someone replies in it
+  THREAD_REPLY_NOTIFY: "thread:reply_notify",
   NOTIFICATION_NEW: "notification:new",
 
   // Employee Availability & Time Tracking
@@ -531,7 +537,7 @@ export interface UserAvailabilityRecord {
 // ==========================================
 // 11. QA / Testing module
 // ==========================================
-export type TicketType = "EPIC" | "STORY" | "TASK" | "DEFECT";
+// TicketType ("TASK" | "BUG" | "STORY" | "EPIC") is declared with Ticket above.
 export type DefectSeverity = "CRITICAL" | "MAJOR" | "MINOR" | "TRIVIAL";
 export type ColumnCategory = "TODO" | "IN_PROGRESS" | "DONE";
 export type ProjectRole = "MANAGER" | "QA_LEAD" | "TESTER" | "DEVELOPER" | "VIEWER";
