@@ -13,6 +13,7 @@ import {
   FileText,
   Film,
   Hash,
+  HardDrive,
   Music,
   Paperclip,
   RefreshCw,
@@ -42,6 +43,36 @@ export const StorageSettings: React.FC<{
   const [filter, setFilter] = useState<Filter>('all');
   const [review, setReview] = useState<Review>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Where chat uploads go: the workspace's Google Drive, or (when it's unavailable) the server or nowhere.
+  const [drive, setDrive] = useState<{
+    connected: boolean;
+    email?: string | null;
+    canManage: boolean;
+    chatStorageFallback: 'server' | 'block';
+  } | null>(null);
+  const [savingFallback, setSavingFallback] = useState(false);
+
+  useEffect(() => {
+    api
+      .get(`/api/google/status?workspaceId=${workspace.id}`)
+      .then((res) => setDrive(res.data))
+      .catch(() => setDrive(null));
+  }, [workspace.id]);
+
+  const changeFallback = async (value: 'server' | 'block') => {
+    if (!drive) return;
+    const previous = drive.chatStorageFallback;
+    setDrive({ ...drive, chatStorageFallback: value });
+    setSavingFallback(true);
+    try {
+      await api.patch(`/api/workspaces/${workspace.id}/settings`, { chatStorageFallback: value });
+    } catch (err: any) {
+      setDrive((d) => d && { ...d, chatStorageFallback: previous });
+      alert(err.response?.data?.error || 'Could not save the setting');
+    } finally {
+      setSavingFallback(false);
+    }
+  };
 
   const fetchStorage = async () => {
     try {
@@ -139,6 +170,45 @@ export const StorageSettings: React.FC<{
         }
       />
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 flex flex-col gap-4" style={{ backgroundColor: 'var(--theme-bg-surface)' }}>
+        {drive && (
+          <Card>
+            <CardTitle title="Where chat files are saved" subtitle="Files and media shared in channels, threads and DMs" />
+            <SettingRow
+              icon={<HardDrive size={18} />}
+              title={drive.connected ? 'Google Drive' : 'Google Drive is not connected'}
+              subtitle={
+                drive.connected
+                  ? `New chat uploads are saved to ${drive.email || 'the connected Google Drive'}`
+                  : 'Admins can connect it from Organization Control → Media'
+              }
+            />
+            <SettingRow
+              icon={<Paperclip size={18} />}
+              title="When Google Drive isn't available"
+              subtitle="Not connected, or its Google sign-in has expired"
+              action={
+                drive.canManage ? (
+                  <select
+                    aria-label="When Google Drive isn't available"
+                    value={drive.chatStorageFallback}
+                    disabled={savingFallback}
+                    onChange={(e) => changeFallback(e.target.value as 'server' | 'block')}
+                    className="h-9 px-3 rounded-[10px] border text-sm font-semibold cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--theme-bg-app)', borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
+                  >
+                    <option value="server">Save on the Orbit server</option>
+                    <option value="block">Block uploads</option>
+                  </select>
+                ) : (
+                  <span className="text-sm font-semibold shrink-0" style={{ color: 'var(--theme-text)' }}>
+                    {drive.chatStorageFallback === 'block' ? 'Uploads blocked' : 'Saved on the Orbit server'}
+                  </span>
+                )
+              }
+            />
+          </Card>
+        )}
+
         <Card>
           <CardTitle
             title="Storage used"

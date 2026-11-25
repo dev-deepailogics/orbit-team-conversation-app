@@ -1,6 +1,9 @@
 import path from 'path';
 import fs from 'fs';
 import { pipeline } from 'stream/promises';
+import { prisma } from '@orbit/db';
+import { getWorkspaceDrive } from './driveAuth.js';
+import { ensureChannelFolder, WorkspaceDrive } from './driveFolders.js';
 
 export interface StorageDriver {
   providerName: string;
@@ -136,8 +139,116 @@ export class LocalStorageDriver implements StorageDriver {
   }
 }
 
-// Default storage driver instance (Local by default, easily swapped with Firebase/S3)
-export const storageDriver: StorageDriver = new LocalStorageDriver();
+// ---------------------------------------------------------------------------------------------
+// Google Drive storage: the workspace's connected Google account. Keys look like
+// "gdrive/<workspaceId>/<driveFileId>", so reads and deletes know where a file lives without a DB lookup.
+// ---------------------------------------------------------------------------------------------
+const DRIVE_KEY_PREFIX = 'gdrive/';
+
+/** Upload refused: Drive isn't usable and the workspace chose to block uploads instead of saving on the server. */
+export class StorageBlockedError extends Error {}
+
+/** What a workspace does with uploads when its Google Drive isn't connected (Workspace.settings.chatStorageFallback). */
+export type ChatStorageFallback = 'server' | 'block';
+
+export function parseDriveKey(fileKey: string): { workspaceId: string; fileId: string } | null {
+  if (!fileKey.startsWith(DRIVE_KEY_PREFIX)) return null;
+  const [workspaceId, fileId, ...rest] = fileKey.slice(DRIVE_KEY_PREFIX.length).split('/');
+  return workspaceId && fileId && rest.length === 0 ? { workspaceId, fileId } : null;
+}
+
+async function uploadToDrive(
+  ws: WorkspaceDrive,
+  params: { stream: NodeJS.ReadableStream; fileName: string; mimeType: string; workspaceId: string; channelId: string }
+) {
+  const folderId = await ensureChannelFolder(ws, params.workspaceId, params.channelId);
+  const res = await ws.drive.files.create({
+    requestBody: { name: params.fileName, parents: [folderId] },
+    media: { mimeType: params.mimeType, body: params.stream },
+    fields: 'id, size',
+    supportsAllDrives: true,
+  });
+  const fileKey = `${DRIVE_KEY_PREFIX}${params.workspaceId}/${res.data.id}`;
+  return {
+    fileKey,
+    fileUrl: `/api/files/download/${fileKey}`,
+    fileSize: Number(res.data.size || 0),
+    storageProvider: 'GOOGLE_DRIVE',
+  };
+}
+
+async function getDriveFileStream(fileKey: string, options?: { start?: number; end?: number }) {
+  const key = parseDriveKey(fileKey);
+  if (!key) return null;
+  const ws = await getWorkspaceDrive(key.workspaceId);
+  if ('error' in ws) return null; // disconnected / expired: the file can't be read until Drive is reconnected
+  try {
+    const meta = await ws.drive.files.get({ fileId: key.fileId, fields: 'size, mimeType, name', supportsAllDrives: true });
+    const range = options ? `bytes=${options.start ?? 0}-${options.end ?? ''}` : undefined;
+    const media = await ws.drive.files.get(
+      { fileId: key.fileId, alt: 'media', supportsAllDrives: true },
+      { responseType: 'stream', headers: range ? { Range: range } : undefined }
+    );
+    return {
+      stream: media.data as NodeJS.ReadableStream,
+      size: Number(meta.data.size || 0),
+      mimeType: meta.data.mimeType || undefined,
+      fileName: meta.data.name || undefined,
+    };
+  } catch (err) {
+    console.error(`Failed to read Google Drive file ${fileKey}:`, err);
+    return null;
+  }
+}
+
+async function deleteDriveFile(fileKey: string): Promise<boolean> {
+  const key = parseDriveKey(fileKey);
+  if (!key) return false;
+  const ws = await getWorkspaceDrive(key.workspaceId);
+  if ('error' in ws) return false;
+  try {
+    await ws.drive.files.delete({ fileId: key.fileId, supportsAllDrives: true });
+    return true;
+  } catch (err) {
+    console.error(`Failed to delete Google Drive file ${fileKey}:`, err);
+    return false;
+  }
+}
+
+const localDriver = new LocalStorageDriver();
+
+/**
+ * The storage every upload goes through. Chat uploads (those with a channelId) go to the workspace's Google Drive
+ * when it is connected; otherwise to this server, or nowhere if the workspace set chatStorageFallback = 'block'.
+ * Everything else (avatars, doc images, ticket files) stays on this server.
+ * Reads and deletes follow the file's key, so files saved before Drive was connected keep working.
+ */
+export const storageDriver: StorageDriver = {
+  providerName: 'AUTO',
+
+  async uploadFile(params) {
+    if (!params.channelId) return localDriver.uploadFile(params);
+
+    const ws = await getWorkspaceDrive(params.workspaceId);
+    if (!('error' in ws)) return uploadToDrive(ws, { ...params, channelId: params.channelId });
+
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: params.workspaceId },
+      select: { settings: true },
+    });
+    if ((workspace?.settings as any)?.chatStorageFallback === 'block') {
+      throw new StorageBlockedError(
+        `Uploads are saved to Google Drive in this workspace, but Drive is unavailable (${ws.error})`
+      );
+    }
+    return localDriver.uploadFile(params);
+  },
+
+  deleteFile: (fileKey) => (parseDriveKey(fileKey) ? deleteDriveFile(fileKey) : localDriver.deleteFile(fileKey)),
+
+  getFileStream: (fileKey, options) =>
+    parseDriveKey(fileKey) ? getDriveFileStream(fileKey, options) : localDriver.getFileStream(fileKey, options),
+};
 
 /**
  * Classify file types into readable storage categories

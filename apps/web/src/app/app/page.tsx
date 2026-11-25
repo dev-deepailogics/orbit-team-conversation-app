@@ -327,6 +327,7 @@ export default function AppDashboard() {
       let targetChannel: Channel | null = null;
       let targetProject: Project | null = null;
       let targetIsOrgControl = false;
+      let targetOrgSubview: string | undefined;
       let targetDocs: { docId: string | null } | null = null;
       let targetThreadId: string | null = null;
       if (typeof window !== "undefined") {
@@ -338,6 +339,7 @@ export default function AppDashboard() {
 
         if (urlView === "org-control" || urlView === "organization-control") {
           targetIsOrgControl = true;
+          targetOrgSubview = urlParams.get("subview") || undefined;
         }
         if (urlView === "docs") targetDocs = { docId: urlParams.get("docId") };
         if (urlChId && res.data.channels) {
@@ -353,7 +355,8 @@ export default function AppDashboard() {
       }
 
       if (targetIsOrgControl) {
-        handleOpenOrgControl();
+        // Keep the subview (e.g. media) so a reload or deep link reopens the same page.
+        handleOpenOrgControl(targetOrgSubview);
       } else if (targetProject) {
         handleSelectProject(targetProject);
       } else {

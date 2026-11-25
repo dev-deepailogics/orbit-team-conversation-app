@@ -2,7 +2,7 @@ import { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } fro
 import { prisma, Prisma } from '@orbit/db';
 import { RECORDING_LIMITS, RecordingViewedEvent, RecordingViewers, SOCKET_EVENTS } from '@orbit/types';
 import { Readable } from 'stream';
-import { storageDriver } from '../services/storage.js';
+import { storageDriver, StorageBlockedError } from '../services/storage.js';
 import { verifyWorkspaceMember, verifyChannelAccess, canUserAccessChannel } from '../utils/security.js';
 
 const RECORDING_INCLUDE = {
@@ -203,6 +203,9 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       await Promise.all(storedKeys.map((k) => storageDriver.deleteFile(k)));
       if (err?.code === 'FST_REQ_FILE_TOO_LARGE') {
         return reply.status(413).send({ error: `Recording is larger than ${RECORDING_LIMITS.maxBytes / (1024 * 1024)} MB` });
+      }
+      if (err instanceof StorageBlockedError) {
+        return reply.status(409).send({ error: err.message, code: 'STORAGE_BLOCKED' });
       }
       fastify.log.error(err, 'Failed to upload recording');
       return reply.status(500).send({ error: 'Failed to process recording upload' });

@@ -8,6 +8,7 @@ import {
   sendSystemNotification,
 } from "../services/systemBot.js";
 import { handleMessageMentions } from "../services/mentionService.js";
+import { renameChannelFolder } from "../services/driveFolders.js";
 import {
   generateRandomPersona,
   getOrCreateAnonProfile,
@@ -1124,6 +1125,12 @@ export const channelRoutes: FastifyPluginAsync = async (
       if (fastify.io) {
         await emitChannel(`channel:${channelId}`, "channel:updated", updated);
         await emitChannel(`workspace:${updated.workspaceId}`, "channel:updated", updated);
+      }
+
+      if (parseResult.data.name) {
+        renameChannelFolder(updated).catch((err) =>
+          fastify.log.warn(err, "Could not rename the channel's Google Drive folder"),
+        );
       }
 
       return reply.send(sanitizeChannelForViewer(updated, userId));

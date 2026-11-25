@@ -32,6 +32,7 @@ import {
   performAutoCheckoutBackfill,
 } from "./routes/availability.js";
 import { driveRoutes } from "./routes/drive.js";
+import { claimLegacyGoogleAccount } from "./services/driveAuth.js";
 import { canvasRoutes } from "./routes/canvases.js";
 import { documentRoutes } from "./routes/documents.js";
 import { avatarRoutes } from "./routes/avatar.js";
@@ -204,6 +205,10 @@ async function bootstrap() {
     await fastify.listen({ port: PORT, host: HOST });
     console.log(
       `🚀 Orbit Backend & Socket Server running on http://${HOST}:${PORT}`,
+    );
+
+    await claimLegacyGoogleAccount().catch((err) =>
+      fastify.log.error(err, "Could not move the legacy Google Drive account to its workspace"),
     );
 
     // Initial check for any unclosed sessions from previous days

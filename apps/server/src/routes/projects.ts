@@ -4,6 +4,7 @@ import { prisma } from "@orbit/db";
 import { SOCKET_EVENTS } from "@orbit/types";
 import { z } from "zod";
 import { sendTicketBotNotification } from "../services/systemBot.js";
+import { createProjectFolder, renameProjectFolder } from "../services/driveFolders.js";
 
 // Freshly uploaded ticket attachments carry a `fileKey` (from /api/files/upload) and have
 // no Attachment DB row yet, so the download route can't resolve their real MIME type.
@@ -187,7 +188,7 @@ const recentTicketOrder: Array<
 > = [{ orderIndex: "desc" }, { createdAt: "desc" }, { id: "desc" }];
 
 // Returns the error to send, or null when the user may view the project.
-async function projectAccessError(
+export async function projectAccessError(
   project: {
     workspaceId: string;
     createdById: string;
@@ -492,6 +493,11 @@ export const projectRoutes: FastifyPluginAsync = async (
         .to(`workspace:${workspaceId}`)
         .emit(SOCKET_EVENTS.PROJECT_NEW, project);
 
+      // Its Drive folder, in the background: Drive being slow or not connected never blocks creating a project.
+      createProjectFolder(project).catch((err) =>
+        fastify.log.warn(err, "Could not create the project's Google Drive folder"),
+      );
+
       return reply.status(201).send(project);
     },
   );
@@ -677,6 +683,12 @@ export const projectRoutes: FastifyPluginAsync = async (
       fastify.io
         .to(`workspace:${project.workspaceId}`)
         .emit(SOCKET_EVENTS.PROJECT_UPDATE, updated);
+
+      if (parseResult.data.name) {
+        renameProjectFolder(updated).catch((err) =>
+          fastify.log.warn(err, "Could not rename the project's Google Drive folder"),
+        );
+      }
 
       return reply.send(updated);
     },

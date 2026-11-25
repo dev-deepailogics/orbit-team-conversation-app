@@ -185,6 +185,7 @@ model Workspace {
   attachments Attachment[]
   canvases    Canvas[]
   recordings  Recording[]
+  googleConnection GoogleConnection?
 
   @@index([slug])
   @@index([ownerId])
@@ -216,6 +217,8 @@ model Channel {
   type        ChannelType @default(PUBLIC)
   isArchived  Boolean     @default(false)
   isAnonymous Boolean     @default(false)
+  // Google Drive folder ("Orbit Chat Uploads/<channel>") this channel's chat files are saved in; made on first upload.
+  driveFolderId String?
   whiteboardData Json?
   createdById String
   createdAt   DateTime    @default(now())
@@ -748,11 +751,28 @@ model TicketComment {
   @@index([userId])
 }
 
+// Legacy: the old server-wide Google account. On boot it is moved into GoogleConnection (see
+// claimLegacyGoogleAccount). Delete this model once every environment has booted that code.
 model GoogleOAuth {
   id           String   @id @default("google_oauth")
   tokens       Json     // Stores access_token, refresh_token, scope, token_type, expiry_date
   updatedAt    DateTime @updatedAt
   createdAt    DateTime @default(now())
+}
+
+// The Google account a workspace admin connected. It backs that workspace's Drive media storage.
+model GoogleConnection {
+  id           String    @id @default(uuid())
+  workspaceId  String    @unique
+  tokens       Json      // access_token, refresh_token, scope, expiry_date (as returned by Google)
+  // Drive folder that new project folders are created in. null = GOOGLE_DRIVE_ROOT_FOLDER_IDS, else My Drive.
+  rootFolderId String?
+  // "Orbit Chat Uploads" folder (inside the root folder) that chat attachments are saved in; created on first upload.
+  chatFolderId String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 }
 
 model MediaFolder {

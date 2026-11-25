@@ -3,7 +3,7 @@ import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
 import path from 'path';
 import fs from 'fs';
-import { storageDriver, classifyFileType, formatBytes } from '../services/storage.js';
+import { storageDriver, classifyFileType, formatBytes, StorageBlockedError } from '../services/storage.js';
 import { verifyChannelAccess } from '../utils/security.js';
 
 export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -142,6 +142,10 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         uploader,
       });
     } catch (err) {
+      if (err instanceof StorageBlockedError) {
+        // 409, not 401: a 401 makes the web client end the user's Orbit session.
+        return reply.status(409).send({ error: err.message, code: 'STORAGE_BLOCKED' });
+      }
       fastify.log.error(err, 'Failed to upload file');
       return reply.status(500).send({ error: 'Failed to process file upload' });
     }
@@ -169,7 +173,7 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(404).send({ error: 'File not found on storage server' });
     }
 
-    const mimeType = attachment?.fileType || 'application/octet-stream';
+    const mimeType = attachment?.fileType || fileData.mimeType || 'application/octet-stream';
     const originalName = attachment?.fileName || fileData.fileName || 'file';
 
     const dispositionType = downloadQuery ? 'attachment' : 'inline';
@@ -207,6 +211,8 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       if (start >= 0 && start <= end && end < totalSize) {
         const chunkLength = end - start + 1;
         const rangeStream = await storageDriver.getFileStream(rawKey, { start, end });
+        // Close the unused full-file stream (for Drive it is an open download, not a lazy file handle).
+        if (rangeStream) (fileData.stream as any).destroy?.();
 
         reply.status(206);
         reply.header('Content-Range', `bytes ${start}-${end}/${totalSize}`);

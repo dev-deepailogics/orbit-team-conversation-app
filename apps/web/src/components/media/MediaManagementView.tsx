@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { api } from '../../lib/api';
+import { api, TOKEN_KEY } from '../../lib/api';
 import {
   Folder,
   FolderPlus,
@@ -112,6 +112,9 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
   const [isDriveConnected, setIsDriveConnected] = useState<boolean | null>(null);
   const [connectedEmail, setConnectedEmail] = useState<string | null>(null);
   const [checkingConnection, setCheckingConnection] = useState<boolean>(true);
+  // Only workspace owners/admins may connect or disconnect the workspace's Google account (server decides).
+  const [canManageDrive, setCanManageDrive] = useState<boolean>(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
 
   // Projects state
   const [projects, setProjects] = useState<ProjectOption[]>([]);
@@ -163,22 +166,35 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
 
   // 1. Check Google Drive connection status
   const checkDriveStatus = useCallback(async () => {
+    if (!workspace?.id) return;
     try {
       setCheckingConnection(true);
-      const res = await api.get('/api/google/status');
+      const res = await api.get(`/api/google/status?workspaceId=${workspace.id}`);
       setIsDriveConnected(Boolean(res.data.connected));
       setConnectedEmail(res.data.email || null);
-    } catch {
+      setCanManageDrive(Boolean(res.data.canManage));
+    } catch (err: any) {
       setIsDriveConnected(false);
       setConnectedEmail(null);
+      setConnectError(err.response?.data?.error || 'Could not check the Google Drive connection');
     } finally {
       setCheckingConnection(false);
     }
-  }, []);
+  }, [workspace?.id]);
 
   useEffect(() => {
     checkDriveStatus();
   }, [checkDriveStatus]);
+
+  const handleConnect = async () => {
+    setConnectError(null);
+    try {
+      const res = await api.post('/api/google/connect', { workspaceId: workspace.id });
+      window.location.href = res.data.url;
+    } catch (err: any) {
+      setConnectError(err.response?.data?.error || 'Could not start Google sign-in');
+    }
+  };
 
   // 2. Fetch Projects for Workspace
   useEffect(() => {
@@ -241,7 +257,7 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
       if (!folderId || !isDriveConnected) return;
       try {
         setFileLoading(true);
-        const res = await api.get(`/api/drive/files?folderId=${folderId}`);
+        const res = await api.get(`/api/drive/files?folderId=${folderId}&projectId=${selectedProjectId}`);
         setDriveFiles(res.data.files || []);
       } catch (err) {
         console.error('Failed to load files:', err);
@@ -249,7 +265,7 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
         setFileLoading(false);
       }
     },
-    [isDriveConnected]
+    [isDriveConnected, selectedProjectId]
   );
 
   useEffect(() => {
@@ -306,6 +322,7 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
     if (!renamingFolder || !renameFolderName.trim()) return;
     try {
       await api.patch('/api/drive/folders', {
+        projectId: selectedProjectId,
         folderId: renamingFolder.id,
         name: renameFolderName.trim(),
       });
@@ -320,7 +337,7 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
   const handleDeleteFolder = async (folder: DriveFolder) => {
     if (!confirm(`Delete folder "${folder.name}" and all media inside it?`)) return;
     try {
-      await api.delete(`/api/drive/folders?folderId=${folder.id}`);
+      await api.delete(`/api/drive/folders?folderId=${folder.id}&projectId=${selectedProjectId}`);
       loadFolders(currentFolderId);
     } catch (err: any) {
       alert(err.response?.data?.error || 'Failed to delete folder');
@@ -484,9 +501,15 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
   };
 
   const handleDisconnect = async () => {
-    if (!confirm('Are you sure you want to disconnect Google Drive?')) return;
+    if (
+      !confirm(
+        `Disconnect Google Drive from ${workspace?.name || 'this workspace'}?\n\n` +
+          'Files stay in Drive, but chat files saved there will not open in Orbit until the same account is reconnected.'
+      )
+    )
+      return;
     try {
-      await api.delete('/api/google/disconnect');
+      await api.delete(`/api/google/disconnect?workspaceId=${workspace.id}`);
       setIsDriveConnected(false);
       setFolders([]);
       setDriveFiles([]);
@@ -494,6 +517,14 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
       alert(err.response?.data?.error || 'Failed to disconnect');
     }
   };
+
+  // <video>/<img> can't send the Authorization header, so the access token goes in the URL.
+  // ponytail: access tokens last ~15 min, so a very long preview can stop mid-way; reopen it to continue.
+  const previewSrc = previewMediaFile
+    ? `/api/drive/files/content?fileId=${encodeURIComponent(previewMediaFile.id)}&projectId=${encodeURIComponent(
+        selectedProjectId
+      )}&token=${encodeURIComponent(localStorage.getItem(TOKEN_KEY) || '')}`
+    : '';
 
   return (
     <div
@@ -554,21 +585,41 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
               Checking Drive...
             </span>
           ) : isDriveConnected ? (
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-xs font-semibold">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Connected:</span>
-              <span className="text-[var(--theme-text)] font-normal underline">{connectedEmail || 'affansidd1030@gmail.com'}</span>
-            </div>
-          ) : (
-            <a
-              href="/api/google/auth"
-              title="Connect to affansidd1030@gmail.com"
+            <>
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-xs font-semibold">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span>Connected:</span>
+                <span className="text-[var(--theme-text)] font-normal underline">{connectedEmail || 'Google Drive'}</span>
+              </div>
+              {canManageDrive && (
+                <button
+                  onClick={handleDisconnect}
+                  className="text-xs font-semibold hover:underline"
+                  style={{ color: 'var(--theme-text-muted)' }}
+                >
+                  Disconnect
+                </button>
+              )}
+            </>
+          ) : canManageDrive ? (
+            <button
+              onClick={handleConnect}
               className="px-4 py-2 rounded-xl text-xs font-bold text-white shadow-sm flex items-center gap-1.5 transition hover:opacity-90"
               style={{ backgroundColor: 'var(--theme-primary)' }}
             >
               <HardDrive size={14} />
-              <span>Connect Drive (affansidd1030@gmail.com)</span>
-            </a>
+              <span>Connect Google Drive</span>
+            </button>
+          ) : (
+            <span className="text-xs" style={{ color: 'var(--theme-text-muted)' }}>
+              Ask a workspace admin to connect Google Drive.
+            </span>
+          )}
+          {connectError && (
+            <span className="w-full text-xs text-red-500 flex items-center gap-1.5">
+              <AlertCircle size={12} />
+              {connectError}
+            </span>
           )}
         </div>
       </div>
@@ -1343,11 +1394,11 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
                   controls
                   autoPlay
                   className="max-h-[60vh] rounded"
-                  src={`/api/drive/files/content?fileId=${encodeURIComponent(previewMediaFile.id)}`}
+                  src={previewSrc}
                 />
               ) : previewMediaFile.mimeType.startsWith('image/') ? (
                 <img
-                  src={`/api/drive/files/content?fileId=${encodeURIComponent(previewMediaFile.id)}`}
+                  src={previewSrc}
                   alt={previewMediaFile.name}
                   className="max-h-[60vh] object-contain rounded"
                 />

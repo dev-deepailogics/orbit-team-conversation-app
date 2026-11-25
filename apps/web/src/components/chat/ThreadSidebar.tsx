@@ -363,8 +363,9 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
           setThreadAttachments((prev) => [...prev, res.data]);
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to upload thread file', err);
+      alert(err.response?.data?.error || 'File upload failed');
     } finally {
       setIsUploading(false);
       setIsCompressing(false);
