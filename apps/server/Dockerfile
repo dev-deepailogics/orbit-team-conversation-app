@@ -48,6 +48,10 @@ EXPOSE 4000
 # start-period covers the schema sync that runs on boot.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
   CMD wget -q -O /dev/null "http://127.0.0.1:${PORT:-4000}/api/health" || exit 1
+# No USER here on purpose (SAST-FP-04): the entrypoint starts as root only to fix ownership of the uploads volume, then
+# runs the app as the unprivileged "node" user via su-exec (see docker-entrypoint.sh).
+# nosemgrep: dockerfile.security.missing-user-entrypoint.missing-user-entrypoint
 ENTRYPOINT ["docker-entrypoint.sh"]
 # Sync schema on boot; prisma refuses data-losing changes, so a destructive schema edit stops startup instead of dropping data
+# nosemgrep: dockerfile.security.missing-user.missing-user
 CMD ["sh", "-c", "npm run push --workspace=@orbit/db && npm run start --workspace=@orbit/server"]
