@@ -6,6 +6,7 @@ import Fastify, {
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import { internalErrorHandler } from "./services/errorHandler.js";
+import { keepBodylessDeleteCompatible } from "./services/fastifyCompat.js";
 import rateLimit from "@fastify/rate-limit";
 import jwt from "@fastify/jwt";
 import multipart from "@fastify/multipart";
@@ -127,7 +128,11 @@ const ALLOWED_ORIGINS = resolveAllowedOrigins();
 // Behind a reverse proxy / load balancer the client address comes from X-Forwarded-For. TRUST_PROXY: "true", "false",
 // a hop count, or a comma-separated list of proxy addresses/CIDRs. Defaults to true in production (the app is never
 // exposed directly there); rate limiting and audit entries depend on this to see the real client address.
-function resolveTrustProxy(): boolean | string | string[] | ((address: string, hop: number) => boolean) {
+function resolveTrustProxy():
+  | boolean
+  | string
+  | string[]
+  | ((address: string, hop: number) => boolean) {
   const raw = process.env.TRUST_PROXY?.trim();
   if (!raw) return IS_PRODUCTION;
   if (raw === "true") return true;
@@ -305,6 +310,7 @@ async function bootstrap() {
   // Unexpected server errors are logged, never sent to the client; 4xx responses stay unchanged (see errorHandler.ts).
   // Must be set before the routes register so they inherit it.
   fastify.setErrorHandler(internalErrorHandler);
+  keepBodylessDeleteCompatible(fastify);
 
   // Register Routes
   await fastify.register(authRoutes, { prefix: "/api/auth" });
