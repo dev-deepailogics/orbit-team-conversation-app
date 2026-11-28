@@ -11,8 +11,8 @@ import {
 } from '../services/reportSheets.js';
 import { getTodayString, performAutoCheckoutBackfill } from './availability.js';
 
-/** Most people a report can be narrowed to: ids travel in the URL (~37 chars each), and proxies cap it near 8 KB. */
-const MAX_REPORT_USER_IDS = 100;
+/** Most people (or projects) a report can be narrowed to: ids travel in the URL (~37 chars each), and proxies cap it near 8 KB. */
+const MAX_REPORT_IDS = 100;
 /** CSV exports fetch this many pages' worth of units per database round trip. */
 const EXPORT_PAGES_PER_BATCH = 4;
 /** Audit events per database round trip while exporting. */
@@ -24,6 +24,7 @@ interface Ctx {
   to: string;
   today: string;
   userIds: string[] | null; // null = everyone
+  projectIds: string[] | null; // null = every project
   start: Date; // `from` 00:00 PKT
   end: Date; // the day after `to`, 00:00 PKT (exclusive)
 }
@@ -46,6 +47,13 @@ interface Report {
   selfService?: boolean;
   /** What the people filter narrows (shown in the app). */
   peopleFilter: 'employees' | 'assignees' | 'actors';
+  /**
+   * People to offer in the people filter, from the report's own data and current filters (e.g. assignees of the chosen
+   * projects). Without it, the app offers every workspace member.
+   */
+  people?(c: Ctx): Promise<{ id: string; name: string }[]>;
+  /** A second filter on something other than people, e.g. projects; its choices come from `/options`. */
+  itemFilter?: { noun: 'projects'; options(workspaceId: string): Promise<{ id: string; name: string }[]> };
   /** What a page counts, e.g. 25 employees per page. */
   unit: 'employees' | 'projects' | 'events';
   pageSize: number;
@@ -97,7 +105,11 @@ const ticketWhere = (c: Ctx): Prisma.TicketWhereInput => ({
   createdAt: { gte: c.start, lt: c.end },
   ...(c.userIds && { assigneeId: { in: c.userIds } }),
 });
-const projectWhere = (c: Ctx): Prisma.ProjectWhereInput => ({ workspaceId: c.workspaceId, tickets: { some: ticketWhere(c) } });
+const projectWhere = (c: Ctx): Prisma.ProjectWhereInput => ({
+  workspaceId: c.workspaceId,
+  ...(c.projectIds && { id: { in: c.projectIds } }),
+  tickets: { some: ticketWhere(c) },
+});
 const auditWhere = (c: Ctx): Prisma.AuditLogWhereInput => ({
   workspaceId: c.workspaceId, // uses @@index([workspaceId, createdAt])
   createdAt: { gte: c.start, lt: c.end },
@@ -183,6 +195,22 @@ export const REPORTS: Report[] = [
       'Tickets created in the period, per project and assignee, and where they stand now: open, done, overdue, priority, bugs, story points.',
     access: 'manageAllProjects',
     peopleFilter: 'assignees',
+    // ponytail: every project's id and name in one list (searched in the browser); page it with a search query if
+    // workspaces grow to many thousands of projects.
+    // Assignees of tickets created in the range, in the chosen projects (counted in the database, one row per person).
+    async people(c) {
+      const groups = await prisma.ticket.groupBy({
+        by: ['assigneeId'],
+        where: { ...ticketWhere({ ...c, userIds: null }), project: { workspaceId: c.workspaceId, ...(c.projectIds && { id: { in: c.projectIds } }) }, assigneeId: { not: null } },
+      });
+      const names = await userNames(groups.map((g) => g.assigneeId));
+      return [...names].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    },
+    itemFilter: {
+      noun: 'projects',
+      options: (workspaceId) =>
+        prisma.project.findMany({ where: { workspaceId }, select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
+    },
     unit: 'projects',
     pageSize: 20,
     header: PROJECTS_HEADER,
@@ -278,6 +306,27 @@ async function* pagedRows(report: Report, c: Ctx, total: number) {
   for (let skip = 0; skip < total; skip += batch) yield await report.page(c, skip, batch);
 }
 
+type FilterQuery = { from?: string; to?: string; userIds?: string; projectIds?: string };
+
+/** The date range (default: this month so far) and id filters of a report request, validated. */
+function parseFilters(report: Report, workspaceId: string, q: FilterQuery): Ctx | { error: string } {
+  const today = getTodayString();
+  const from = q.from || `${today.slice(0, 7)}-01`;
+  const to = q.to || today;
+  if (!isDate(from) || !isDate(to) || from > to) {
+    return { error: 'from and to must be dates (YYYY-MM-DD), with from on or before to' };
+  }
+  if (daysInRange(from, to) > MAX_REPORT_DAYS) return { error: `Pick a range of at most ${MAX_REPORT_DAYS} days` };
+  const ids = (v?: string) => (v ? [...new Set(v.split(',').filter(Boolean))] : null);
+  const userIds = ids(q.userIds);
+  // Only reports with a project filter take one; ids from another workspace simply match nothing.
+  const projectIds = report.itemFilter?.noun === 'projects' ? ids(q.projectIds) : null;
+  if ((userIds?.length ?? 0) > MAX_REPORT_IDS || (projectIds?.length ?? 0) > MAX_REPORT_IDS) {
+    return { error: `Pick at most ${MAX_REPORT_IDS} at a time, or all of them` };
+  }
+  return { workspaceId, from, to, today, userIds, projectIds, start: pktDayStart(from), end: pktDayStart(addDays(to, 1)) };
+}
+
 export const reportRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   // The reports this caller can open in this workspace, grouped by module (modules with none are left out).
   fastify.get('/:workspaceId', { preHandler: [fastify.authenticate] }, async (request, reply) => {
@@ -289,7 +338,10 @@ export const reportRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     const reports = REPORTS.flatMap((r) => {
       const scope = reportScope(r, access);
       return scope
-        ? [{ key: r.key, module: r.module, title: r.title, description: r.description, unit: r.unit, peopleFilter: r.peopleFilter, scope }]
+        ? [{
+            key: r.key, module: r.module, title: r.title, description: r.description, unit: r.unit,
+            peopleFilter: r.peopleFilter, peopleFromReport: !!r.people, itemFilter: r.itemFilter ? r.itemFilter.noun : null, scope,
+          }]
         : [];
     });
     return REPORT_MODULES.flatMap((m) => {
@@ -298,31 +350,44 @@ export const reportRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     });
   });
 
-  // One report for a date range (default: this month so far), optionally narrowed to some people.
+  // Choices for a report's item filter (e.g. the projects to pick from), for people who can run it team-wide.
+  fastify.get('/:workspaceId/:reportKey/options', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const { workspaceId, reportKey } = request.params as { workspaceId: string; reportKey: string };
+    const report = REPORTS.find((r) => r.key === reportKey);
+    if (!report?.itemFilter) return reply.status(404).send({ error: 'This report has no filter options' });
+    const access = await getWorkspaceAccess((request.user as { id: string }).id, workspaceId);
+    if (reportScope(report, access) !== 'team') return reply.status(403).send({ error: 'You do not have access to this report' });
+    return report.itemFilter.options(workspaceId);
+  });
+
+  // People to offer in a report's people filter, for the current dates and item filter (e.g. the chosen projects'
+  // assignees). Reports without their own list use the workspace members the app already has.
+  fastify.get('/:workspaceId/:reportKey/people', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const { workspaceId, reportKey } = request.params as { workspaceId: string; reportKey: string };
+    const report = REPORTS.find((r) => r.key === reportKey);
+    if (!report?.people) return reply.status(404).send({ error: 'This report has no people list' });
+    const access = await getWorkspaceAccess((request.user as { id: string }).id, workspaceId);
+    if (reportScope(report, access) !== 'team') return reply.status(403).send({ error: 'You do not have access to this report' });
+    const parsed = parseFilters(report, workspaceId, request.query as FilterQuery);
+    if ('error' in parsed) return reply.status(400).send({ error: parsed.error });
+    return report.people(parsed);
+  });
+
+  // One report for a date range (default: this month so far), optionally narrowed to some people (and projects).
   // `?format=json&page=N` returns one page for the app; otherwise the whole report streams as CSV in batches,
   // so a large workspace over a long range never sits in memory.
   fastify.get('/:workspaceId/:reportKey', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const { workspaceId, reportKey } = request.params as { workspaceId: string; reportKey: string };
-    const q = request.query as { from?: string; to?: string; userIds?: string; format?: string; page?: string };
+    const q = request.query as FilterQuery & { format?: string; page?: string };
     const callerId = (request.user as { id: string }).id;
     const report = REPORTS.find((r) => r.key === reportKey);
     if (!report) return reply.status(404).send({ error: 'Report not found' });
 
     const asJson = q.format === 'json';
     const page = Math.max(1, parseInt(q.page ?? '', 10) || 1);
-    const today = getTodayString();
-    const from = q.from || `${today.slice(0, 7)}-01`;
-    const to = q.to || today;
-    if (!isDate(from) || !isDate(to) || from > to) {
-      return reply.status(400).send({ error: 'from and to must be dates (YYYY-MM-DD), with from on or before to' });
-    }
-    if (daysInRange(from, to) > MAX_REPORT_DAYS) {
-      return reply.status(400).send({ error: `Pick a range of at most ${MAX_REPORT_DAYS} days` });
-    }
-    let userIds = q.userIds ? [...new Set(q.userIds.split(',').filter(Boolean))] : null;
-    if (userIds && userIds.length > MAX_REPORT_USER_IDS) {
-      return reply.status(400).send({ error: `Pick at most ${MAX_REPORT_USER_IDS} people, or everyone` });
-    }
+    const parsed = parseFilters(report, workspaceId, q);
+    if ('error' in parsed) return reply.status(400).send({ error: parsed.error });
+    const { from, to } = parsed;
 
     const access = await getWorkspaceAccess(callerId, workspaceId);
     const scope = reportScope(report, access);
@@ -332,14 +397,13 @@ export const reportRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
       audit(request, { ...auditBase, action, outcome: 'failure', metadata: { from, to, reason: 'no_access' } });
       return reply.status(403).send({ error: 'You do not have access to this report' });
     }
-    if (scope === 'self') userIds = [callerId];
+    const c: Ctx = { ...parsed, userIds: scope === 'self' ? [callerId] : parsed.userIds };
 
     if (report.usesCheckIns) await performAutoCheckoutBackfill(fastify);
-    const c: Ctx = { workspaceId, from, to, today, userIds, start: pktDayStart(from), end: pktDayStart(addDays(to, 1)) };
     const total = await report.count(c);
     // Paging through a report is one view: log the first page and every export.
     if (!asJson || page === 1) {
-      audit(request, { ...auditBase, action, metadata: { from, to, total, scope, filtered: !!q.userIds } });
+      audit(request, { ...auditBase, action, metadata: { from, to, total, scope, filtered: !!(q.userIds || c.projectIds) } });
     }
 
     if (asJson) {

@@ -7,7 +7,7 @@ import {
   ArrowLeft, CalendarCheck, ChevronLeft, ChevronRight, Download, FolderKanban, Shield, Table,
 } from "@/components/ui/icons";
 import { DateRangePicker } from "./DateRangePicker";
-import { ReportMemberPicker } from "./ReportMemberPicker";
+import { PickerItem, ReportPicker } from "./ReportPicker";
 
 type Cell = string | number;
 interface ReportInfo {
@@ -16,6 +16,8 @@ interface ReportInfo {
   description: string;
   unit: "employees" | "projects" | "events";
   peopleFilter: "employees" | "assignees" | "actors";
+  itemFilter: "projects" | null; // a second filter, with choices from /options
+  peopleFromReport: boolean; // people to pick come from /people (e.g. assignees of the chosen projects)
   scope: "team" | "self";
 }
 interface ReportModule {
@@ -33,7 +35,7 @@ interface ReportPage {
 
 // Match the server's limits (apps/server/src/routes/reports.ts, services/reportSheets.ts).
 const MAX_REPORT_DAYS = 366;
-const MAX_PEOPLE = 100;
+const MAX_PICKED = 100;
 const pktToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi" }).format(new Date());
 const MODULE_ICONS: Record<string, React.ElementType> = {
   attendance: CalendarCheck,
@@ -66,6 +68,9 @@ export function ReportsView({ workspace, members, onBack }: Props) {
   const [from, setFrom] = useState(() => `${pktToday().slice(0, 7)}-01`);
   const [to, setTo] = useState(pktToday);
   const [userIds, setUserIds] = useState<string[]>([]);
+  const [itemIds, setItemIds] = useState<string[]>([]); // e.g. chosen projects
+  const [itemOptions, setItemOptions] = useState<PickerItem[]>([]);
+  const [reportPeople, setReportPeople] = useState<PickerItem[] | null>(null);
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ReportPage | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -76,13 +81,23 @@ export function ReportsView({ workspace, members, onBack }: Props) {
   const report = reports?.find((r) => r.key === key) ?? null;
   const people = report?.scope === "team" ? userIds : [];
   const idsParam = people.join(",");
+  const items = report?.scope === "team" && report.itemFilter ? itemIds : [];
+  const itemsParam = items.join(",");
+  const filterParams = {
+    ...(idsParam && { userIds: idsParam }),
+    ...(itemsParam && report?.itemFilter === "projects" && { projectIds: itemsParam }),
+  };
   const rangeError =
     (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1 > MAX_REPORT_DAYS ? `Pick at most ${MAX_REPORT_DAYS} days` : null;
   const pickable = useMemo(
     () =>
       (members || [])
         .filter((m) => m.role !== "GUEST")
-        .map((m) => ({ userId: m.userId, name: m.user?.displayName || m.user?.username || "Unknown", username: m.user?.username }))
+        .map((m) => ({
+          id: m.userId,
+          name: m.user?.displayName || m.user?.username || "Unknown",
+          detail: m.user?.username ? `@${m.user.username}` : undefined,
+        }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [members],
   );
@@ -108,6 +123,41 @@ export function ReportsView({ workspace, members, onBack }: Props) {
     if (key) setReportParam(key);
   }, [key]);
 
+  // Choices for the report's item filter (e.g. its projects), loaded when such a report is opened.
+  const itemFilterKey = report?.scope === "team" && report.itemFilter ? report.key : null;
+  useEffect(() => {
+    setItemOptions([]);
+    if (!itemFilterKey) return;
+    const ctrl = new AbortController();
+    api
+      .get(`/api/reports/${workspace.id}/${itemFilterKey}/options`, { signal: ctrl.signal })
+      .then((res) => setItemOptions(res.data))
+      .catch((err) => !ctrl.signal.aborted && console.error("Could not load report filter options:", err));
+    return () => ctrl.abort();
+  }, [workspace.id, itemFilterKey]);
+
+  // Some reports offer only the people in their own data (e.g. assignees of the chosen projects in these dates).
+  // When that list changes, people picked before who are no longer in it are dropped.
+  const peopleKey = report?.scope === "team" && report.peopleFromReport && !rangeError ? report.key : null;
+  useEffect(() => {
+    setReportPeople(null);
+    if (!peopleKey) return;
+    const ctrl = new AbortController();
+    api
+      .get(`/api/reports/${workspace.id}/${peopleKey}/people`, {
+        params: { from, to, ...(itemsParam && { projectIds: itemsParam }) },
+        signal: ctrl.signal,
+      })
+      .then((res) => {
+        const list: PickerItem[] = res.data;
+        setReportPeople(list);
+        const allowed = new Set(list.map((p) => p.id));
+        setUserIds((ids) => (ids.every((id) => allowed.has(id)) ? ids : ids.filter((id) => allowed.has(id))));
+      })
+      .catch((err) => !ctrl.signal.aborted && console.error("Could not load the people for this report:", err));
+    return () => ctrl.abort();
+  }, [workspace.id, peopleKey, from, to, itemsParam]);
+
   useEffect(() => {
     if (!report || rangeError) return;
     const ctrl = new AbortController();
@@ -115,7 +165,7 @@ export function ReportsView({ workspace, members, onBack }: Props) {
     setError(null);
     api
       .get(`/api/reports/${workspace.id}/${report.key}`, {
-        params: { from, to, format: "json", page, ...(idsParam && { userIds: idsParam }) },
+        params: { from, to, format: "json", page, ...filterParams },
         signal: ctrl.signal,
       })
       .then((res) => setData(res.data))
@@ -126,12 +176,14 @@ export function ReportsView({ workspace, members, onBack }: Props) {
       })
       .finally(() => !ctrl.signal.aborted && setIsLoading(false));
     return () => ctrl.abort();
-  }, [workspace.id, report, from, to, idsParam, page, rangeError]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- filterParams is derived from idsParam/itemsParam
+  }, [workspace.id, report, from, to, idsParam, itemsParam, page, rangeError]);
 
   const choose = (k: string) => {
     if (k === key) return;
     setKey(k);
     setData(null);
+    setItemIds([]);
     setPage(1);
   };
 
@@ -140,7 +192,7 @@ export function ReportsView({ workspace, members, onBack }: Props) {
     try {
       setIsDownloading(true);
       const res = await api.get(`/api/reports/${workspace.id}/${report.key}`, {
-        params: { from, to, ...(idsParam && { userIds: idsParam }) },
+        params: { from, to, ...filterParams },
         responseType: "blob",
       });
       const url = URL.createObjectURL(res.data);
@@ -263,15 +315,27 @@ export function ReportsView({ workspace, members, onBack }: Props) {
                   setPage(1);
                 }}
               />
+              {report.scope === "team" && report.itemFilter && (
+                <ReportPicker
+                  items={itemOptions}
+                  selected={itemIds}
+                  onChange={(ids) => {
+                    setItemIds(ids);
+                    setPage(1);
+                  }}
+                  max={MAX_PICKED}
+                  noun={report.itemFilter}
+                />
+              )}
               {report.scope === "team" && (
-                <ReportMemberPicker
-                  members={pickable}
+                <ReportPicker
+                  items={report.peopleFromReport ? reportPeople ?? [] : pickable}
                   selected={userIds}
                   onChange={(ids) => {
                     setUserIds(ids);
                     setPage(1);
                   }}
-                  max={MAX_PEOPLE}
+                  max={MAX_PICKED}
                   noun={report.peopleFilter}
                 />
               )}

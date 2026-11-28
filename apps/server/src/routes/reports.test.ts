@@ -29,7 +29,8 @@ before(async () => {
   await app.register(reportRoutes, { prefix: '/api/reports' });
 
   // Names sort as: Ada (admin), Ben (member), Gil (guest), Hal (hr), Mia (manager); the outsider isn't in the workspace.
-  const people = { admin: 'Ada', member: 'Ben', guest: 'Gil', hr: 'Hal', manager: 'Mia', outsider: 'Out' };
+  // Cal has left the workspace but still has an old ticket assigned.
+  const people = { admin: 'Ada', member: 'Ben', guest: 'Gil', hr: 'Hal', manager: 'Mia', outsider: 'Out', former: 'Cal' };
   for (const [key, name] of Object.entries(people)) {
     ids[key] = (
       await prisma.user.create({
@@ -68,6 +69,17 @@ before(async () => {
   await ticket('Fix login', col('Todo'), '2026-11-02T06:00:00Z', { priority: 'URGENT', type: 'BUG', dueDate: new Date('2026-11-03T00:00:00Z'), storyPoints: 3 });
   await ticket('Ship page', col('Done'), '2026-11-03T06:00:00Z', { storyPoints: 5 });
   await ticket('Old task', col('Todo'), '2026-10-01T06:00:00Z');
+  // A second project whose only ticket is outside the range.
+  const oldProject = await prisma.project.create({
+    data: { workspaceId, name: `Old ${run}`, createdById: ids.admin, columns: { create: [{ name: 'Todo', orderIndex: 0 }] } },
+    include: { columns: true },
+  });
+  await prisma.ticket.create({
+    data: {
+      projectId: oldProject.id, columnId: oldProject.columns[0].id, title: 'Ancient', createdById: ids.admin,
+      assigneeId: ids.former, createdAt: new Date('2026-09-01T06:00:00Z'),
+    },
+  });
 
   // Audit events: one by the manager, the rest by the admin, all on 2 Nov.
   await prisma.auditLog.createMany({
@@ -150,6 +162,24 @@ describe('reports', () => {
       [`Site ${run}`, `Ben ${run}`, 2, 1, 1, 1, 1, 1, 8],
       [`Site ${run}`, 'TOTAL', 2, 1, 1, 1, 1, 1, 8],
     ]);
+  });
+
+  it('projects: narrowed to chosen projects, with the project list for the picker', async () => {
+    const options = (await get('/projects/options', ids.manager)).json();
+    assert.deepEqual(options.map((o: { name: string }) => o.name), [`Old ${run}`, `Site ${run}`]);
+    const site = options.find((o: { name: string }) => o.name === `Site ${run}`).id;
+    const old = options.find((o: { name: string }) => o.name === `Old ${run}`).id;
+    assert.equal((await json('projects', ids.manager, `&projectIds=${site}`)).total, 1);
+    // A project with no tickets created in the range has nothing to report.
+    assert.equal((await json('projects', ids.manager, `&projectIds=${old}`)).total, 0);
+    assert.equal((await get('/projects/options', ids.hr)).statusCode, 403);
+    // The assignee picker follows the chosen projects and dates.
+    const people = async (q: string) => (await get(`/projects/people?${q}`, ids.manager)).json().map((p: { name: string }) => p.name);
+    assert.deepEqual(await people(`${range}&projectIds=${site}`), [`Ben ${run}`]);
+    assert.deepEqual(await people(`${range}&projectIds=${old}`), []);
+    assert.deepEqual(await people(`from=2026-09-01&to=2026-09-30&projectIds=${old}`), [`Cal ${run}`]);
+    assert.equal((await get(`/attendance/people?${range}`, ids.admin)).statusCode, 404);
+    assert.equal((await get('/attendance/options', ids.admin)).statusCode, 404);
   });
 
   it('audit log: newest first, filterable by actor', async () => {

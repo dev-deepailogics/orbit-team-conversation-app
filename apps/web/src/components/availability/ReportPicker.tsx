@@ -3,26 +3,26 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Search } from "@/components/ui/icons";
 
-export interface ReportMember {
-  userId: string;
+export interface PickerItem {
+  id: string;
   name: string;
-  username?: string;
+  detail?: string; // shown muted after the name, e.g. @username
 }
 
 interface Props {
-  members: ReportMember[];
-  selected: string[]; // empty = everyone
+  items: PickerItem[];
+  selected: string[]; // empty = all
   onChange: (ids: string[]) => void;
   max: number;
   /** Plural noun for what is being picked, e.g. "employees", "assignees". */
   noun?: string;
 }
 
-// Searching the member list in the browser is fine: the app already holds it. Only this many matches are drawn at a
-// time, so a very large workspace stays responsive; typing narrows it.
+/** Multi-select dropdown with search, used for a report's people and project filters. Searching happens in the browser
+ * over a list the app already holds; only this many matches are drawn at a time, so long lists stay responsive. */
 const VISIBLE_MATCHES = 50;
 
-export function ReportMemberPicker({ members, selected, onChange, max, noun = "employees" }: Props) {
+export function ReportPicker({ items, selected, onChange, max, noun = "employees" }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const ref = useRef<HTMLDivElement>(null);
@@ -42,8 +42,8 @@ export function ReportMemberPicker({ members, selected, onChange, max, noun = "e
   const chosen = useMemo(() => new Set(selected), [selected]);
   const q = query.trim().toLowerCase();
   const matches = useMemo(
-    () => (q ? members.filter((m) => m.name.toLowerCase().includes(q) || m.username?.toLowerCase().includes(q)) : members),
-    [members, q],
+    () => (q ? items.filter((m) => m.name.toLowerCase().includes(q) || m.detail?.toLowerCase().includes(q)) : items),
+    [items, q],
   );
   const atMax = selected.length >= max;
 
@@ -54,7 +54,7 @@ export function ReportMemberPicker({ members, selected, onChange, max, noun = "e
     selected.length === 0
       ? `All ${noun}`
       : selected.length === 1
-        ? members.find((m) => m.userId === selected[0])?.name ?? "1 person"
+        ? items.find((m) => m.id === selected[0])?.name ?? "1 selected"
         : `${selected.length} ${noun}`;
 
   return (
@@ -98,20 +98,20 @@ export function ReportMemberPicker({ members, selected, onChange, max, noun = "e
               <p className="px-3 py-2" style={{ color: "var(--theme-text-muted)" }}>No one matches.</p>
             ) : (
               matches.slice(0, VISIBLE_MATCHES).map((m) => {
-                const isOn = chosen.has(m.userId);
+                const isOn = chosen.has(m.id);
                 return (
                   <label
-                    key={m.userId}
+                    key={m.id}
                     role="option"
                     aria-selected={isOn}
                     className={`px-3 py-1.5 flex items-center gap-2 cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 ${
                       !isOn && atMax ? "opacity-50 cursor-not-allowed" : ""
                     }`}
                   >
-                    <input type="checkbox" checked={isOn} disabled={!isOn && atMax} onChange={() => toggle(m.userId)} />
+                    <input type="checkbox" checked={isOn} disabled={!isOn && atMax} onChange={() => toggle(m.id)} />
                     <span className="truncate">{m.name}</span>
-                    {m.username && (
-                      <span className="truncate" style={{ color: "var(--theme-text-muted)" }}>@{m.username}</span>
+                    {m.detail && (
+                      <span className="truncate" style={{ color: "var(--theme-text-muted)" }}>{m.detail}</span>
                     )}
                   </label>
                 );
@@ -128,7 +128,7 @@ export function ReportMemberPicker({ members, selected, onChange, max, noun = "e
             className="p-2 border-t flex items-center justify-between text-xs"
             style={{ borderColor: "var(--theme-border)", color: "var(--theme-text-muted)" }}
           >
-            <span>{atMax ? `Up to ${max}; use All for more` : selected.length ? `${selected.length} selected` : "Everyone"}</span>
+            <span>{atMax ? `Up to ${max}; use All for more` : selected.length ? `${selected.length} selected` : `All ${noun}`}</span>
             <button
               type="button"
               onClick={() => onChange([])}
