@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { AssignableWorkspaceRole, UserProfile, Workspace } from '@orbit/types';
-import { Briefcase, Check, Contact, Loader2, Mail, Shield, UserPlus, Users } from '@/components/ui/icons';
+import { Briefcase, Check, Contact, Loader2, Mail, Shield, User, UserPlus, Users } from '@/components/ui/icons';
 import { api } from '../../lib/api';
 import { Card, CardTitle, PageHeader, PrimaryButton, SUCCESS, DANGER, onTint, tint } from './ui';
 
@@ -63,6 +63,7 @@ export const InviteSettings: React.FC<{
                     ['MANAGER', 'Manager', Briefcase],
                     ['HR', 'HR', Contact],
                     ['ADMIN', 'Admin', Shield],
+                    ['GUEST', 'Guest', User],
                   ] as const
                 ).map(([value, label, Icon]) => (
                   <button
@@ -91,7 +92,7 @@ export const InviteSettings: React.FC<{
               </PrimaryButton>
             </div>
             <p className="text-xs" style={{ color: 'var(--theme-text-muted)' }}>
-              Employees can chat, start huddles and share files and see only their own availability. Managers and HR can also see everyone's availability (managers manage all projects too). Admins can also manage channels, bots, members and roles.
+              Employees can chat, start huddles and share files and see only their own availability. Managers and HR can also see everyone's availability (managers manage all projects too). Admins can also manage channels, bots, members and roles. Guests only see the channels they're added to.
             </p>
             {error && (
               <span className="self-start px-3 py-2 rounded-[10px] text-[13px] font-semibold" style={{ backgroundColor: tint(DANGER, 12), color: DANGER }}>

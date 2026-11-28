@@ -32,7 +32,7 @@ export async function openDirectMessage(workspaceId: string, targetUserId: strin
 export async function addWorkspaceMember(
   workspaceId: string,
   emailOrUsername: string,
-  role: Extract<WorkspaceRole, 'MEMBER' | 'ADMIN'>,
+  role: Extract<WorkspaceRole, 'MEMBER' | 'ADMIN' | 'GUEST'>,
 ): Promise<WorkspaceMember> {
   const res = await api.post<WorkspaceMember>(`/api/workspaces/${workspaceId}/members`, { emailOrUsername, role });
   return res.data;
