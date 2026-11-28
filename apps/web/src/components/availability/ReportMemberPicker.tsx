@@ -14,13 +14,15 @@ interface Props {
   selected: string[]; // empty = everyone
   onChange: (ids: string[]) => void;
   max: number;
+  /** Plural noun for what is being picked, e.g. "employees", "assignees". */
+  noun?: string;
 }
 
 // Searching the member list in the browser is fine: the app already holds it. Only this many matches are drawn at a
 // time, so a very large workspace stays responsive; typing narrows it.
 const VISIBLE_MATCHES = 50;
 
-export function ReportMemberPicker({ members, selected, onChange, max }: Props) {
+export function ReportMemberPicker({ members, selected, onChange, max, noun = "employees" }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const ref = useRef<HTMLDivElement>(null);
@@ -50,10 +52,10 @@ export function ReportMemberPicker({ members, selected, onChange, max }: Props) 
 
   const label =
     selected.length === 0
-      ? "All employees"
+      ? `All ${noun}`
       : selected.length === 1
-        ? members.find((m) => m.userId === selected[0])?.name ?? "1 employee"
-        : `${selected.length} employees`;
+        ? members.find((m) => m.userId === selected[0])?.name ?? "1 person"
+        : `${selected.length} ${noun}`;
 
   return (
     <div ref={ref} className="relative">
@@ -84,8 +86,8 @@ export function ReportMemberPicker({ members, selected, onChange, max }: Props) 
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search employees"
-                aria-label="Search employees"
+                placeholder={`Search ${noun}`}
+                aria-label={`Search ${noun}`}
                 className="flex-1 bg-transparent outline-none"
               />
             </label>
@@ -93,7 +95,7 @@ export function ReportMemberPicker({ members, selected, onChange, max }: Props) 
 
           <div role="listbox" aria-multiselectable="true" className="max-h-64 overflow-y-auto py-1 text-xs">
             {matches.length === 0 ? (
-              <p className="px-3 py-2" style={{ color: "var(--theme-text-muted)" }}>No employee matches.</p>
+              <p className="px-3 py-2" style={{ color: "var(--theme-text-muted)" }}>No one matches.</p>
             ) : (
               matches.slice(0, VISIBLE_MATCHES).map((m) => {
                 const isOn = chosen.has(m.userId);
@@ -133,7 +135,7 @@ export function ReportMemberPicker({ members, selected, onChange, max }: Props) 
               disabled={selected.length === 0}
               className="px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50"
             >
-              All employees
+              All {noun}
             </button>
           </div>
         </div>

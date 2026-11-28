@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { api } from "../../lib/api";
 import { getSocket } from "../../lib/socket";
 import {
@@ -45,8 +45,7 @@ import {
   FolderKanban,
   HardDrive,
   UploadCloud,
-  Download,
-  Eye,
+  ClipboardList,
 } from "@/components/ui/icons";
 import { withBreakEmoji } from "./breakStatus";
 
@@ -86,17 +85,10 @@ interface TeamMemberAvailability {
 
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 import { UserAvailabilityView } from "./UserAvailabilityView";
-import { AttendanceReportModal } from "./AttendanceReportModal";
-import { ReportMemberPicker } from "./ReportMemberPicker";
-import { DateRangePicker } from "./DateRangePicker";
+import { ReportsView } from "./ReportsView";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { MediaManagementView } from "../media/MediaManagementView";
-
-// Match the server's limits (apps/server/src/routes/availability.ts).
-const MAX_REPORT_DAYS = 366;
-const MAX_REPORT_EMPLOYEES = 100;
-const pktToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi" }).format(new Date());
 
 export const OrganizationControlView: React.FC<
   OrganizationControlViewProps
@@ -122,6 +114,7 @@ export const OrganizationControlView: React.FC<
   const [showProjectsPage, setShowProjectsPage] = useState<boolean>(false);
   const [showMediaManagementPage, setShowMediaManagementPage] =
     useState<boolean>(false);
+  const [showReportsPage, setShowReportsPage] = useState<boolean>(false);
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
     useState<string>("");
 
@@ -139,6 +132,11 @@ export const OrganizationControlView: React.FC<
     }
   };
 
+  const openReports = () => {
+    setShowReportsPage(true);
+    updateUrlParam("reports");
+  };
+
   const syncFromUrl = () => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
@@ -147,6 +145,7 @@ export const OrganizationControlView: React.FC<
       setShowEmployeeStatusPage(subview === "employee-status");
       setShowProjectsPage(subview === "projects");
       setShowMediaManagementPage(subview === "media");
+      setShowReportsPage(subview === "reports");
     }
   };
 
@@ -198,34 +197,6 @@ export const OrganizationControlView: React.FC<
   // Role-based access, decided by the server in /availability/team
   const [canViewTeam, setCanViewTeam] = useState<boolean>(false);
   const [myRole, setMyRole] = useState<WorkspaceRole | null>(null);
-  // Attendance sheet: a date range (PKT, default this month so far) and employees (empty = everyone).
-  // The server does the filtering and paging; the browser only searches the member list it already has.
-  const [reportFrom, setReportFrom] = useState(() => `${pktToday().slice(0, 7)}-01`);
-  const [reportTo, setReportTo] = useState(pktToday);
-  const [reportUserIds, setReportUserIds] = useState<string[]>([]);
-  useEffect(() => setReportUserIds([]), [workspace?.id]);
-  const reportRangeError =
-    !reportFrom || !reportTo
-      ? "Pick both dates"
-      : reportFrom > reportTo
-        ? "Start date is after end date"
-        : (Date.parse(reportTo) - Date.parse(reportFrom)) / 86_400_000 + 1 > MAX_REPORT_DAYS
-          ? `Pick at most ${MAX_REPORT_DAYS} days`
-          : null;
-  const reportMembers = useMemo(
-    () =>
-      (members || [])
-        .filter((m) => m.role !== "GUEST")
-        .map((m) => ({
-          userId: m.userId,
-          name: m.user?.displayName || m.user?.username || "Unknown",
-          username: m.user?.username,
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [members],
-  );
-  const [isDownloadingReport, setIsDownloadingReport] = useState(false);
-  const [isViewingReport, setIsViewingReport] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
   const [savingRoleFor, setSavingRoleFor] = useState<string | null>(null);
   const canManageMembers = hasWorkspacePermission(
@@ -280,31 +251,6 @@ export const OrganizationControlView: React.FC<
     }
   };
 
-  const downloadAttendanceSheet = async () => {
-    if (!workspace?.id || reportRangeError) return;
-    try {
-      setIsDownloadingReport(true);
-      const res = await api.get(`/api/availability/report/${workspace.id}`, {
-        params: {
-          from: reportFrom,
-          to: reportTo,
-          ...(reportUserIds.length > 0 && { userIds: reportUserIds.join(",") }),
-        },
-        responseType: "blob",
-      });
-      const url = URL.createObjectURL(res.data);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `attendance-${workspace.slug}-${reportFrom}_to_${reportTo}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error("Failed to download attendance sheet:", err);
-      alert("Could not download the attendance sheet. Please try again.");
-    } finally {
-      setIsDownloadingReport(false);
-    }
-  };
 
   useEffect(() => {
     loadAvailability();
@@ -484,6 +430,19 @@ export const OrganizationControlView: React.FC<
   const onBreakCount = teamMembers.filter(
     (m) => m.availability?.isOnBreak,
   ).length;
+
+  if (showReportsPage) {
+    return (
+      <ReportsView
+        workspace={workspace}
+        members={members}
+        onBack={() => {
+          setShowReportsPage(false);
+          updateUrlParam();
+        }}
+      />
+    );
+  }
 
   if (showMediaManagementPage) {
     return (
@@ -978,6 +937,47 @@ export const OrganizationControlView: React.FC<
                 </p>
               </div>
             </div>
+
+            {/* 7. Reports (guests have none) */}
+            {myRole !== "GUEST" && (
+            <div
+              onClick={openReports}
+              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:border-teal-500/80 hover:shadow-md"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-400/30 flex items-center justify-center text-teal-700 dark:text-teal-400">
+                      <ClipboardList size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--theme-text)]">
+                        Reports
+                      </h3>
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 inline-block mt-0.5">
+                        {canViewTeam ? "Attendance, projects & more" : "Your attendance"}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={17}
+                    className="text-[var(--theme-text-muted)] group-hover:translate-x-0.5 transition"
+                  />
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  Attendance sheets and summaries, breaks, project progress and
+                  the audit log for any date range. View here or download CSV.
+                </p>
+              </div>
+            </div>
+            )}
           </div>
         </div>
 
@@ -1146,54 +1146,19 @@ export const OrganizationControlView: React.FC<
 
                 <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
                   {canViewTeam && (
-                    <>
-                      <DateRangePicker
-                        from={reportFrom}
-                        to={reportTo}
-                        max={pktToday()}
-                        onChange={(f, t) => {
-                          setReportFrom(f);
-                          setReportTo(t);
-                        }}
-                      />
-                      <ReportMemberPicker
-                        members={reportMembers}
-                        selected={reportUserIds}
-                        onChange={setReportUserIds}
-                        max={MAX_REPORT_EMPLOYEES}
-                      />
-                      {reportRangeError && (
-                        <span className="text-xs text-red-600 dark:text-red-400">{reportRangeError}</span>
-                      )}
-                      <button
-                        onClick={() => setIsViewingReport(true)}
-                        disabled={!!reportRangeError}
-                        title="View the attendance sheet for these dates in the app"
-                        className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85 disabled:opacity-50"
-                        style={{
-                          backgroundColor: "var(--theme-bg-app)",
-                          borderColor: "var(--theme-border)",
-                          color: "var(--theme-text-primary)",
-                        }}
-                      >
-                        <Eye size={13} />
-                        <span>View sheet</span>
-                      </button>
-                      <button
-                        onClick={downloadAttendanceSheet}
-                        disabled={isDownloadingReport || !!reportRangeError}
-                        title="Download the attendance sheet for these dates (CSV, opens in Excel)"
-                        className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85 disabled:opacity-50"
-                        style={{
-                          backgroundColor: "var(--theme-bg-app)",
-                          borderColor: "var(--theme-border)",
-                          color: "var(--theme-text-primary)",
-                        }}
-                      >
-                        <Download size={13} />
-                        <span>{isDownloadingReport ? "Preparing…" : "Download sheet"}</span>
-                      </button>
-                    </>
+                    <button
+                      onClick={openReports}
+                      title="Attendance sheet, summary and breaks for any dates"
+                      className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85"
+                      style={{
+                        backgroundColor: "var(--theme-bg-app)",
+                        borderColor: "var(--theme-border)",
+                        color: "var(--theme-text-primary)",
+                      }}
+                    >
+                      <ClipboardList size={13} />
+                      <span>Attendance reports</span>
+                    </button>
                   )}
                   <button
                     onClick={loadTeamAvailability}
@@ -1492,18 +1457,6 @@ export const OrganizationControlView: React.FC<
           </div>
         )}
       </div>
-
-      {isViewingReport && workspace?.id && !reportRangeError && (
-        <AttendanceReportModal
-          workspaceId={workspace.id}
-          from={reportFrom}
-          to={reportTo}
-          userIds={reportUserIds}
-          onClose={() => setIsViewingReport(false)}
-          onDownload={downloadAttendanceSheet}
-          isDownloading={isDownloadingReport}
-        />
-      )}
 
       {/* Break Reason Selection Modal */}
       {showBreakModal && (

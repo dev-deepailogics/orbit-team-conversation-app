@@ -28,6 +28,7 @@ import { fileRoutes } from "./routes/files.js";
 import { recordingRoutes } from "./routes/recordings.js";
 import { adminRoutes } from "./routes/admin.js";
 import { projectRoutes } from "./routes/projects.js";
+import { reportRoutes } from "./routes/reports.js";
 import { pushRoutes } from "./routes/push.js";
 import {
   availabilityRoutes,
@@ -278,6 +279,7 @@ async function bootstrap() {
   await fastify.register(projectRoutes, { prefix: "/api/projects" });
   await fastify.register(pushRoutes, { prefix: "/api/push" });
   await fastify.register(availabilityRoutes, { prefix: "/api/availability" });
+  await fastify.register(reportRoutes, { prefix: "/api/reports" });
   await fastify.register(driveRoutes, { prefix: "/api" });
   await fastify.register(canvasRoutes, { prefix: "/api/canvases" });
   await fastify.register(documentRoutes, { prefix: "/api/documents" });
