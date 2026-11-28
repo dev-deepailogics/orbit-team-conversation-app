@@ -5,6 +5,8 @@ import Fastify, {
 } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
+import { internalErrorHandler } from "./services/errorHandler.js";
+import { keepBodylessDeleteCompatible } from "./services/fastifyCompat.js";
 import rateLimit from "@fastify/rate-limit";
 import jwt from "@fastify/jwt";
 import multipart from "@fastify/multipart";
@@ -34,7 +36,6 @@ import {
   availabilityRoutes,
   performAutoCheckoutBackfill,
 } from "./routes/availability.js";
-import { driveRoutes } from "./routes/drive.js";
 import { canvasRoutes } from "./routes/canvases.js";
 import { documentRoutes } from "./routes/documents.js";
 import { avatarRoutes } from "./routes/avatar.js";
@@ -75,16 +76,22 @@ function resolveJwtSecret(): string {
   const secret = process.env.JWT_SECRET?.trim();
   if (process.env.NODE_ENV === "production") {
     if (!secret) {
-      throw new Error("JWT_SECRET is required in production. Generate one with: openssl rand -hex 48");
+      throw new Error(
+        "JWT_SECRET is required in production. Generate one with: openssl rand -hex 48",
+      );
     }
     if (secret.length < 32 || KNOWN_INSECURE_JWT_SECRETS.includes(secret)) {
-      throw new Error("JWT_SECRET is too short or a known default. Use at least 32 random characters.");
+      throw new Error(
+        "JWT_SECRET is too short or a known default. Use at least 32 random characters.",
+      );
     }
     return secret;
   }
   if (secret) return secret;
   // Dev only: random per process, so there is never a guessable secret. Sessions survive restarts via refresh tokens.
-  console.warn("JWT_SECRET is not set; using a random one for this process (access tokens reset on restart).");
+  console.warn(
+    "JWT_SECRET is not set; using a random one for this process (access tokens reset on restart).",
+  );
   return randomBytes(48).toString("hex");
 }
 
@@ -107,10 +114,14 @@ const REDIS_URL = resolveRedisUrl();
 // Development stays open so localhost setups just work.
 function resolveAllowedOrigins(): true | string[] {
   if (!IS_PRODUCTION) return true;
-  const origins = [process.env.CLIENT_URL, ...(process.env.CORS_ORIGINS || "").split(",")]
+  const origins = [
+    process.env.CLIENT_URL,
+    ...(process.env.CORS_ORIGINS || "").split(","),
+  ]
     .map((o) => o?.trim().replace(/\/+$/, ""))
     .filter((o): o is string => !!o);
-  if (origins.length === 0) throw new Error("CLIENT_URL is required in production (CORS allow-list).");
+  if (origins.length === 0)
+    throw new Error("CLIENT_URL is required in production (CORS allow-list).");
   return origins;
 }
 const ALLOWED_ORIGINS = resolveAllowedOrigins();
@@ -118,12 +129,21 @@ const ALLOWED_ORIGINS = resolveAllowedOrigins();
 // Behind a reverse proxy / load balancer the client address comes from X-Forwarded-For. TRUST_PROXY: "true", "false",
 // a hop count, or a comma-separated list of proxy addresses/CIDRs. Defaults to true in production (the app is never
 // exposed directly there); rate limiting and audit entries depend on this to see the real client address.
-function resolveTrustProxy(): boolean | number | string | string[] {
+function resolveTrustProxy():
+  | boolean
+  | string
+  | string[]
+  | ((address: string, hop: number) => boolean) {
   const raw = process.env.TRUST_PROXY?.trim();
   if (!raw) return IS_PRODUCTION;
   if (raw === "true") return true;
   if (raw === "false") return false;
-  if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+  if (/^\d+$/.test(raw)) {
+    // Hop count: trust the nearest N proxies. Same rule Fastify applies to a numeric value; written as a function
+    // because Fastify 5's types no longer accept a number here.
+    const hops = parseInt(raw, 10);
+    return (_address, hop) => hop < hops;
+  }
   return raw.includes(",") ? raw.split(",").map((x) => x.trim()) : raw;
 }
 
@@ -147,17 +167,30 @@ async function bootstrap() {
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   });
 
-  // Security headers (nosniff, frame protection, HSTS, referrer policy). The API serves JSON and user files, not HTML
-  // pages, so a page-level CSP is left to the web app; files must stay embeddable by the web app on another origin.
+  // Security headers (nosniff, frame protection, HSTS, referrer policy). The API serves JSON and user files, never HTML
+  // pages, so its CSP allows nothing to run or load. <img>/<video> embedding by the web app is not affected by a CSP on
+  // the file itself; file responses set their own policy in services/fileResponse.ts.
   await fastify.register(helmet, {
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'none'"],
+        baseUri: ["'none'"],
+        formAction: ["'none'"],
+        frameAncestors: ["'self'"],
+      },
+    },
     crossOriginResourcePolicy: { policy: "cross-origin" },
     crossOriginEmbedderPolicy: false,
   });
 
   // Rate limiting per client address (shared across instances through Redis). Sensitive routes (sign-in, registration,
   // token refresh, password change, webhook/bot posting) set tighter limits in their own route options.
-  const limiterRedis = new Redis(REDIS_URL, { connectTimeout: 500, maxRetriesPerRequest: 1, enableOfflineQueue: false });
+  const limiterRedis = new Redis(REDIS_URL, {
+    connectTimeout: 500,
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+  });
   limiterRedis.on("error", () => {}); // a Redis outage must not take the API down: limiting is skipped (skipOnError)
   const lastRateLimitAudit = new Map<string, number>();
   await fastify.register(rateLimit, {
@@ -167,7 +200,8 @@ async function bootstrap() {
     redis: limiterRedis,
     nameSpace: "orbit-rl:",
     skipOnError: true,
-    allowList: (req) => req.url === "/api/health" || req.url.startsWith("/socket.io"),
+    allowList: (req) =>
+      req.url === "/api/health" || req.url.startsWith("/socket.io"),
     errorResponseBuilder: (_req, context) => ({
       statusCode: 429,
       error: "Too many requests. Please wait a moment and try again.",
@@ -181,9 +215,14 @@ async function bootstrap() {
       if (now - (lastRateLimitAudit.get(key) ?? 0) < 60_000) return;
       lastRateLimitAudit.set(key, now);
       if (lastRateLimitAudit.size > 5000) {
-        for (const [k, t] of lastRateLimitAudit) if (now - t > 60_000) lastRateLimitAudit.delete(k);
+        for (const [k, t] of lastRateLimitAudit)
+          if (now - t > 60_000) lastRateLimitAudit.delete(k);
       }
-      audit(req, { action: "security.rate_limited", outcome: "failure", metadata: { route: req.routeOptions?.url } });
+      audit(req, {
+        action: "security.rate_limited",
+        outcome: "failure",
+        metadata: { route: req.routeOptions?.url },
+      });
     },
   });
 
@@ -213,7 +252,9 @@ async function bootstrap() {
           });
           // Valid JWT for a deleted user (e.g. after a DB reset): 401 so clients drop the session and sign in again.
           if (!userRecord) {
-            return reply.status(401).send({ error: "Unauthorized: user no longer exists" });
+            return reply
+              .status(401)
+              .send({ error: "Unauthorized: user no longer exists" });
           }
           if (userRecord.disabled) {
             return reply.status(403).send({ error: "Account is deactivated" });
@@ -228,7 +269,8 @@ async function bootstrap() {
   );
 
   // Create uploads directory if not exists
-  const uploadDir = process.env.UPLOAD_DIR || path.resolve(process.cwd(), "uploads");
+  const uploadDir =
+    process.env.UPLOAD_DIR || path.resolve(process.cwd(), "uploads");
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
@@ -266,6 +308,11 @@ async function bootstrap() {
     };
   });
 
+  // Unexpected server errors are logged, never sent to the client; 4xx responses stay unchanged (see errorHandler.ts).
+  // Must be set before the routes register so they inherit it.
+  fastify.setErrorHandler(internalErrorHandler);
+  keepBodylessDeleteCompatible(fastify);
+
   // Register Routes
   await fastify.register(authRoutes, { prefix: "/api/auth" });
   await fastify.register(workspaceRoutes, { prefix: "/api/workspaces" });
@@ -280,7 +327,6 @@ async function bootstrap() {
   await fastify.register(pushRoutes, { prefix: "/api/push" });
   await fastify.register(availabilityRoutes, { prefix: "/api/availability" });
   await fastify.register(reportRoutes, { prefix: "/api/reports" });
-  await fastify.register(driveRoutes, { prefix: "/api" });
   await fastify.register(canvasRoutes, { prefix: "/api/canvases" });
   await fastify.register(documentRoutes, { prefix: "/api/documents" });
   await fastify.register(avatarRoutes, { prefix: "/api/avatar" });
