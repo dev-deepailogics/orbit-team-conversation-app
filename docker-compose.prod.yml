@@ -6,7 +6,6 @@ services:
       args:
         NEXT_PUBLIC_SERVER_URL: https://${DOMAIN}
         NEXT_PUBLIC_LIVEKIT_URL: wss://${DOMAIN}/livekit
-    container_name: orbit-web
     container_name: orbit-web${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}
     restart: unless-stopped
     security_opt:
