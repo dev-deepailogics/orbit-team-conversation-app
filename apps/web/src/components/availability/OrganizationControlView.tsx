@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { api } from "../../lib/api";
 import { getSocket } from "../../lib/socket";
 import {
@@ -45,6 +45,8 @@ import {
   FolderKanban,
   HardDrive,
   UploadCloud,
+  Download,
+  Eye,
 } from "@/components/ui/icons";
 import { withBreakEmoji } from "./breakStatus";
 
@@ -84,9 +86,17 @@ interface TeamMemberAvailability {
 
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 import { UserAvailabilityView } from "./UserAvailabilityView";
+import { AttendanceReportModal } from "./AttendanceReportModal";
+import { ReportMemberPicker } from "./ReportMemberPicker";
+import { DateRangePicker } from "./DateRangePicker";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { MediaManagementView } from "../media/MediaManagementView";
+
+// Match the server's limits (apps/server/src/routes/availability.ts).
+const MAX_REPORT_DAYS = 366;
+const MAX_REPORT_EMPLOYEES = 100;
+const pktToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi" }).format(new Date());
 
 export const OrganizationControlView: React.FC<
   OrganizationControlViewProps
@@ -188,6 +198,34 @@ export const OrganizationControlView: React.FC<
   // Role-based access, decided by the server in /availability/team
   const [canViewTeam, setCanViewTeam] = useState<boolean>(false);
   const [myRole, setMyRole] = useState<WorkspaceRole | null>(null);
+  // Attendance sheet: a date range (PKT, default this month so far) and employees (empty = everyone).
+  // The server does the filtering and paging; the browser only searches the member list it already has.
+  const [reportFrom, setReportFrom] = useState(() => `${pktToday().slice(0, 7)}-01`);
+  const [reportTo, setReportTo] = useState(pktToday);
+  const [reportUserIds, setReportUserIds] = useState<string[]>([]);
+  useEffect(() => setReportUserIds([]), [workspace?.id]);
+  const reportRangeError =
+    !reportFrom || !reportTo
+      ? "Pick both dates"
+      : reportFrom > reportTo
+        ? "Start date is after end date"
+        : (Date.parse(reportTo) - Date.parse(reportFrom)) / 86_400_000 + 1 > MAX_REPORT_DAYS
+          ? `Pick at most ${MAX_REPORT_DAYS} days`
+          : null;
+  const reportMembers = useMemo(
+    () =>
+      (members || [])
+        .filter((m) => m.role !== "GUEST")
+        .map((m) => ({
+          userId: m.userId,
+          name: m.user?.displayName || m.user?.username || "Unknown",
+          username: m.user?.username,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [members],
+  );
+  const [isDownloadingReport, setIsDownloadingReport] = useState(false);
+  const [isViewingReport, setIsViewingReport] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
   const [savingRoleFor, setSavingRoleFor] = useState<string | null>(null);
   const canManageMembers = hasWorkspacePermission(
@@ -239,6 +277,32 @@ export const OrganizationControlView: React.FC<
       console.error("Failed to load team availability:", err);
     } finally {
       setIsLoadingTeam(false);
+    }
+  };
+
+  const downloadAttendanceSheet = async () => {
+    if (!workspace?.id || reportRangeError) return;
+    try {
+      setIsDownloadingReport(true);
+      const res = await api.get(`/api/availability/report/${workspace.id}`, {
+        params: {
+          from: reportFrom,
+          to: reportTo,
+          ...(reportUserIds.length > 0 && { userIds: reportUserIds.join(",") }),
+        },
+        responseType: "blob",
+      });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `attendance-${workspace.slug}-${reportFrom}_to_${reportTo}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error("Failed to download attendance sheet:", err);
+      alert("Could not download the attendance sheet. Please try again.");
+    } finally {
+      setIsDownloadingReport(false);
     }
   };
 
@@ -1080,21 +1144,73 @@ export const OrganizationControlView: React.FC<
                   </p>
                 </div>
 
-                <button
-                  onClick={loadTeamAvailability}
-                  className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85 self-start sm:self-auto"
-                  style={{
-                    backgroundColor: "var(--theme-bg-app)",
-                    borderColor: "var(--theme-border)",
-                    color: "var(--theme-text-primary)",
-                  }}
-                >
-                  <RefreshCw
-                    size={13}
-                    className={isLoadingTeam ? "animate-spin" : ""}
-                  />
-                  <span>Refresh Team Status</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  {canViewTeam && (
+                    <>
+                      <DateRangePicker
+                        from={reportFrom}
+                        to={reportTo}
+                        max={pktToday()}
+                        onChange={(f, t) => {
+                          setReportFrom(f);
+                          setReportTo(t);
+                        }}
+                      />
+                      <ReportMemberPicker
+                        members={reportMembers}
+                        selected={reportUserIds}
+                        onChange={setReportUserIds}
+                        max={MAX_REPORT_EMPLOYEES}
+                      />
+                      {reportRangeError && (
+                        <span className="text-xs text-red-600 dark:text-red-400">{reportRangeError}</span>
+                      )}
+                      <button
+                        onClick={() => setIsViewingReport(true)}
+                        disabled={!!reportRangeError}
+                        title="View the attendance sheet for these dates in the app"
+                        className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85 disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--theme-bg-app)",
+                          borderColor: "var(--theme-border)",
+                          color: "var(--theme-text-primary)",
+                        }}
+                      >
+                        <Eye size={13} />
+                        <span>View sheet</span>
+                      </button>
+                      <button
+                        onClick={downloadAttendanceSheet}
+                        disabled={isDownloadingReport || !!reportRangeError}
+                        title="Download the attendance sheet for these dates (CSV, opens in Excel)"
+                        className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85 disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--theme-bg-app)",
+                          borderColor: "var(--theme-border)",
+                          color: "var(--theme-text-primary)",
+                        }}
+                      >
+                        <Download size={13} />
+                        <span>{isDownloadingReport ? "Preparing…" : "Download sheet"}</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    onClick={loadTeamAvailability}
+                    className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85"
+                    style={{
+                      backgroundColor: "var(--theme-bg-app)",
+                      borderColor: "var(--theme-border)",
+                      color: "var(--theme-text-primary)",
+                    }}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={isLoadingTeam ? "animate-spin" : ""}
+                    />
+                    <span>Refresh Team Status</span>
+                  </button>
+                </div>
               </div>
 
               <div
@@ -1376,6 +1492,18 @@ export const OrganizationControlView: React.FC<
           </div>
         )}
       </div>
+
+      {isViewingReport && workspace?.id && !reportRangeError && (
+        <AttendanceReportModal
+          workspaceId={workspace.id}
+          from={reportFrom}
+          to={reportTo}
+          userIds={reportUserIds}
+          onClose={() => setIsViewingReport(false)}
+          onDownload={downloadAttendanceSheet}
+          isDownloading={isDownloadingReport}
+        />
+      )}
 
       {/* Break Reason Selection Modal */}
       {showBreakModal && (

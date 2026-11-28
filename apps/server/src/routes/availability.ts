@@ -2,10 +2,114 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
 import { availabilityViewersRoom, canViewUserAvailability, getWorkspaceAccess } from '../services/permissions.js';
+import { audit } from '../services/audit.js';
+import { Readable } from 'stream';
 
 // Helper: Get today's local date YYYY-MM-DD in PKT (UTC+5)
 function getTodayString(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());
+}
+
+type SheetRecord = {
+  userId: string;
+  date: string;
+  availableTime: Date;
+  offTime: Date | null;
+  totalWorkingMinutes: number;
+  isAutoCheckedOut: boolean;
+  breaks: { breakDurationMinutes: number }[];
+};
+
+// Neutralises spreadsheet formulas (=, +, -, @) in user-controlled text, then CSV-quotes it.
+const csvCell = (v: string | number) => {
+  let s = String(v);
+  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+const pktTime = (d: Date) =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+const hours = (mins: number) => (mins / 60).toFixed(2);
+
+export const ATTENDANCE_HEADER = ['Employee', 'Email', 'Date', 'Day', 'Check-in', 'Check-out', 'Break hours', 'Worked hours', 'Status'];
+/** Longest range one report may cover. */
+export const MAX_REPORT_DAYS = 366;
+/** Most employees one report can be narrowed to by id: ids travel in the URL (~37 chars each), and proxies cap it near 8 KB. */
+const MAX_REPORT_USER_IDS = 100;
+/** Employees fetched per database round trip while streaming the CSV. */
+const CSV_BATCH_EMPLOYEES = 100;
+
+export const isDate = (s: unknown): s is string =>
+  typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
+const dayIndex = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
+/** Number of days from `from` to `to`, inclusive. */
+export const daysInRange = (from: string, to: string) => dayIndex(to) - dayIndex(from) + 1;
+
+/**
+ * Attendance sheet rows (no header) for `members`, in the order given: one row per employee per day (check-in/out in
+ * PKT, break and worked hours), an "Absent" row for each Mon–Fri up to `today` with no check-in, and a TOTAL row per
+ * employee. Shown in the app as-is and downloaded as CSV, so both always match.
+ */
+// ponytail: Mon–Fri work week and no leave data (approved leave shows as Absent); add a workdays setting / leave records when they exist.
+export function buildAttendanceRows(
+  from: string, // YYYY-MM-DD
+  to: string, // YYYY-MM-DD
+  today: string, // YYYY-MM-DD (PKT)
+  members: { userId: string; name: string; email: string }[],
+  records: SheetRecord[],
+): (string | number)[][] {
+  const start = dayIndex(from);
+  const dates = Array.from({ length: daysInRange(from, to) }, (_, i) => new Date((start + i) * 86_400_000).toISOString().slice(0, 10));
+  const weekday = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+  // One pass over the records, so building the sheet stays linear in employees × days.
+  const byUserDay = new Map<string, SheetRecord[]>();
+  for (const r of records) {
+    const key = `${r.userId}|${r.date}`;
+    const list = byUserDay.get(key);
+    if (list) list.push(r);
+    else byUserDay.set(key, [r]);
+  }
+
+  const rows: (string | number)[][] = [];
+  for (const mem of members) {
+    let present = 0, absent = 0, breakTotal = 0, workedTotal = 0;
+    for (const date of dates) {
+      const dayRecs = byUserDay.get(`${mem.userId}|${date}`) ?? [];
+      const day = weekday(date);
+      if (dayRecs.length === 0) {
+        if (date <= today && day !== 'Sat' && day !== 'Sun') {
+          absent++;
+          rows.push([mem.name, mem.email, date, day, '', '', '', '', 'Absent']);
+        }
+        continue;
+      }
+      present++;
+      for (const r of dayRecs) {
+        const breakMins = r.breaks.reduce((acc, b) => acc + (b.breakDurationMinutes || 0), 0);
+        let worked = r.totalWorkingMinutes;
+        if (!worked && r.offTime) {
+          worked = Math.max(0, Math.round((r.offTime.getTime() - r.availableTime.getTime()) / 60000) - breakMins);
+        }
+        breakTotal += breakMins;
+        workedTotal += worked;
+        const status = !r.offTime ? 'In progress' : r.isAutoCheckedOut ? 'Present (auto check-out)' : 'Present';
+        rows.push([
+          mem.name, mem.email, date, day,
+          pktTime(r.availableTime), r.offTime ? pktTime(r.offTime) : '',
+          hours(breakMins), r.offTime ? hours(worked) : '', status,
+        ]);
+      }
+    }
+    rows.push([mem.name, mem.email, 'TOTAL', '', '', '', hours(breakTotal), hours(workedTotal), `Present ${present}, Absent ${absent}`]);
+  }
+  return rows;
+}
+
+export const csvLine = (r: (string | number)[]) => r.map(csvCell).join(',') + '\r\n';
+// BOM so Excel opens UTF-8 names correctly.
+export const CSV_START = '﻿' + csvLine(ATTENDANCE_HEADER);
+
+export function buildAttendanceCsv(...args: Parameters<typeof buildAttendanceRows>): string {
+  return CSV_START + buildAttendanceRows(...args).map(csvLine).join('');
 }
 
 type AvailabilityWithBreaks = {
@@ -440,6 +544,86 @@ export const availabilityRoutes: FastifyPluginAsync = async (fastify: FastifyIns
       myRole: access.role,
       permissions: { viewTeamAvailability: canViewTeam },
     });
+  });
+
+  // 6b. Attendance sheet for a date range (default: this month so far), optionally for chosen employees.
+  // `?format=json` returns one page of employees for the in-app view; otherwise the whole sheet streams as CSV,
+  // in batches, so a big workspace over a long range never sits in memory. Viewers of team availability only.
+  fastify.get('/report/:workspaceId', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const { workspaceId } = request.params as { workspaceId: string };
+    const q = request.query as { from?: string; to?: string; userIds?: string; format?: string; page?: string; pageSize?: string };
+    const callerId = (request.user as { id: string }).id;
+    const asJson = q.format === 'json';
+    const auditAction = asJson ? 'availability.report_view' : 'availability.report_export';
+    const today = getTodayString();
+    const from = q.from || `${today.slice(0, 7)}-01`;
+    const to = q.to || today;
+    if (!isDate(from) || !isDate(to) || from > to) {
+      return reply.status(400).send({ error: 'from and to must be dates (YYYY-MM-DD), with from on or before to' });
+    }
+    if (daysInRange(from, to) > MAX_REPORT_DAYS) {
+      return reply.status(400).send({ error: `Pick a range of at most ${MAX_REPORT_DAYS} days` });
+    }
+    const userIds = q.userIds ? [...new Set(q.userIds.split(',').filter(Boolean))] : null;
+    if (userIds && userIds.length > MAX_REPORT_USER_IDS) {
+      return reply.status(400).send({ error: `Pick at most ${MAX_REPORT_USER_IDS} employees, or all of them` });
+    }
+
+    const access = await getWorkspaceAccess(callerId, workspaceId);
+    if (!access.can('viewTeamAvailability')) {
+      audit(request, { action: auditAction, outcome: 'failure', actorId: callerId, workspaceId, metadata: { from, to, reason: 'no_access' } });
+      return reply.status(403).send({ error: 'You do not have access to team attendance' });
+    }
+
+    await performAutoCheckoutBackfill(fastify);
+
+    // Guests are not employees; ids from other workspaces simply match nothing.
+    const memberWhere = { workspaceId, role: { not: 'GUEST' as const }, ...(userIds && { userId: { in: userIds } }) };
+    // Employees [skip, skip + take) by name, with their sheet rows. Records are fetched only for those employees.
+    const sheetPage = async (skip: number, take: number) => {
+      const members = await prisma.workspaceMember.findMany({
+        where: memberWhere,
+        select: { userId: true, user: { select: { displayName: true, email: true } } },
+        orderBy: [{ user: { displayName: 'asc' } }, { userId: 'asc' }],
+        skip,
+        take,
+      });
+      if (members.length === 0) return { employees: 0, rows: [] as (string | number)[][] };
+      const records = await prisma.userAvailability.findMany({
+        where: { userId: { in: members.map((m) => m.userId) }, date: { gte: from, lte: to } },
+        select: {
+          userId: true, date: true, availableTime: true, offTime: true, totalWorkingMinutes: true, isAutoCheckedOut: true,
+          breaks: { select: { breakDurationMinutes: true } },
+        },
+        orderBy: [{ date: 'asc' }, { availableTime: 'asc' }],
+      });
+      const sheetMembers = members.map((m) => ({ userId: m.userId, name: m.user.displayName, email: m.user.email }));
+      return { employees: members.length, rows: buildAttendanceRows(from, to, today, sheetMembers, records) };
+    };
+
+    const totalEmployees = await prisma.workspaceMember.count({ where: memberWhere });
+    audit(request, { action: auditAction, actorId: callerId, workspaceId, metadata: { from, to, employees: totalEmployees, filtered: !!userIds } });
+
+    if (asJson) {
+      const pageSize = Math.min(100, Math.max(1, parseInt(q.pageSize ?? '', 10) || 25));
+      const page = Math.max(1, parseInt(q.page ?? '', 10) || 1);
+      const { rows } = await sheetPage((page - 1) * pageSize, pageSize);
+      return reply.send({ from, to, header: ATTENDANCE_HEADER, rows, page, pageSize, totalEmployees });
+    }
+
+    const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { slug: true } });
+    async function* csv() {
+      yield CSV_START;
+      for (let skip = 0; ; skip += CSV_BATCH_EMPLOYEES) {
+        const { employees, rows } = await sheetPage(skip, CSV_BATCH_EMPLOYEES);
+        if (rows.length) yield rows.map(csvLine).join('');
+        if (employees < CSV_BATCH_EMPLOYEES) return;
+      }
+    }
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="attendance-${workspace?.slug ?? 'workspace'}-${from}_to_${to}.csv"`)
+      .send(Readable.from(csv()));
   });
 
   // 7. Get History Calendar for a specific user (by Month / Year)
