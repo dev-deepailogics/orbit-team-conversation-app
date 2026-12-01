@@ -223,6 +223,72 @@ export async function projectAccessError(
   return null;
 }
 
+// Returns the error to send, or null when the user may change the project itself (settings, columns, deletion):
+// workspace managers and admins, the project's creator and the managers selected on it. Assigned employees can work
+// on tickets (projectAccessError) but cannot reconfigure or delete the project.
+export async function projectManageError(
+  project: {
+    workspaceId: string;
+    createdById: string;
+    selectedManagers: unknown;
+  },
+  userId: string,
+): Promise<{ status: number; error: string } | null> {
+  const membership = await prisma.workspaceMember.findUnique({
+    where: {
+      workspaceId_userId: { workspaceId: project.workspaceId, userId },
+    },
+    include: {
+      user: {
+        select: { systemRole: true, displayName: true, username: true },
+      },
+    },
+  });
+  if (!membership) {
+    return { status: 403, error: "You are not a member of this workspace" };
+  }
+  if (
+    hasWorkspacePermission(membership.role, "manageAllProjects", membership.user.systemRole) ||
+    project.createdById === userId
+  ) {
+    return null;
+  }
+  const userName = (membership.user.displayName || membership.user.username || "").toLowerCase();
+  const managers = Array.isArray(project.selectedManagers) ? (project.selectedManagers as any[]) : [];
+  const isManager = managers.some((m: any) => {
+    if (!m) return false;
+    if (typeof m === "string") return m.toLowerCase() === userName;
+    if (m.uid && m.uid === userId) return true;
+    return !!m.name && m.name.toLowerCase() === userName;
+  });
+  if (!isManager) {
+    return { status: 403, error: "Only the project's creator or managers can do this" };
+  }
+  return null;
+}
+
+// Returns the error to send, or null when the user may edit or move this ticket: anyone who can work in the project
+// (see projectAccessError), plus the ticket's own creator and assignees, who may not be listed on the project.
+export async function ticketEditError(
+  project: Parameters<typeof projectAccessError>[0],
+  ticket: { createdById: string | null; assigneeId: string | null; assignees: unknown },
+  userId: string,
+): Promise<{ status: number; error: string } | null> {
+  const denied = await projectAccessError(project, userId);
+  if (!denied) return null;
+  const listed = Array.isArray(ticket.assignees) ? (ticket.assignees as any[]) : [];
+  const involved =
+    ticket.createdById === userId ||
+    ticket.assigneeId === userId ||
+    listed.some((a: any) => a?.uid === userId);
+  if (!involved) return denied;
+  const membership = await prisma.workspaceMember.findUnique({
+    where: { workspaceId_userId: { workspaceId: project.workspaceId, userId } },
+    select: { userId: true },
+  });
+  return membership ? null : denied;
+}
+
 export const projectRoutes: FastifyPluginAsync = async (
   fastify: FastifyInstance,
 ) => {
@@ -587,12 +653,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
+      const denied = await projectManageError(project, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       const parseResult = updateProjectSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -664,12 +726,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
+      const denied = await projectManageError(project, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       await prisma.project.delete({ where: { id: projectId } });
 
@@ -698,12 +756,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
+      const denied = await projectManageError(project, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       const parseResult = createColumnSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -754,12 +808,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
+      const denied = await projectManageError(project, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       const parseResult = updateColumnSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -798,12 +848,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
+      const denied = await projectManageError(project, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       await prisma.projectColumn.delete({ where: { id: columnId } });
 
@@ -832,12 +878,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
+      const denied = await projectManageError(project, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       const parseResult = reorderColumnsSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -1035,19 +1077,15 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
-
       const existingTicket = await prisma.ticket.findUnique({
         where: { id: ticketId },
         include: { column: true },
       });
       if (!existingTicket)
         return reply.status(404).send({ error: "Ticket not found" });
+
+      const denied = await ticketEditError(project, existingTicket, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       const parseResult = updateTicketSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -1268,19 +1306,15 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
-
       const existingTicket = await prisma.ticket.findUnique({
         where: { id: ticketId },
         include: { column: true },
       });
       if (!existingTicket)
         return reply.status(404).send({ error: "Ticket not found" });
+
+      const denied = await ticketEditError(project, existingTicket, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       const parseResult = moveTicketSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -1416,17 +1450,17 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (!project)
         return reply.status(404).send({ error: "Project not found" });
 
-      const membership = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: { workspaceId: project.workspaceId, userId },
-        },
-      });
-      if (!membership) return reply.status(403).send({ error: "Unauthorized" });
-
       const ticket = await prisma.ticket.findUnique({
         where: { id: ticketId },
       });
       if (!ticket) return reply.status(404).send({ error: "Ticket not found" });
+
+      // Deleting is limited to the ticket's creator and project managers.
+      const denied =
+        ticket.createdById === userId
+          ? await ticketEditError(project, ticket, userId)
+          : await projectManageError(project, userId);
+      if (denied) return reply.status(denied.status).send({ error: denied.error });
 
       await prisma.ticket.delete({ where: { id: ticketId } });
 
