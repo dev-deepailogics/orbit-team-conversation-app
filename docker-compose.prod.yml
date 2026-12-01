@@ -51,6 +51,9 @@ services:
       - traefik.http.routers.orbit-api${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}.priority=100
       - traefik.http.routers.orbit-api${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}.service=orbit-api${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}
       - traefik.http.services.orbit-api${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}.loadbalancer.server.port=4000
+      # server sits on several networks; without this Traefik may pick one the proxy can't reach (504s on /api).
+      # Coolify names the proxy-facing network after the resource UUID (the id in the resource's Coolify URL).
+      - traefik.docker.network=${TRAEFIK_NETWORK:?TRAEFIK_NETWORK must be set to the Coolify resource UUID}
     environment:
       NODE_ENV: production
       PORT: 4000
