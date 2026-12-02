@@ -257,17 +257,6 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                   >
                     <Download size={14} />
                   </a>
-
-                  {(currentUser?.id === img.uploaderId || !img.uploaderId) && (
-                    <button
-                      onClick={(e) => handleDeleteFile(e, img)}
-                      disabled={deletingId === img.id}
-                      title="Delete Image from Server"
-                      className="p-1.5 bg-red-600/70 hover:bg-red-600 text-white rounded-lg backdrop-blur transition disabled:opacity-50"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] text-[var(--theme-text)]">

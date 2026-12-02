@@ -42,7 +42,14 @@ export function refreshAccessToken(): Promise<string> {
     const currentAccess = localStorage.getItem(TOKEN_KEY);
     if (current && current !== usedRefreshToken && currentAccess) return currentAccess;
 
-    const res = await axios.post(`${SERVER_URL}/api/auth/refresh`, { refreshToken: usedRefreshToken });
+    // withCredentials: the response re-issues the HttpOnly file-session cookie that <img>/<video>/download links rely
+    // on. Without it the browser discards that Set-Cookie on this cross-origin call (web :3000 -> API :4000), so the
+    // cookie from sign-in expires after 8h and every file request then fails with 401 "Authentication required".
+    const res = await axios.post(
+      `${SERVER_URL}/api/auth/refresh`,
+      { refreshToken: usedRefreshToken },
+      { withCredentials: true },
+    );
     localStorage.setItem(TOKEN_KEY, res.data.accessToken);
     localStorage.setItem(REFRESH_TOKEN_KEY, res.data.refreshToken);
     window.dispatchEvent(new CustomEvent(TOKEN_REFRESHED_EVENT, { detail: res.data.accessToken }));

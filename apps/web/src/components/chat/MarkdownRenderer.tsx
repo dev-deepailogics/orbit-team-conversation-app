@@ -17,21 +17,58 @@ interface MarkdownRendererProps {
   onMentionClick?: (username: string) => void;
   onChannelClick?: (channelId: string) => void;
   currentUsername?: string;
+  /** Channel members, so `@Full Name` mentions are highlighted in full and resolve to the right user. */
+  mentionMembers?: MentionMember[];
 }
 
 // A bare clip URL (not already inside a markdown link). Markdown here has no autolinking, so without this
 // a shared clip stays plain text and never becomes the inline video preview.
 const BARE_CLIP_URL = /(^|\s)(https?:\/\/[^\s<>()]+\/clip\/[a-zA-Z0-9-]{8,})(?=$|[\s.,!?)])/g;
 
-export function formatMentions(text: string): string {
+export interface MentionMember {
+  username: string;
+  displayName?: string | null;
+}
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * `@Full Name` mentions of known members, longest name first so "@Alex Morgan" wins over "@Alex". The plain @username
+ * rule below stops at the first space, so without this only the first word of a multi-word name was highlighted.
+ */
+function fullNameMentionPattern(members?: MentionMember[]): { re: RegExp; byName: Map<string, string> } | null {
+  if (!members?.length) return null;
+  const byName = new Map<string, string>();
+  const usernames = new Set(members.map((m) => m.username?.toLowerCase()));
+  for (const m of members) {
+    const name = m.displayName?.trim();
+    // Skip names that would break the markdown link syntax, and one-word names that are someone's username (the
+    // @username rule already links those to that person).
+    if (!name || /[[\]()@]/.test(name) || !m.username) continue;
+    if (!/\s/.test(name) && usernames.has(name.toLowerCase())) continue;
+    if (!byName.has(name.toLowerCase())) byName.set(name.toLowerCase(), m.username);
+  }
+  if (byName.size === 0) return null;
+  const alternatives = Array.from(byName.keys()).sort((a, b) => b.length - a.length).map(escapeRegExp);
+  return { re: new RegExp(`(^|[\\s(])@(${alternatives.join('|')})(?![\\w])`, 'gi'), byName };
+}
+
+export function formatMentions(text: string, members?: MentionMember[]): string {
   if (!text) return '';
+  const fullName = fullNameMentionPattern(members);
   // Split by code blocks (```...```) and inline code (`...`) to preserve them
   const parts = text.split(/(```[\s\S]*?```|`[^`]*`)/g);
   return parts
     .map((part) => {
       if (part.startsWith('`')) return part;
-      return part
-        .replace(BARE_CLIP_URL, '$1[$2]($2)')
+      let out = part.replace(BARE_CLIP_URL, '$1[$2]($2)');
+      if (fullName) {
+        out = out.replace(fullName.re, (_m, lead: string, name: string) => {
+          const username = fullName.byName.get(name.toLowerCase())!;
+          return `${lead}[@${name}](mention://${username})`;
+        });
+      }
+      return out
         // Convert @username (preceded by start of line, whitespace, or bracket) to markdown link: [@username](mention://username)
         .replace(/(^|[\s(])@([a-zA-Z0-9_\.\-]+)/g, '$1[@$2](mention://$2)');
     })
@@ -228,8 +265,12 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   onMentionClick,
   onChannelClick,
   currentUsername,
+  mentionMembers,
 }: MarkdownRendererProps) {
-  const formattedContent = useMemo(() => preserveLineBreaks(formatMentions(content)), [content]);
+  const formattedContent = useMemo(
+    () => preserveLineBreaks(formatMentions(content, mentionMembers)),
+    [content, mentionMembers],
+  );
   const ctx = useMemo(
     () => ({ onMentionClick, onChannelClick, currentUsername }),
     [onMentionClick, onChannelClick, currentUsername],
