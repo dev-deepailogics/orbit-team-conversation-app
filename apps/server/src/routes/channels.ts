@@ -2,6 +2,15 @@ import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { prisma } from "@orbit/db";
 import { SOCKET_EVENTS } from "@orbit/types";
 import { z } from "zod";
+import { audit } from "../services/audit.js";
+import {
+  emitToPublicChannel,
+  workspaceGuestsRoom,
+} from "../services/permissions.js";
+import {
+  applyAttachments,
+  prepareAttachments,
+} from "../services/attachments.js";
 import {
   ACTIVITY_CHANNEL,
   postActivity,
@@ -9,6 +18,7 @@ import {
 } from "../services/systemBot.js";
 import { handleMessageMentions } from "../services/mentionService.js";
 import { renameChannelFolder } from "../services/driveFolders.js";
+import { unreadMessageSql } from "../services/unread.js";
 import {
   generateRandomPersona,
   getOrCreateAnonProfile,
@@ -74,21 +84,39 @@ const postMessageSchema = z
         "Message must contain text content, an attachment, or a forwarded message",
     },
   )
-  .refine((data) => !data.poll || (!data.attachments?.length && !data.quotedMessageId), {
-    message: "A poll can't include attachments or a forwarded message",
-  });
+  .refine(
+    (data) =>
+      !data.poll || (!data.attachments?.length && !data.quotedMessageId),
+    {
+      message: "A poll can't include attachments or a forwarded message",
+    },
+  );
 
 export const channelRoutes: FastifyPluginAsync = async (
   fastify: FastifyInstance,
 ) => {
   // Sends a channel object to a room. Anonymous channels are sent per viewer so the roster carries no personas
   // while each person still keeps their own membership fields.
-  const emitChannel = async (room: string, event: string, channel: any) => {
+  const emitChannel = async (
+    room: string,
+    event: string,
+    channel: any,
+    except?: string,
+  ) => {
     if (!fastify.io) return;
     if (channel?.isAnonymous) {
-      await emitPerViewer(fastify.io as any, room, event, (viewerId) => sanitizeChannelForViewer(channel, viewerId));
+      await emitPerViewer(
+        fastify.io as any,
+        room,
+        event,
+        (viewerId) => sanitizeChannelForViewer(channel, viewerId),
+        except,
+      );
     } else {
-      fastify.io.to(room).emit(event, channel);
+      (except ? fastify.io.to(room).except(except) : fastify.io.to(room)).emit(
+        event,
+        channel,
+      );
     }
   };
 
@@ -131,8 +159,8 @@ export const channelRoutes: FastifyPluginAsync = async (
       const existingChannel = await prisma.channel.findFirst({
         where: {
           workspaceId,
-          name: { equals: name, mode: 'insensitive' },
-          type: { not: 'DIRECT' },
+          name: { equals: name, mode: "insensitive" },
+          type: { not: "DIRECT" },
         },
       });
 
@@ -144,7 +172,7 @@ export const channelRoutes: FastifyPluginAsync = async (
 
       const initialPersona = isAnonymous ? generateRandomPersona() : null;
 
-      // Public channels include every current workspace member by default;
+      // Public channels include every current workspace member (except guests) by default;
       // new members are auto-joined to them later (see workspace member-add route).
       const memberIds =
         type === "PUBLIC"
@@ -153,7 +181,7 @@ export const channelRoutes: FastifyPluginAsync = async (
                 userId,
                 ...(
                   await prisma.workspaceMember.findMany({
-                    where: { workspaceId },
+                    where: { workspaceId, role: { not: "GUEST" } },
                     select: { userId: true },
                   })
                 ).map((m) => m.userId),
@@ -201,11 +229,20 @@ export const channelRoutes: FastifyPluginAsync = async (
 
       if (fastify.io) {
         if (type === "PUBLIC") {
-          await emitChannel(`workspace:${workspaceId}`, SOCKET_EVENTS.CHANNEL_NEW, channel);
+          // Guests aren't auto-joined to public channels, so they don't hear about new ones
+          await emitChannel(
+            `workspace:${workspaceId}`,
+            SOCKET_EVENTS.CHANNEL_NEW,
+            channel,
+            workspaceGuestsRoom(workspaceId),
+          );
         } else {
           fastify.io
             .to(`user:${userId}`)
-            .emit(SOCKET_EVENTS.CHANNEL_NEW, sanitizeChannelForViewer(channel, userId));
+            .emit(
+              SOCKET_EVENTS.CHANNEL_NEW,
+              sanitizeChannelForViewer(channel, userId),
+            );
         }
       }
 
@@ -378,7 +415,8 @@ export const channelRoutes: FastifyPluginAsync = async (
     },
   );
 
-  // Unread message counts per channel for the signed-in user (top-level messages from others since lastReadAt).
+  // Unread message counts per channel for the signed-in user: messages from others since lastReadAt, including thread
+  // replies in threads they're part of (see unreadMessageSql).
   fastify.get(
     "/workspaces/:workspaceId/unread",
     { preHandler: [fastify.authenticate] },
@@ -392,8 +430,7 @@ export const channelRoutes: FastifyPluginAsync = async (
       FROM "Message" m
       JOIN "ChannelMember" cm ON cm."channelId" = m."channelId" AND cm."userId" = ${userId}
       JOIN "Channel" ch ON ch.id = m."channelId" AND ch."workspaceId" = ${workspaceId}
-      WHERE m."parentMessageId" IS NULL AND m."isDeleted" = false
-        AND m."userId" IS DISTINCT FROM ${userId} AND m."createdAt" > cm."lastReadAt"
+      WHERE ${unreadMessageSql(userId)}
       GROUP BY m."channelId"`;
       return Object.fromEntries(rows.map((r) => [r.channelId, r.count]));
     },
@@ -418,9 +455,12 @@ export const channelRoutes: FastifyPluginAsync = async (
       WHERE ch."workspaceId" = ${workspaceId}
         -- Outsiders get nothing, not even public channels' timestamps
         AND EXISTS (SELECT 1 FROM "WorkspaceMember" wm WHERE wm."workspaceId" = ${workspaceId} AND wm."userId" = ${userId})
-        AND (ch.type = 'PUBLIC' OR EXISTS (
+        -- Channels they're in, plus public ones unless they're a guest
+        AND (EXISTS (
           SELECT 1 FROM "ChannelMember" cm WHERE cm."channelId" = ch.id AND cm."userId" = ${userId}
-        ))`;
+        ) OR (ch.type = 'PUBLIC' AND NOT EXISTS (
+          SELECT 1 FROM "WorkspaceMember" g WHERE g."workspaceId" = ${workspaceId} AND g."userId" = ${userId} AND g.role = 'GUEST'
+        )))`;
       return Object.fromEntries(rows.map((r) => [r.channelId, r.at.getTime()]));
     },
   );
@@ -464,11 +504,9 @@ export const channelRoutes: FastifyPluginAsync = async (
         parseResult.data.preference === "MENTIONS" &&
         access.channel.type === "DIRECT"
       ) {
-        return reply
-          .status(400)
-          .send({
-            error: "'MENTIONS' preference is not available for direct messages",
-          });
+        return reply.status(400).send({
+          error: "'MENTIONS' preference is not available for direct messages",
+        });
       }
 
       const { count } = await prisma.channelMember.updateMany({
@@ -823,7 +861,10 @@ export const channelRoutes: FastifyPluginAsync = async (
         for (const uId of userIds) {
           fastify.io
             .to(`user:${uId}`)
-            .emit(SOCKET_EVENTS.CHANNEL_NEW, sanitizeChannelForViewer(updatedChannel, uId));
+            .emit(
+              SOCKET_EVENTS.CHANNEL_NEW,
+              sanitizeChannelForViewer(updatedChannel, uId),
+            );
         }
 
         if (!channel.isAnonymous) {
@@ -860,11 +901,19 @@ export const channelRoutes: FastifyPluginAsync = async (
           }
         } else {
           // Anonymous channel: everyone gets the roster of real names with no personas attached.
-          await emitChannel(`channel:${channelId}`, "channel:updated", updatedChannel);
+          await emitChannel(
+            `channel:${channelId}`,
+            "channel:updated",
+            updatedChannel,
+          );
         }
       }
 
-      return reply.send(updatedChannel ? sanitizeChannelForViewer(updatedChannel, currentUserId) : updatedChannel);
+      return reply.send(
+        updatedChannel
+          ? sanitizeChannelForViewer(updatedChannel, currentUserId)
+          : updatedChannel,
+      );
     },
   );
 
@@ -896,6 +945,14 @@ export const channelRoutes: FastifyPluginAsync = async (
       // A forward is a copy, so it outlives the original being edited or deleted. The quote link only says who wrote it
       // and where; the note, if any, is sent by the client as its own message.
       const isForward = !!quoted && quoted.channelId !== channelId;
+
+      // Files the client names must be its own uploads. Checked now, before anything is created.
+      const prepared = isForward
+        ? null
+        : await prepareAttachments(userId, channel.workspaceId, attachments);
+      if (prepared && !prepared.ok) {
+        return reply.status(400).send({ error: prepared.error });
+      }
 
       let anonName: string | undefined;
       let anonEmoji: string | undefined;
@@ -935,33 +992,13 @@ export const channelRoutes: FastifyPluginAsync = async (
             messageId: message.id,
           })),
         });
-      } else if (attachments && attachments.length > 0) {
-        for (const att of attachments) {
-          if (att.id) {
-            await prisma.attachment.update({
-              where: { id: att.id },
-              data: {
-                messageId: message.id,
-                channelId: channel.id,
-              },
-            });
-          } else {
-            await prisma.attachment.create({
-              data: {
-                workspaceId: channel.workspaceId,
-                channelId: channel.id,
-                messageId: message.id,
-                uploaderId: userId,
-                fileName: att.fileName || "attachment",
-                fileKey: att.fileKey || att.fileUrl,
-                fileUrl: att.fileUrl,
-                fileType: att.fileType || "application/octet-stream",
-                fileSize: att.fileSize || 0,
-                storageProvider: att.storageProvider || "LOCAL",
-              },
-            });
-          }
-        }
+      } else if (prepared?.ok && prepared.items.length > 0) {
+        await applyAttachments(prepared.items, {
+          messageId: message.id,
+          channelId: channel.id,
+          workspaceId: channel.workspaceId,
+          uploaderId: userId,
+        });
       }
 
       const fullMessage = await prisma.message.findUnique({
@@ -1000,7 +1037,10 @@ export const channelRoutes: FastifyPluginAsync = async (
       };
       // Non-anonymous rooms get `payload` unsanitized, so its poll is turned into the shared view here
       const broadcastPayload = fullMessage.poll
-        ? { ...payload, poll: toPollView(fullMessage.poll, null, channel.isAnonymous) }
+        ? {
+            ...payload,
+            poll: toPollView(fullMessage.poll, null, channel.isAnonymous),
+          }
         : payload;
 
       const selfPayload = sanitizeMessageForViewer(
@@ -1025,14 +1065,22 @@ export const channelRoutes: FastifyPluginAsync = async (
             .to(`user:${userId}`)
             .emit(SOCKET_EVENTS.MESSAGE_NEW, selfPayload);
         } else if (channel.type === "PUBLIC") {
-          fastify.io
-            .to(`workspace:${channel.workspaceId}`)
-            .emit(SOCKET_EVENTS.MESSAGE_NEW, broadcastPayload);
+          await emitToPublicChannel(
+            fastify.io,
+            channel,
+            SOCKET_EVENTS.MESSAGE_NEW,
+            broadcastPayload,
+          );
         } else {
           // Members of this private / direct channel only. One emit to all the rooms, so a socket that is in several
           // (its user room and the open channel's room) still gets the message once, not once per room
           fastify.io
-            .to([...channel.members.map((m: { userId: string }) => `user:${m.userId}`), `channel:${channel.id}`])
+            .to([
+              ...channel.members.map(
+                (m: { userId: string }) => `user:${m.userId}`,
+              ),
+              `channel:${channel.id}`,
+            ])
             .emit(SOCKET_EVENTS.MESSAGE_NEW, broadcastPayload);
         }
       }
@@ -1067,7 +1115,12 @@ export const channelRoutes: FastifyPluginAsync = async (
       if (!access) return;
 
       const updateSchema = z.object({
-        name: z.string().min(2).max(50).regex(/^[a-z0-9-]+$/).optional(),
+        name: z
+          .string()
+          .min(2)
+          .max(50)
+          .regex(/^[a-z0-9-]+$/)
+          .optional(),
         topic: z.string().max(250).optional(),
         description: z.string().max(500).optional(),
       });
@@ -1079,15 +1132,21 @@ export const channelRoutes: FastifyPluginAsync = async (
           .send({ error: parseResult.error.errors[0].message });
       }
 
-      if (parseResult.data.name && parseResult.data.name.toLowerCase() !== access.channel.name.toLowerCase()) {
+      if (
+        parseResult.data.name &&
+        parseResult.data.name.toLowerCase() !==
+          access.channel.name.toLowerCase()
+      ) {
         if (parseResult.data.name === ACTIVITY_CHANNEL) {
-          return reply.status(409).send({ error: `#${ACTIVITY_CHANNEL} is a reserved channel name` });
+          return reply
+            .status(409)
+            .send({ error: `#${ACTIVITY_CHANNEL} is a reserved channel name` });
         }
         const existingChannel = await prisma.channel.findFirst({
           where: {
             workspaceId: access.channel.workspaceId,
-            name: { equals: parseResult.data.name, mode: 'insensitive' },
-            type: { not: 'DIRECT' },
+            name: { equals: parseResult.data.name, mode: "insensitive" },
+            type: { not: "DIRECT" },
             id: { not: channelId },
           },
         });
@@ -1124,12 +1183,19 @@ export const channelRoutes: FastifyPluginAsync = async (
 
       if (fastify.io) {
         await emitChannel(`channel:${channelId}`, "channel:updated", updated);
-        await emitChannel(`workspace:${updated.workspaceId}`, "channel:updated", updated);
+        await emitChannel(
+          `workspace:${updated.workspaceId}`,
+          "channel:updated",
+          updated,
+        );
       }
 
       if (parseResult.data.name) {
         renameChannelFolder(updated).catch((err) =>
-          fastify.log.warn(err, "Could not rename the channel's Google Drive folder"),
+          fastify.log.warn(
+            err,
+            "Could not rename the channel's Google Drive folder",
+          ),
         );
       }
 
@@ -1175,6 +1241,14 @@ export const channelRoutes: FastifyPluginAsync = async (
 
       await prisma.channel.delete({
         where: { id: channelId },
+      });
+      audit(request, {
+        action: "channel.delete",
+        actorId: userId,
+        workspaceId: channel.workspaceId,
+        targetType: "channel",
+        targetId: channelId,
+        metadata: { name: channel.name, type: channel.type },
       });
 
       if (fastify.io) {

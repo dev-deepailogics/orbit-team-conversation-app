@@ -15,7 +15,15 @@ import {
   FileCode,
   Link as LinkIcon,
   AtSign,
+  Users,
 } from '@/components/ui/icons';
+
+/** `@channel` notifies everyone in the channel; offered first in the autocomplete wherever members can be mentioned. */
+const CHANNEL_MENTION: MentionUser = {
+  id: '__channel__',
+  username: 'channel',
+  displayName: 'Notify everyone in this channel',
+};
 
 export interface MentionUser {
   id: string;
@@ -374,7 +382,8 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
     const filteredMentionUsers = React.useMemo(() => {
       if (!mentionUsers || !mentionState.isOpen) return [];
       const q = mentionState.query.toLowerCase();
-      return mentionUsers
+      const options = mentionUsers.length > 0 ? [CHANNEL_MENTION, ...mentionUsers] : mentionUsers;
+      return options
         .filter(
           (u) =>
             u.username.toLowerCase().includes(q) ||
@@ -387,7 +396,40 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
       setSelectedMentionIdx(0);
     }, [filteredMentionUsers.length, mentionState.query]);
 
-    const checkMentionTrigger = () => {
+    /** Text inserted for a picked member: their display name (what people read), else the username. */
+    const mentionLabel = (user: MentionUser) => {
+      // MarkdownRenderer maps the display name back to the member when the message is shown, and the server matches
+      // @display name for notifications. @channel and names that would break the mention link keep the username.
+      const display = user.displayName?.trim();
+      return user !== CHANNEL_MENTION && display && !/[[\]()@]/.test(display) ? display : user.username;
+    };
+
+    /** Replaces text[atIndex, offset) of a text node with `@label ` and puts the caret after it. */
+    const writeMention = (node: Node, atIndex: number, offset: number, user: MentionUser) => {
+      const sel = window.getSelection();
+      const text = node.textContent || '';
+      const before = text.slice(0, atIndex);
+      const mentionText = `@${mentionLabel(user)} `;
+      node.textContent = before + mentionText + text.slice(offset);
+      if (sel) {
+        const newOffset = before.length + mentionText.length;
+        const newRange = document.createRange();
+        newRange.setStart(node, newOffset);
+        newRange.setEnd(node, newOffset);
+        sel.removeAllRanges();
+        sel.addRange(newRange);
+      }
+    };
+
+    const closeMention = () => setMentionState((prev) => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+
+    /**
+     * Opens/updates the @ suggestions for the text before the caret. The query may contain spaces while it is still the
+     * start of someone's display name ("@Olivia Be"), so full names can be typed with the list open. When a typed name is
+     * finished with a space (`autofill`, only on real typing) and it exactly matches one member's username or display
+     * name, it is replaced with that member's mention, the same as picking them from the list.
+     */
+    const checkMentionTrigger = (autofill = false) => {
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) {
         setMentionState((prev) => (prev.isOpen ? { ...prev, isOpen: false } : prev));
@@ -403,49 +445,55 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
       const offset = range.startOffset;
       const textBeforeCursor = text.slice(0, offset);
 
-      // Trigger on @ preceded by start of line or whitespace
-      const match = textBeforeCursor.match(/(?:^|\s)@([a-zA-Z0-9_\.\-]*)$/);
-      if (match) {
-        const query = match[1];
-        const atIndex = textBeforeCursor.lastIndexOf('@');
-        setMentionState({
-          isOpen: true,
-          query,
-          atIndex,
-          node,
-          offset,
-        });
-      } else {
-        setMentionState((prev) => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+      // Trigger on @ preceded by start of line or whitespace; up to 4 words (spaces may be typed as nbsp in contentEditable)
+      const match = textBeforeCursor.match(/(?:^|\s)@([^\s@]*(?:[  ][^\s@]*){0,4})$/);
+      if (!match) {
+        closeMention();
+        return;
       }
+      const query = match[1].replace(/ /g, ' ');
+      const atIndex = textBeforeCursor.lastIndexOf('@');
+      const q = query.toLowerCase();
+
+      if (q.includes(' ')) {
+        const stillTypingAName = mentionUsers.some((u) => u.displayName?.toLowerCase().startsWith(q));
+        if (!stillTypingAName) {
+          // The name is finished. Auto-fill it if it exactly names one member.
+          const typed = q.trimEnd();
+          const exact = mentionUsers.filter(
+            (u) => u.username.toLowerCase() === typed || u.displayName?.toLowerCase().trim() === typed,
+          );
+          const editor = editorRef.current;
+          if (autofill && exact.length === 1 && editor && /[  ]$/.test(match[1])) {
+            // Already written exactly as the mention (e.g. picked from the list, then more spaces typed): leave it alone.
+            if (query.trimEnd() !== mentionLabel(exact[0])) {
+              writeMention(node, atIndex, offset, exact[0]);
+              onTyping?.(editor.innerText.replace(/​/g, ''));
+            }
+          }
+          closeMention();
+          return;
+        }
+      }
+
+      setMentionState({
+        isOpen: true,
+        query,
+        atIndex,
+        node,
+        offset,
+      });
     };
 
     const handleSelectMention = (user: MentionUser) => {
       const editor = editorRef.current;
       if (!editor) return;
 
-      const sel = window.getSelection();
-      if (!sel) return;
-
       const node = mentionState.node;
-      const atIndex = mentionState.atIndex;
-      const offset = mentionState.offset;
-
       if (node && editor.contains(node) && node.nodeType === Node.TEXT_NODE) {
-        const text = node.textContent || '';
-        const before = text.slice(0, atIndex);
-        const after = text.slice(offset);
-        const mentionText = `@${user.username} `;
-        node.textContent = before + mentionText + after;
-
-        const newOffset = before.length + mentionText.length;
-        const newRange = document.createRange();
-        newRange.setStart(node, newOffset);
-        newRange.setEnd(node, newOffset);
-        sel.removeAllRanges();
-        sel.addRange(newRange);
+        writeMention(node, mentionState.atIndex, mentionState.offset, user);
       } else {
-        document.execCommand('insertText', false, `@${user.username} `);
+        document.execCommand('insertText', false, `@${mentionLabel(user)} `);
       }
 
       setMentionState({
@@ -1023,7 +1071,7 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
       if (editorRef.current && onTyping) {
         onTyping(editorRef.current.innerText.replace(/\u200B/g, ''));
       }
-      checkMentionTrigger();
+      checkMentionTrigger(true);
     };
 
     const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -1180,14 +1228,20 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
                         : 'text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)]'
                     }`}
                   >
-                    <div className="relative shrink-0">
-                      <Avatar name={u.displayName || u.username} src={u.avatarUrl} size={20} />
-                      <span
-                        className={`absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ring-1 ring-[var(--theme-bg-surface)] ${
-                          u.status === 'ONLINE' ? 'bg-slack-green' : 'bg-gray-500'
-                        }`}
-                      />
-                    </div>
+                    {u === CHANNEL_MENTION ? (
+                      <span className="shrink-0 w-5 h-5 rounded flex items-center justify-center bg-[var(--theme-bg-surface-hover)]">
+                        <Users size={12} />
+                      </span>
+                    ) : (
+                      <div className="relative shrink-0">
+                        <Avatar name={u.displayName || u.username} src={u.avatarUrl} size={20} />
+                        <span
+                          className={`absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ring-1 ring-[var(--theme-bg-surface)] ${
+                            u.status === 'ONLINE' ? 'bg-slack-green' : 'bg-gray-500'
+                          }`}
+                        />
+                      </div>
+                    )}
                     <div className="flex-1 min-w-0 flex items-center gap-1.5">
                       <span className="truncate font-medium">{u.displayName}</span>
                       <span
@@ -1215,7 +1269,7 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
               // Ctrl+B / Ctrl+I at an empty caret change formatting without moving the selection
               refreshActiveFormats();
             }}
-            onClick={checkMentionTrigger}
+            onClick={() => checkMentionTrigger()}
             style={{ minHeight, color: 'var(--theme-text-primary)' }}
             data-placeholder={placeholder}
             className="w-full bg-transparent px-[14px] py-[13px] text-sm focus:outline-none overflow-y-auto max-h-60 leading-5 font-sans empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--theme-text-muted)] empty:before:pointer-events-none [&_h1]:text-lg [&_h1]:font-bold [&_h1]:my-1 [&_h2]:text-base [&_h2]:font-bold [&_h2]:my-1 [&_b]:font-bold [&_strong]:font-bold [&_i]:italic [&_ul]:list-disc [&_ul]:list-inside [&_ul]:my-1 [&_ol]:list-decimal [&_ol]:list-inside [&_ol]:my-1 [&_blockquote]:border-l-4 [&_blockquote]:border-[var(--theme-primary)] [&_blockquote]:px-2.5 [&_blockquote]:py-1 [&_blockquote]:my-1 [&_blockquote]:rounded-r [&_blockquote]:italic [&_a]:text-[var(--theme-primary-hover)] [&_a]:underline"

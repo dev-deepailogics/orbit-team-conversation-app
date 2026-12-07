@@ -45,6 +45,7 @@ import {
   FolderKanban,
   HardDrive,
   UploadCloud,
+  ClipboardList,
 } from "@/components/ui/icons";
 import { withBreakEmoji } from "./breakStatus";
 
@@ -84,6 +85,7 @@ interface TeamMemberAvailability {
 
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 import { UserAvailabilityView } from "./UserAvailabilityView";
+import { ReportsView } from "./ReportsView";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { MediaManagementView } from "../media/MediaManagementView";
@@ -104,6 +106,10 @@ export const OrganizationControlView: React.FC<
   const timeFormat = useTimeFormat();
   const fmtTime = (d: string | number | Date) => formatMessageTime(d, timeFormat);
 
+  // Media Management (Google Drive) is switched off for now: its API routes are not registered on the server.
+  // Flip this and re-register driveRoutes in apps/server/src/index.ts to bring it back.
+  const MEDIA_MANAGEMENT_ENABLED = false;
+
   // Navigation: Toggle between Org Control overview, Employee Status page, User Availability page, View Projects page, & Media Management page
   const [showUserAvailabilityPage, setShowUserAvailabilityPage] =
     useState<boolean>(false);
@@ -112,6 +118,7 @@ export const OrganizationControlView: React.FC<
   const [showProjectsPage, setShowProjectsPage] = useState<boolean>(false);
   const [showMediaManagementPage, setShowMediaManagementPage] =
     useState<boolean>(false);
+  const [showReportsPage, setShowReportsPage] = useState<boolean>(false);
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
     useState<string>("");
 
@@ -129,6 +136,11 @@ export const OrganizationControlView: React.FC<
     }
   };
 
+  const openReports = () => {
+    setShowReportsPage(true);
+    updateUrlParam("reports");
+  };
+
   const syncFromUrl = () => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
@@ -136,7 +148,8 @@ export const OrganizationControlView: React.FC<
       setShowUserAvailabilityPage(subview === "availability");
       setShowEmployeeStatusPage(subview === "employee-status");
       setShowProjectsPage(subview === "projects");
-      setShowMediaManagementPage(subview === "media");
+      setShowReportsPage(subview === "reports");
+      setShowMediaManagementPage(MEDIA_MANAGEMENT_ENABLED && subview === "media");
     }
   };
 
@@ -241,6 +254,7 @@ export const OrganizationControlView: React.FC<
       setIsLoadingTeam(false);
     }
   };
+
 
   useEffect(() => {
     loadAvailability();
@@ -421,7 +435,20 @@ export const OrganizationControlView: React.FC<
     (m) => m.availability?.isOnBreak,
   ).length;
 
-  if (showMediaManagementPage) {
+  if (showReportsPage) {
+    return (
+      <ReportsView
+        workspace={workspace}
+        members={members}
+        onBack={() => {
+          setShowReportsPage(false);
+          updateUrlParam();
+        }}
+      />
+    );
+  }
+
+  if (MEDIA_MANAGEMENT_ENABLED && showMediaManagementPage) {
     return (
       <MediaManagementView
         workspace={workspace}
@@ -781,7 +808,7 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Provision staff accounts, dispatch magic invite links, monitor
+                  Provision staff accounts, add members, monitor
                   presence, and manage seat licenses.
                 </p>
               </div>
@@ -874,6 +901,7 @@ export const OrganizationControlView: React.FC<
             </div>
 
             {/* 6. Media Management (Google Drive) */}
+            {MEDIA_MANAGEMENT_ENABLED && (
             <div
               onClick={() => {
                 setShowMediaManagementPage(true);
@@ -914,6 +942,48 @@ export const OrganizationControlView: React.FC<
                 </p>
               </div>
             </div>
+            )}
+
+            {/* 7. Reports (guests have none) */}
+            {myRole !== "GUEST" && (
+            <div
+              onClick={openReports}
+              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:border-teal-500/80 hover:shadow-md"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-400/30 flex items-center justify-center text-teal-700 dark:text-teal-400">
+                      <ClipboardList size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--theme-text)]">
+                        Reports
+                      </h3>
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 inline-block mt-0.5">
+                        {canViewTeam ? "Attendance, projects & more" : "Your attendance"}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={17}
+                    className="text-[var(--theme-text-muted)] group-hover:translate-x-0.5 transition"
+                  />
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  Attendance sheets and summaries, breaks, project progress and
+                  the audit log for any date range. View here or download CSV.
+                </p>
+              </div>
+            </div>
+            )}
           </div>
         </div>
 
@@ -1080,21 +1150,38 @@ export const OrganizationControlView: React.FC<
                   </p>
                 </div>
 
-                <button
-                  onClick={loadTeamAvailability}
-                  className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85 self-start sm:self-auto"
-                  style={{
-                    backgroundColor: "var(--theme-bg-app)",
-                    borderColor: "var(--theme-border)",
-                    color: "var(--theme-text-primary)",
-                  }}
-                >
-                  <RefreshCw
-                    size={13}
-                    className={isLoadingTeam ? "animate-spin" : ""}
-                  />
-                  <span>Refresh Team Status</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  {canViewTeam && (
+                    <button
+                      onClick={openReports}
+                      title="Attendance sheet, summary and breaks for any dates"
+                      className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85"
+                      style={{
+                        backgroundColor: "var(--theme-bg-app)",
+                        borderColor: "var(--theme-border)",
+                        color: "var(--theme-text-primary)",
+                      }}
+                    >
+                      <ClipboardList size={13} />
+                      <span>Attendance reports</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={loadTeamAvailability}
+                    className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85"
+                    style={{
+                      backgroundColor: "var(--theme-bg-app)",
+                      borderColor: "var(--theme-border)",
+                      color: "var(--theme-text-primary)",
+                    }}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={isLoadingTeam ? "animate-spin" : ""}
+                    />
+                    <span>Refresh Team Status</span>
+                  </button>
+                </div>
               </div>
 
               <div
