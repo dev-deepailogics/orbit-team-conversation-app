@@ -44,7 +44,6 @@ import {
   Zap,
   FolderKanban,
   HardDrive,
-  Cloud,
   UploadCloud,
   ClipboardList,
 } from "@/components/ui/icons";
@@ -91,6 +90,7 @@ import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { MediaManagementView } from "../media/MediaManagementView";
 import { MegaStorageModal } from "../settings/MegaStorage";
+import { MediaStoragePicker } from "../media/MediaStoragePicker";
 import { tint } from "../settings/ui";
 
 export const OrganizationControlView: React.FC<
@@ -121,7 +121,8 @@ export const OrganizationControlView: React.FC<
   const [showMediaManagementPage, setShowMediaManagementPage] =
     useState<boolean>(false);
   const [showReportsPage, setShowReportsPage] = useState<boolean>(false);
-  // MEGA storage opens as a modal over this page (attach/detach the workspace's MEGA account).
+  // Media Management opens a picker (Google Drive or MEGA); MEGA storage then opens as its own modal.
+  const [showMediaPicker, setShowMediaPicker] = useState<boolean>(false);
   const [showMegaModal, setShowMegaModal] = useState<boolean>(false);
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
     useState<string>("");
@@ -904,53 +905,9 @@ export const OrganizationControlView: React.FC<
               </div>
             </div>
 
-            {/* 6. Media Management (Google Drive) */}
-            {MEDIA_MANAGEMENT_ENABLED && (
+            {/* 6. Media Management: opens a picker for Google Drive (project media) or MEGA (file storage) */}
             <div
-              onClick={() => {
-                setShowMediaManagementPage(true);
-                updateUrlParam("media");
-              }}
-              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:border-blue-500/80 hover:shadow-md"
-              style={{
-                backgroundColor: "var(--theme-bg-surface)",
-                borderColor: "var(--theme-border)",
-              }}
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/15 border border-blue-400/30 flex items-center justify-center text-blue-700 dark:text-blue-400">
-                      <HardDrive size={19} />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-[var(--theme-text)]">
-                        Media Management
-                      </h3>
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 inline-block mt-0.5">
-                        Google Drive Sync
-                      </span>
-                    </div>
-                  </div>
-                  <ChevronRight
-                    size={17}
-                    className="text-[var(--theme-text-muted)] group-hover:translate-x-0.5 transition"
-                  />
-                </div>
-                <p
-                  className="text-xs leading-relaxed"
-                  style={{ color: "var(--theme-text-muted)" }}
-                >
-                  Manage project media folders, upload large assets via 16MB
-                  direct chunked streams, and share viewer links.
-                </p>
-              </div>
-            </div>
-            )}
-
-            {/* MEGA Storage: where the workspace's uploaded files are stored */}
-            <div
-              onClick={() => setShowMegaModal(true)}
+              onClick={() => setShowMediaPicker(true)}
               className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:shadow-md hover:border-[var(--theme-primary)]"
               style={{
                 backgroundColor: "var(--theme-bg-surface)",
@@ -968,11 +925,11 @@ export const OrganizationControlView: React.FC<
                         color: "var(--theme-primary)",
                       }}
                     >
-                      <Cloud size={19} />
+                      <HardDrive size={19} />
                     </div>
                     <div>
                       <h3 className="text-sm font-bold text-[var(--theme-text)]">
-                        MEGA Storage
+                        Media Management
                       </h3>
                       <span
                         className="text-[11px] font-medium px-2 py-0.5 rounded-full border inline-block mt-0.5"
@@ -982,7 +939,7 @@ export const OrganizationControlView: React.FC<
                           color: "var(--theme-primary)",
                         }}
                       >
-                        File storage
+                        Google Drive · MEGA
                       </span>
                     </div>
                   </div>
@@ -995,8 +952,8 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Attach a MEGA account to store everything uploaded in
-                  this workspace there instead of on the Orbit server.
+                  Manage project media in Google Drive, or store this
+                  workspace&apos;s uploaded files in a MEGA account.
                 </p>
               </div>
             </div>
@@ -1643,6 +1600,22 @@ export const OrganizationControlView: React.FC<
             </div>
           </div>
         </div>
+      )}
+      {showMediaPicker && (
+        <MediaStoragePicker
+          workspace={workspace}
+          googleEnabled={MEDIA_MANAGEMENT_ENABLED}
+          onClose={() => setShowMediaPicker(false)}
+          onChoose={(choice) => {
+            setShowMediaPicker(false);
+            if (choice === "mega") {
+              setShowMegaModal(true);
+            } else {
+              setShowMediaManagementPage(true);
+              updateUrlParam("media");
+            }
+          }}
+        />
       )}
       {showMegaModal && (
         <MegaStorageModal workspace={workspace} onClose={() => setShowMegaModal(false)} />
