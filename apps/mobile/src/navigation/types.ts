@@ -8,6 +8,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 export type TabParamList = {
   Home: undefined;
   DMs: undefined;
+  Search: undefined;
   Projects: undefined;
   More: undefined;
 };
@@ -16,7 +17,8 @@ export type RootStackParamList = {
   Login: undefined;
   Register: undefined;
   Main: NavigatorScreenParams<TabParamList>;
-  Channel: { channelId: string };
+  // messageId: scroll to and highlight this message once loaded.
+  Channel: { channelId: string; messageId?: string };
   Thread: { channelId: string; messageId: string };
   NewMessage: undefined;
   AdminConsole: undefined;
