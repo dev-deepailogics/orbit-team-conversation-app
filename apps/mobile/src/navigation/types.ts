@@ -9,8 +9,14 @@ export type TabParamList = {
   Home: undefined;
   DMs: undefined;
   Search: undefined;
-  Projects: undefined;
+  Projects: NavigatorScreenParams<ProjectsStackParamList> | undefined;
   More: undefined;
+};
+
+// Stack inside the Projects tab, so the tab bar stays visible on the board.
+export type ProjectsStackParamList = {
+  ProjectList: undefined;
+  ProjectBoard: { projectId: string };
 };
 
 export type RootStackParamList = {
@@ -23,7 +29,6 @@ export type RootStackParamList = {
   NewMessage: undefined;
   AdminConsole: undefined;
   WorkspaceControl: undefined;
-  ProjectBoard: { projectId: string };
   TicketDetail: { projectId: string; ticketId: string };
 };
 
@@ -34,4 +39,9 @@ export type ScreenProps<T extends keyof RootStackParamList> =
 export type TabScreenProps<T extends keyof TabParamList> = CompositeScreenProps<
   BottomTabScreenProps<TabParamList, T>,
   NativeStackScreenProps<RootStackParamList>
+>;
+
+export type ProjectsStackScreenProps<T extends keyof ProjectsStackParamList> = CompositeScreenProps<
+  NativeStackScreenProps<ProjectsStackParamList, T>,
+  TabScreenProps<'Projects'>
 >;

@@ -5,7 +5,12 @@ import { useProjectStore } from '../src/features/projects/store';
 import {
   checklistProgress,
   dueToInput,
+  activeFilterCount,
   filterTickets,
+  NO_FILTERS,
+  swipeAction,
+  topOrderIndex,
+  type TicketFilters,
   getAssignees,
   getLabels,
   isOverdue,
@@ -44,21 +49,47 @@ test('tolerates messy imported JSON fields', () => {
   });
 });
 
-test('filterTickets matches title, ref and assignee', () => {
-  const list = [t('1', 'a', { title: 'Fix login' }), t('2', 'a', { customId: 'ORB-7' })];
-  expect(filterTickets(list, 'login')).toHaveLength(1);
-  expect(filterTickets(list, 'orb-7')[0].id).toBe('2');
-  expect(filterTickets(list, '  ')).toHaveLength(2);
+test('filterTickets matches query (title, ref, assignee) and the web board filters', () => {
+  const list = [
+    t('1', 'a', { title: 'Fix login', priority: 'URGENT', type: 'BUG', labels: ['auth'], assignees: [{ uid: 'me', name: 'Ann' }] }),
+    t('2', 'a', { customId: 'ORB-7' }),
+  ];
+  const f = (over: Partial<TicketFilters>) => filterTickets(list, { ...NO_FILTERS, ...over }, 'me').map(x => x.id);
+  expect(f({ query: 'login' })).toEqual(['1']);
+  expect(f({ query: 'orb-7' })).toEqual(['2']);
+  expect(f({ query: 'ann' })).toEqual(['1']);
+  expect(f({ query: '  ' })).toEqual(['1', '2']);
+  expect(f({ priority: 'URGENT' })).toEqual(['1']);
+  expect(f({ type: 'TASK' })).toEqual(['2']); // missing type reads as Task
+  expect(f({ label: 'auth' })).toEqual(['1']);
+  expect(f({ assignee: 'ME' })).toEqual(['1']);
+  expect(f({ assignee: 'UNASSIGNED' })).toEqual(['2']);
+  expect(f({ priority: 'URGENT', assignee: 'UNASSIGNED' })).toEqual([]);
+  expect(activeFilterCount({ ...NO_FILTERS, query: 'x', label: 'auth' })).toBe(1);
 });
 
-test('moveTicketInColumns moves across and within columns, clamping the index', () => {
-  const cols = [col('a', [t('1', 'a'), t('2', 'a')]), col('b', [t('3', 'b')])];
-  const across = moveTicketInColumns(cols, cols[0].tickets![0], 'b', 99);
-  expect(across[0].tickets!.map(x => x.id)).toEqual(['2']);
-  expect(across[1].tickets!.map(x => x.id)).toEqual(['3', '1']);
-  expect(across[1].tickets![1].columnId).toBe('b');
-  const within = moveTicketInColumns(cols, cols[0].tickets![0], 'a', 1);
-  expect(within[0].tickets!.map(x => x.id)).toEqual(['2', '1']);
+test('moveTicketInColumns keeps target columns newest first by orderIndex', () => {
+  const cols = [col('a', [t('1', 'a', { orderIndex: 5 }), t('2', 'a', { orderIndex: 4 })]), col('b', [t('3', 'b', { orderIndex: 7 })])];
+  expect(topOrderIndex(cols[1].tickets!)).toBe(8);
+  expect(topOrderIndex([])).toBe(0);
+  const top = moveTicketInColumns(cols, { ...cols[0].tickets![0], orderIndex: 8 }, 'b');
+  expect(top[0].tickets!.map(x => x.id)).toEqual(['2']);
+  expect(top[1].tickets!.map(x => x.id)).toEqual(['1', '3']);
+  expect(top[1].tickets![0].columnId).toBe('b');
+  const below = moveTicketInColumns(cols, { ...cols[0].tickets![0], orderIndex: 1 }, 'a');
+  expect(below[0].tickets!.map(x => x.id)).toEqual(['2', '1']);
+});
+
+test('swipeAction: light swipes step columns, a hard right flick goes back', () => {
+  const w = 400;
+  expect(swipeAction(-120, -0.2, w, true, true)).toBe('next'); // past 25% of the width
+  expect(swipeAction(40, 0.5, w, true, true)).toBe('prev'); // short but quick
+  expect(swipeAction(40, 0.1, w, true, true)).toBe('none'); // too small: snap back
+  expect(swipeAction(150, 2, w, true, true)).toBe('back'); // hard flick right
+  expect(swipeAction(-150, -2, w, true, true)).toBe('next'); // hard flick left is still a column step
+  expect(swipeAction(150, 0.2, w, false, true)).toBe('back'); // first column: a light swipe right also goes back
+  expect(swipeAction(40, 0.1, w, false, true)).toBe('none'); // ...but not a tiny drag
+  expect(swipeAction(-150, -0.2, w, true, false)).toBe('none'); // last column
 });
 
 test('moveItem ignores out-of-range moves', () => {
@@ -83,6 +114,18 @@ test('store applies realtime events to the open project only', () => {
   expect(s().current!.columns!.map(c => c.id)).toEqual(['b', 'a']);
   s().removeProject('p1');
   expect(s().current).toBeNull();
+});
+
+test('store appends pages without duplicates and moves live tickets by recency', () => {
+  const s = () => useProjectStore.getState();
+  useProjectStore.setState({
+    current: { id: 'p1', name: 'P', columns: [col('a', [t('1', 'a', { orderIndex: 3 }), t('2', 'a', { orderIndex: 2 })])] } as Project,
+  });
+  s().appendTickets('a', [t('2', 'a', { orderIndex: 2 }), t('3', 'a', { orderIndex: 1 })]); // page overlaps by one
+  expect(s().current!.columns![0].tickets!.map(x => x.id)).toEqual(['1', '2', '3']);
+  s().addTicket(t('4', 'a', { orderIndex: 4 })); // new ticket lands on top
+  s().moveTicket(t('3', 'a', { orderIndex: 1 }), 'a', 5);
+  expect(s().current!.columns![0].tickets!.map(x => x.id)).toEqual(['3', '4', '1', '2']);
 });
 
 test('projectMembers only offers people assigned to the project, matched by uid or name', () => {
