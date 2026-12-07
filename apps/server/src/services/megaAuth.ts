@@ -1,5 +1,5 @@
-//localhost:3000/app?view=org-controlimport { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'crypto';
-http: import { Storage } from "megajs";
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'crypto';
+import { Storage } from "megajs";
 import { prisma } from "@orbit/db";
 
 // MEGA-side problems (not attached, session ended) must never be 401: the web client treats a 401 as
