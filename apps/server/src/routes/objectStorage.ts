@@ -1,23 +1,42 @@
-import { FastifyInstance, FastifyPluginAsync, FastifyRequest } from 'fastify';
+import { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getWorkspaceAccess } from '../services/permissions.js';
 import { audit } from '../services/audit.js';
 import { s3Config } from '../services/s3Storage.js';
+import { prisma } from '@orbit/db';
 import {
+  DIRECT_MESSAGES,
   MEGA_S4_REGIONS,
+  STORAGE_TARGETS,
   checkStorageAccess,
+  getChannelTargets,
   getWorkspaceStorage,
   getWorkspaceStorageInfo,
   removeWorkspaceStorage,
   saveWorkspaceStorage,
+  setChannelTarget,
 } from '../services/workspaceStorage.js';
+import {
+  driveConfigured,
+  driveConnectUrl,
+  finishDriveConnect,
+  getWorkspaceDriveInfo,
+  readConnectState,
+  removeWorkspaceDrive,
+  saveWorkspaceDrive,
+} from '../services/driveStorage.js';
 
 // Where a workspace's uploaded files are stored (see services/s3Storage.ts and services/workspaceStorage.ts):
 //   GET    /api/storage/status?workspaceId=      members: own MEGA S4 account, the shared bucket, or this server
 //   POST   /api/storage/connect                  owners/admins: connect (or replace) the workspace's own MEGA S4 account
 //   DELETE /api/storage/disconnect?workspaceId=  owners/admins: disconnect it (back to the shared bucket / server)
-// Responses name the bucket and region only, never keys.
+//   GET    /api/storage/board?workspaceId=       owners/admins: the Media Management board (channels and where each stores files)
+//   PUT    /api/storage/channels                 owners/admins: move a channel to the server, Google Drive or MEGA S4
+//   POST   /api/storage/drive/connect            owners/admins: a Google consent link for the workspace's own Drive
+//   DELETE /api/storage/drive/disconnect?workspaceId=
+// Google sends the admin back to /api/google/callback (the registered redirect), which hands over to finishDriveCallback.
+// Responses name the bucket, region and Google account only, never keys or tokens.
 
 const userIdOf = (request: FastifyRequest) => (request.user as { id: string }).id;
 
@@ -39,6 +58,12 @@ const reachable = (config: { client: any; bucket: string }) =>
     .send(new HeadBucketCommand({ Bucket: config.bucket }))
     .then(() => true)
     .catch(() => false);
+
+const moveSchema = z.object({
+  workspaceId: z.string().trim().min(1),
+  channel: z.string().trim().min(1).max(64),
+  target: z.enum(STORAGE_TARGETS),
+});
 
 const connectSchema = z.object({
   workspaceId: z.string().trim().min(1),
@@ -105,4 +130,109 @@ export const objectStorageRoutes: FastifyPluginAsync = async (fastify: FastifyIn
     audit(request, { action: 'storage.disconnect', actorId: userId, workspaceId, targetType: 'workspace', targetId: workspaceId });
     return reply.send({ success: true });
   });
+
+  // The board: every public and private channel (direct messages as one card) and where its uploads go.
+  fastify.get('/board', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const workspaceId = String((request.query as any)?.workspaceId || '').trim();
+    const access = await checkAccess(userIdOf(request), workspaceId, true);
+    if ('error' in access) return reply.status(access.status).send({ error: access.error });
+
+    const [channels, hasDirectMessages, targets, own, drive] = await Promise.all([
+      prisma.channel.findMany({
+        where: { workspaceId, type: { in: ['PUBLIC', 'PRIVATE'] } },
+        select: { id: true, name: true, type: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.channel.count({ where: { workspaceId, type: { in: ['DIRECT', 'GROUP_DIRECT'] } } }),
+      getChannelTargets(workspaceId),
+      getWorkspaceStorageInfo(workspaceId),
+      getWorkspaceDriveInfo(workspaceId),
+    ]);
+    const shared = s3Config();
+    const cards = channels.map((c) => ({ id: c.id, name: c.name, kind: c.type === 'PRIVATE' ? 'private' : 'public', target: targets[c.id] ?? 'server' }));
+    if (hasDirectMessages) cards.push({ id: DIRECT_MESSAGES, name: 'Direct messages', kind: 'direct', target: targets[DIRECT_MESSAGES] ?? 'server' });
+
+    return reply.send({
+      channels: cards,
+      mega: own
+        ? { connected: true, label: `Bucket "${own.bucket}" · ${own.regionLabel}`, connectedAt: own.updatedAt }
+        : shared
+          ? { connected: true, label: `Orbit's shared bucket "${shared.bucket}"`, connectedAt: null }
+          : { connected: false },
+      drive: drive
+        ? { available: true, connected: !drive.requiresReconnect, email: drive.email, requiresReconnect: drive.requiresReconnect, connectedAt: drive.updatedAt }
+        : { available: driveConfigured(), connected: false },
+    });
+  });
+
+  fastify.put('/channels', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const parsed = moveSchema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'Choose a channel and where its files go' });
+    const { workspaceId, channel, target } = parsed.data;
+    const userId = userIdOf(request);
+    const access = await checkAccess(userId, workspaceId, true);
+    if ('error' in access) return reply.status(access.status).send({ error: access.error });
+
+    if (channel !== DIRECT_MESSAGES) {
+      const found = await prisma.channel.findFirst({ where: { id: channel, workspaceId, type: { in: ['PUBLIC', 'PRIVATE'] } }, select: { id: true } });
+      if (!found) return reply.status(404).send({ error: 'Channel not found' });
+    }
+    // A channel can only be moved to storage that is connected.
+    if (target === 'mega' && !s3Config() && !(await getWorkspaceStorageInfo(workspaceId))) {
+      return reply.status(409).send({ error: 'Connect MEGA S4 first', code: 'STORAGE_NOT_CONNECTED' });
+    }
+    if (target === 'drive') {
+      const drive = await getWorkspaceDriveInfo(workspaceId);
+      if (!drive || drive.requiresReconnect) return reply.status(409).send({ error: 'Connect Google Drive first', code: 'STORAGE_NOT_CONNECTED' });
+    }
+    await setChannelTarget(workspaceId, channel, target);
+    audit(request, { action: 'storage.channel_move', actorId: userId, workspaceId, targetType: 'channel', targetId: channel, metadata: { target } });
+    return reply.send({ channel, target });
+  });
+
+  fastify.post('/drive/connect', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const workspaceId = String((request.body as any)?.workspaceId || '').trim();
+    const userId = userIdOf(request);
+    const access = await checkAccess(userId, workspaceId, true);
+    if ('error' in access) return reply.status(access.status).send({ error: access.error });
+    if (!driveConfigured()) return reply.status(400).send({ error: 'Google sign-in is not set up on this server (GOOGLE_CLIENT_ID).' });
+    return reply.send({ url: driveConnectUrl(workspaceId, userId) });
+  });
+
+  fastify.delete('/drive/disconnect', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const workspaceId = String((request.query as any)?.workspaceId || '').trim();
+    const userId = userIdOf(request);
+    const access = await checkAccess(userId, workspaceId, true);
+    if ('error' in access) return reply.status(access.status).send({ error: access.error });
+    await removeWorkspaceDrive(workspaceId);
+    audit(request, { action: 'storage.drive_disconnect', actorId: userId, workspaceId, targetType: 'workspace', targetId: workspaceId });
+    return reply.send({ success: true });
+  });
 };
+
+/**
+ * Google's redirect after an admin chose an account for the workspace's Drive. The sealed state says which workspace
+ * and admin the link was made for; the admin's rights are checked again before anything is saved. Ends on the Media
+ * Management page either way.
+ */
+export async function finishDriveCallback(request: FastifyRequest, reply: FastifyReply) {
+  const { code, state, error } = request.query as { code?: string; state?: string; error?: string };
+  const back = (result: string) =>
+    reply.redirect(`${process.env.CLIENT_URL || 'http://localhost:3000'}/app?view=org-control&subview=media&drive=${result}`);
+
+  const target = state ? readConnectState(state) : null;
+  if (!target) return back('expired');
+  if (error || !code) return back('cancelled');
+  const access = await checkAccess(target.userId, target.workspaceId, true);
+  if ('error' in access) return back('denied');
+
+  try {
+    const { email, refreshToken } = await finishDriveConnect(code);
+    await saveWorkspaceDrive(target.workspaceId, email, refreshToken);
+    audit(request, { action: 'storage.drive_connect', actorId: target.userId, workspaceId: target.workspaceId, targetType: 'workspace', targetId: target.workspaceId });
+    return back('connected');
+  } catch (err: any) {
+    console.error('Google Drive connect failed:', err?.message);
+    return back('failed');
+  }
+}

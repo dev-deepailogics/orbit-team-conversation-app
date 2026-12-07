@@ -89,8 +89,6 @@ import { ReportsView } from "./ReportsView";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { MediaManagementView } from "../media/MediaManagementView";
-import { MediaStoragePicker } from "../media/MediaStoragePicker";
-import { ObjectStorageModal } from "../media/ObjectStorageModal";
 import { tint } from "../settings/ui";
 
 export const OrganizationControlView: React.FC<
@@ -109,9 +107,6 @@ export const OrganizationControlView: React.FC<
   const timeFormat = useTimeFormat();
   const fmtTime = (d: string | number | Date) => formatMessageTime(d, timeFormat);
 
-  // Media Management (Google Drive). Needs driveRoutes registered in apps/server/src/index.ts; set false to hide it.
-  const MEDIA_MANAGEMENT_ENABLED = true;
-
   // Navigation: Toggle between Org Control overview, Employee Status page, User Availability page, View Projects page, & Media Management page
   const [showUserAvailabilityPage, setShowUserAvailabilityPage] =
     useState<boolean>(false);
@@ -121,9 +116,6 @@ export const OrganizationControlView: React.FC<
   const [showMediaManagementPage, setShowMediaManagementPage] =
     useState<boolean>(false);
   const [showReportsPage, setShowReportsPage] = useState<boolean>(false);
-  // Media Management opens a picker (Google Drive or MEGA S4); MEGA S4's details then open as their own modal.
-  const [showMediaPicker, setShowMediaPicker] = useState<boolean>(false);
-  const [showMegaModal, setShowMegaModal] = useState<boolean>(false);
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
     useState<string>("");
 
@@ -154,7 +146,7 @@ export const OrganizationControlView: React.FC<
       setShowEmployeeStatusPage(subview === "employee-status");
       setShowProjectsPage(subview === "projects");
       setShowReportsPage(subview === "reports");
-      setShowMediaManagementPage(MEDIA_MANAGEMENT_ENABLED && subview === "media");
+      setShowMediaManagementPage(subview === "media");
     }
   };
 
@@ -453,16 +445,14 @@ export const OrganizationControlView: React.FC<
     );
   }
 
-  if (MEDIA_MANAGEMENT_ENABLED && showMediaManagementPage) {
+  if (showMediaManagementPage) {
     return (
       <MediaManagementView
         workspace={workspace}
-        currentUser={currentUser}
         onBackToOrganizationControl={() => {
           setShowMediaManagementPage(false);
           updateUrlParam();
         }}
-        onOpenProjectBoard={onOpenProjectBoard}
       />
     );
   }
@@ -905,9 +895,12 @@ export const OrganizationControlView: React.FC<
               </div>
             </div>
 
-            {/* 6. Media Management: opens a picker for Google Drive (project media) or MEGA (file storage) */}
+            {/* 6. Media Management: which storage each channel's files go to (server, Google Drive, MEGA S4) */}
             <div
-              onClick={() => setShowMediaPicker(true)}
+              onClick={() => {
+                setShowMediaManagementPage(true);
+                updateUrlParam("media");
+              }}
               className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:shadow-md hover:border-[var(--theme-primary)]"
               style={{
                 backgroundColor: "var(--theme-bg-surface)",
@@ -939,7 +932,7 @@ export const OrganizationControlView: React.FC<
                           color: "var(--theme-primary)",
                         }}
                       >
-                        Google Drive · MEGA
+                        Server · Drive · MEGA
                       </span>
                     </div>
                   </div>
@@ -952,8 +945,8 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Manage project media in Google Drive, and choose where this
-                  workspace&apos;s uploaded files are stored with MEGA S4.
+                  Choose where each channel&apos;s files are stored: this
+                  server, Google Drive or MEGA S4.
                 </p>
               </div>
             </div>
@@ -1600,25 +1593,6 @@ export const OrganizationControlView: React.FC<
             </div>
           </div>
         </div>
-      )}
-      {showMediaPicker && (
-        <MediaStoragePicker
-          workspace={workspace}
-          googleEnabled={MEDIA_MANAGEMENT_ENABLED}
-          onClose={() => setShowMediaPicker(false)}
-          onChoose={(choice) => {
-            setShowMediaPicker(false);
-            if (choice === "mega") {
-              setShowMegaModal(true);
-            } else {
-              setShowMediaManagementPage(true);
-              updateUrlParam("media");
-            }
-          }}
-        />
-      )}
-      {showMegaModal && (
-        <ObjectStorageModal workspace={workspace} onClose={() => setShowMegaModal(false)} />
       )}
     </div>
   );

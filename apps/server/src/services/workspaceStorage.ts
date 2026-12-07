@@ -12,6 +12,12 @@ import { open, seal } from './secretBox.js';
  * Only MEGA S4 endpoints can be used, chosen by region: an admin never gives the server a URL to call.
  */
 export const STORAGE_SETTINGS_KEY = 'objectStorage';
+/** The workspace's own Google Drive (driveStorage.ts). */
+export const DRIVE_SETTINGS_KEY = 'googleDrive';
+/** Which channels store their uploads in Google Drive or MEGA S4 (the Media Management board); others use the server. */
+export const CHANNEL_STORAGE_KEY = 'channelStorage';
+/** Settings keys written only through /api/storage and never returned with the workspace's settings. */
+const PROTECTED_KEYS = [STORAGE_SETTINGS_KEY, DRIVE_SETTINGS_KEY, CHANNEL_STORAGE_KEY];
 
 export const MEGA_S4_REGIONS: Record<string, { label: string; endpoint: string; signingRegion: string }> = {
   'eu-central-1': { label: 'Amsterdam', endpoint: 'https://s3.eu-central-1.s4.mega.io', signingRegion: 'eu-central-1' },
@@ -44,10 +50,12 @@ const megaClient = (region: string, credentials: StorageCredentials) => {
 // Keeping it out of responses
 // ---------------------------------------------------------------------------------------------
 
-/** Workspace settings as clients may see them: without the storage keys. */
+/** Workspace settings as clients may see them (and may write them): without the storage entries. */
 export function withoutStorageSettings<T>(settings: T): T {
-  if (!settings || typeof settings !== 'object' || Array.isArray(settings) || !(STORAGE_SETTINGS_KEY in settings)) return settings;
-  const { [STORAGE_SETTINGS_KEY]: _hidden, ...rest } = settings as Record<string, unknown>;
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return settings;
+  if (!PROTECTED_KEYS.some((key) => key in settings)) return settings;
+  const rest = { ...(settings as Record<string, unknown>) };
+  for (const key of PROTECTED_KEYS) delete rest[key];
   return rest as T;
 }
 
@@ -137,4 +145,48 @@ export async function saveWorkspaceStorage(workspaceId: string, region: string, 
 export async function removeWorkspaceStorage(workspaceId: string) {
   await prisma.$executeRaw`UPDATE "Workspace" SET settings = settings - ${STORAGE_SETTINGS_KEY} WHERE id = ${workspaceId}`;
   clients.delete(workspaceId);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where each channel's uploads go (the Media Management board)
+// ---------------------------------------------------------------------------------------------
+
+export const STORAGE_TARGETS = ['server', 'drive', 'mega'] as const;
+export type StorageTarget = (typeof STORAGE_TARGETS)[number];
+/** Direct and group messages move together, as one card. */
+export const DIRECT_MESSAGES = 'direct-messages';
+
+/** Channel id (or DIRECT_MESSAGES) -> 'drive' | 'mega'. A channel that isn't listed uses the server. */
+export async function getChannelTargets(workspaceId: string): Promise<Record<string, StorageTarget>> {
+  const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { settings: true } });
+  const map = (workspace?.settings as Record<string, any> | null)?.[CHANNEL_STORAGE_KEY];
+  if (!map || typeof map !== 'object') return {};
+  return Object.fromEntries(Object.entries(map).filter(([, t]) => t === 'drive' || t === 'mega')) as Record<string, StorageTarget>;
+}
+
+/** Moves one channel; one statement, so two admins moving different channels at once never undo each other. */
+export async function setChannelTarget(workspaceId: string, channel: string, target: StorageTarget) {
+  if (target === 'server') {
+    await prisma.$executeRaw`
+      UPDATE "Workspace"
+      SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), ${`{${CHANNEL_STORAGE_KEY}}`}::text[], COALESCE(settings->${CHANNEL_STORAGE_KEY}, '{}'::jsonb) - ${channel})
+      WHERE id = ${workspaceId}`;
+  } else {
+    await prisma.$executeRaw`
+      UPDATE "Workspace"
+      SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), ${`{${CHANNEL_STORAGE_KEY}}`}::text[], COALESCE(settings->${CHANNEL_STORAGE_KEY}, '{}'::jsonb) || jsonb_build_object(${channel}::text, ${target}::text))
+      WHERE id = ${workspaceId}`;
+  }
+}
+
+/** Where a new upload goes: the target of its channel (DMs share one), the server when it has no channel. */
+export async function uploadTarget(workspaceId: string, channelId?: string): Promise<StorageTarget> {
+  if (!channelId) return 'server';
+  const [channel, targets] = await Promise.all([
+    prisma.channel.findUnique({ where: { id: channelId }, select: { workspaceId: true, type: true } }),
+    getChannelTargets(workspaceId),
+  ]);
+  if (!channel || channel.workspaceId !== workspaceId) return 'server';
+  const key = channel.type === 'DIRECT' || channel.type === 'GROUP_DIRECT' ? DIRECT_MESSAGES : channelId;
+  return targets[key] ?? 'server';
 }

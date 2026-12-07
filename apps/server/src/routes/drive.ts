@@ -11,6 +11,7 @@ import {
 import { resolveRequesterId } from '../services/fileAccess.js';
 import { audit } from '../services/audit.js';
 import { projectAccessError } from './projects.js';
+import { finishDriveCallback } from './objectStorage.js';
 
 function escapeDriveQueryValue(value: string) {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -102,6 +103,8 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
   // GET /api/google/callback - Exchange code for tokens
   fastify.get('/google/callback', async (request, reply) => {
+    // A workspace connecting its own Drive for channel files (Media Management) carries a sealed state.
+    if ((request.query as { state?: string }).state) return finishDriveCallback(request, reply);
     const { code } = request.query as { code?: string };
 
     if (!code) {

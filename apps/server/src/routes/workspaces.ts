@@ -8,7 +8,7 @@ import { isForeignDemoUser } from '../services/demoWorkspace.js';
 import { availabilityViewersRoom, getWorkspaceAccess, hasWorkspacePermission, workspaceGuestsRoom } from '../services/permissions.js';
 import { ASSIGNABLE_WORKSPACE_ROLES } from '@orbit/types';
 import { visibleChannelsWhere } from '../utils/security.js';
-import { STORAGE_SETTINGS_KEY, withoutStorageSettings, withoutStorageSettingsOf } from '../services/workspaceStorage.js';
+import { withoutStorageSettings, withoutStorageSettingsOf } from '../services/workspaceStorage.js';
 
 const createWorkspaceSchema = z.object({
   name: z.string().min(2).max(50),
@@ -709,8 +709,8 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       select: { settings: true },
     });
 
-    // The workspace's storage keys are managed only through /api/storage (see services/workspaceStorage.ts).
-    const { [STORAGE_SETTINGS_KEY]: _ignored, ...changes } = parseResult.data;
+    // Storage accounts and channel storage are managed only through /api/storage (see services/workspaceStorage.ts).
+    const changes = withoutStorageSettings(parseResult.data);
     const existingSettings = (workspace?.settings as any) || {};
     const mergedSettings = {
       ...existingSettings,

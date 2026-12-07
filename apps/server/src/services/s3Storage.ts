@@ -53,7 +53,7 @@ export type Buckets = {
 const BUCKETS: Buckets = { shared: s3Config, ofWorkspace: getWorkspaceStorage };
 
 /** A path segment that is safe in a URL and readable in a bucket browser. */
-const safeSegment = (text: string, fallback: string) =>
+export const safeSegment = (text: string, fallback: string) =>
   text
     .normalize('NFKD')
     .replace(/[^A-Za-z0-9._-]+/g, '-')
@@ -71,14 +71,19 @@ export async function uploadFolderName(channelId?: string): Promise<string> {
 
 /** "<prefix><workspace>/<folder>/<time>-<random>-<name>"; unique, so an upload never overwrites another file. */
 export function buildS3Key(workspaceId: string, folder: string, fileName: string, prefix = S3_KEY_PREFIX): string {
+  const unique = `${Date.now()}-${randomBytes(4).toString('hex')}`;
+  return `${prefix}${safeSegment(workspaceId, 'workspace')}/${folder}/${unique}-${safeFileName(fileName)}`;
+}
+
+/** A file name that is safe in a URL ("Q4 report (final).PDF" -> "Q4-report-final.PDF"). */
+export function safeFileName(fileName: string): string {
   const ext = safeSegment(path.extname(fileName).slice(1), '');
   const base = safeSegment(path.basename(fileName, path.extname(fileName)), 'file');
-  const unique = `${Date.now()}-${randomBytes(4).toString('hex')}`;
-  return `${prefix}${safeSegment(workspaceId, 'workspace')}/${folder}/${unique}-${base}${ext ? `.${ext}` : ''}`;
+  return `${base}${ext ? `.${ext}` : ''}`;
 }
 
 /** Counts the bytes passing through (an upload stream has no size up front). */
-function byteCounter() {
+export function byteCounter() {
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       counter.bytes += chunk.length;
@@ -90,7 +95,7 @@ function byteCounter() {
 }
 
 /** Starts the download only when the stream is first read, so a stream that is never used costs nothing. */
-function lazyStream(open: () => Promise<Readable>): Readable {
+export function lazyStream(open: () => Promise<Readable>): Readable {
   let source: Readable | undefined;
   let opening = false;
   const out = new Readable({

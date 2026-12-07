@@ -269,8 +269,8 @@ export const ObjectStorageModal: React.FC<{ workspace: Workspace; onClose: () =>
             <>
               <p className="text-[13px] leading-[19px]" style={{ color: 'var(--theme-text)' }}>
                 {status.provider === 'LOCAL'
-                  ? 'Uploaded files are stored on the Orbit server. Connect a MEGA S4 account to store them in your own bucket.'
-                  : 'Every file uploaded in this workspace (chat and thread files, recordings, ticket files and images) is stored in this bucket. Orbit checks who may open each file; nobody gets a direct link to the bucket.'}
+                  ? 'No MEGA S4 account is connected. Connect one, then drag channels into the MEGA S4 column to store their files in your bucket.'
+                  : 'Channels in the MEGA S4 column of Media Management store their files (chat and thread files, images, recordings) in this bucket. Orbit checks who may open each file; nobody gets a direct link to the bucket.'}
               </p>
               {!status.canManage && (
                 <p className="text-[13px]" style={{ color: MUTED }}>
