@@ -184,3 +184,19 @@ describe('where uploads go', () => {
     assert.equal(res.json().storageProvider, 'LOCAL');
   });
 });
+
+describe('MEGA folder names (for people browsing the account)', () => {
+  it('uses the channel name, one shared folder for direct messages, and "Other files" without a channel', async () => {
+    const { uploadFolderName, DM_FOLDER, OTHER_FOLDER } = await import('../services/megaStorage.js');
+    const ch = (name: string, type: 'PUBLIC' | 'PRIVATE' | 'DIRECT' | 'GROUP_DIRECT') =>
+      prisma.channel.create({ data: { workspaceId: plainWs, createdById: owner, name, type } }).then((c) => c.id);
+
+    assert.equal(await uploadFolderName(await ch('design', 'PUBLIC')), 'design');
+    assert.equal(await uploadFolderName(await ch('finance', 'PRIVATE')), 'finance');
+    assert.equal(await uploadFolderName(await ch(`dm-${run}`, 'DIRECT')), DM_FOLDER);
+    assert.equal(await uploadFolderName(await ch(`gdm-${run}`, 'GROUP_DIRECT')), DM_FOLDER);
+    assert.equal(await uploadFolderName(await ch('a/b\\c', 'PUBLIC')), 'a-b-c', 'no path separators in a folder name');
+    assert.equal(await uploadFolderName(undefined), OTHER_FOLDER);
+    assert.equal(await uploadFolderName('no-such-channel'), OTHER_FOLDER);
+  });
+});

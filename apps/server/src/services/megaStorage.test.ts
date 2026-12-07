@@ -77,12 +77,13 @@ function setup(state: { attached?: boolean; status?: typeof MEGA_AUTH_EXPIRED } 
     },
     refresh: async () => void (log.refreshes += 1),
     noteError: (_ws, err) => void log.notes.push(err),
+    folderName: async (channelId) => (channelId ? `#${channelId}` : 'Other files'),
   };
   return { driver: new MegaStorageDriver(accounts), ...mega, log };
 }
 
-const upload = (driver: MegaStorageDriver, body: string, workspaceId = 'ws1', name = 'hello.txt') =>
-  driver.uploadFile({ stream: Readable.from([Buffer.from(body)]), fileName: name, mimeType: 'text/plain', workspaceId });
+const upload = (driver: MegaStorageDriver, body: string, workspaceId = 'ws1', name = 'hello.txt', channelId?: string) =>
+  driver.uploadFile({ stream: Readable.from([Buffer.from(body)]), fileName: name, mimeType: 'text/plain', workspaceId, channelId });
 
 const tempFiles = () => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('orbit-mega-')).length;
 
@@ -110,18 +111,19 @@ describe('MegaStorageDriver', () => {
     assert.equal(await text(stream), 'local', 'the server can still read the whole file');
   });
 
-  it('stores uploads in the account\'s "Orbit" folder, made once, and reads them back', async () => {
+  it('stores uploads in Orbit/<subfolder>, each folder made once, and reads them back', async () => {
     const { driver, storage, calls } = setup();
     const [a, b] = await Promise.all([upload(driver, 'hello world'), upload(driver, 'second')]);
     assert.ok(a && b);
-    assert.equal(calls.mkdir, 1, 'one folder even for concurrent uploads');
+    assert.equal(calls.mkdir, 2, '"Orbit" and "Other files", once each, even for concurrent uploads');
     assert.match(a.fileKey, /^mega\/ws1\/node\d{4}$/);
     assert.equal(a.fileUrl, `/api/files/download/${a.fileKey}`);
     assert.equal(a.fileSize, 11);
     assert.equal(a.storageProvider, 'MEGA');
     assert.notEqual(a.fileKey, b.fileKey);
     assert.equal(storage.root.children[0].name, 'Orbit');
-    assert.equal(storage.root.children[0].children.length, 2);
+    assert.equal(storage.root.children[0].children[0].name, 'Other files');
+    assert.equal(storage.root.children[0].children[0].children.length, 2);
 
     const read = await driver.getFileStream(a.fileKey);
     assert.equal(read?.size, 11);
@@ -129,14 +131,26 @@ describe('MegaStorageDriver', () => {
     assert.equal(await text(read!.stream as Readable), 'hello world');
   });
 
-  it('reuses an existing "Orbit" folder, and uploads an empty file', async () => {
+  it('reuses existing folders, and uploads an empty file', async () => {
     const { driver, storage, calls } = setup();
-    await storage.root.mkdir('Orbit');
+    await (await storage.root.mkdir('Orbit')).mkdir('Other files');
     calls.mkdir = 0;
     const empty = await upload(driver, '');
     assert.equal(empty?.fileSize, 0);
     assert.equal(calls.mkdir, 0);
     assert.equal(await text((await driver.getFileStream(empty!.fileKey))!.stream as Readable), '');
+  });
+
+  it("puts each channel's files in its own folder; a file still opens after its folder is renamed", async () => {
+    const { driver, storage } = setup();
+    const inGeneral = await upload(driver, 'g', 'ws1', 'g.txt', 'general');
+    await upload(driver, 'r', 'ws1', 'r.txt', 'random');
+    await upload(driver, 'p', 'ws1', 'p.png');
+    const subfolders = storage.root.children[0].children;
+    assert.deepEqual(subfolders.map((f: any) => f.name).sort(), ['#general', '#random', 'Other files']);
+    // Found by its handle, never by folder: renaming the folder (as a channel rename would) changes nothing.
+    subfolders.find((f: any) => f.name === '#general').name = 'renamed';
+    assert.equal(await text((await driver.getFileStream(inGeneral!.fileKey))!.stream as Readable), 'g');
   });
 
   it('serves byte ranges, including 0-0, which megajs alone would read as "the whole file"', async () => {

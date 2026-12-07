@@ -5,12 +5,13 @@ import { randomBytes } from 'crypto';
 import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import type { Storage } from 'megajs';
+import { prisma } from '@orbit/db';
 import type { StorageDriver } from './storage.js';
 import { getWorkspaceMega, megaErrorCode, noteMegaError, refreshMegaTree, type MegaUnavailable } from './megaAuth.js';
 
 /**
  * MEGA object storage: while a workspace has a MEGA account attached (see routes/mega.ts), everything it uploads is
- * stored in that account's "Orbit" folder.
+ * stored in that account's "Orbit" folder (in a subfolder per channel, see uploadFolderName).
  *
  * Keys look like "mega/<workspaceId>/<nodeHandle>", so reads and deletes know which account holds a file without a
  * database lookup. Files stored before MEGA was attached (or after it was detached) keep working through their own keys.
@@ -74,17 +75,42 @@ function firstBytes(n: number): Transform {
   });
 }
 
-/** The account's "Orbit" folder, created on first use; concurrent uploads share one lookup/creation per file tree. */
-const folders = new WeakMap<Storage, Promise<MegaNode>>();
-function orbitFolder(storage: Storage): Promise<MegaNode> {
-  let folder = folders.get(storage);
+/**
+ * Folders are only for people looking at the account on mega.nz: Orbit always finds a file by its node handle, so a
+ * renamed channel or a file moved in MEGA still opens. Layout: Orbit/<channel name>/, Orbit/Direct messages/ and
+ * Orbit/Other files/ (profile and bot pictures, document images: uploads with no channel).
+ */
+export const DM_FOLDER = 'Direct messages';
+export const OTHER_FOLDER = 'Other files';
+
+/** The subfolder an upload goes in; the channel name made safe for a MEGA folder name. */
+export async function uploadFolderName(channelId?: string): Promise<string> {
+  if (!channelId) return OTHER_FOLDER;
+  const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { name: true, type: true } });
+  if (!channel) return OTHER_FOLDER;
+  if (channel.type === 'DIRECT' || channel.type === 'GROUP_DIRECT') return DM_FOLDER;
+  const name = channel.name.replace(/[\/\\\x00-\x1f]/g, '-').trim().slice(0, 100);
+  return name || OTHER_FOLDER;
+}
+
+/** Orbit/<name>, created on first use. Concurrent uploads share one lookup/creation per folder and file tree. */
+const folders = new WeakMap<Storage, Map<string, Promise<MegaNode>>>();
+function childFolder(storage: Storage, parent: MegaNode, path: string, name: string): Promise<MegaNode> {
+  let cache = folders.get(storage);
+  if (!cache) folders.set(storage, (cache = new Map()));
+  let folder = cache.get(path);
   if (!folder) {
-    const existing = storage.root.children?.find((c) => c.directory && c.name === FOLDER_NAME);
-    folder = existing ? Promise.resolve(existing) : storage.root.mkdir(FOLDER_NAME);
-    folder.catch(() => folders.delete(storage));
-    folders.set(storage, folder);
+    const existing = parent.children?.find((c) => c.directory && c.name === name);
+    folder = existing ? Promise.resolve(existing) : parent.mkdir(name);
+    folder.catch(() => cache!.delete(path));
+    cache.set(path, folder);
   }
   return folder;
+}
+
+async function uploadFolder(storage: Storage, name: string): Promise<MegaNode> {
+  const orbit = await childFolder(storage, storage.root, FOLDER_NAME, FOLDER_NAME);
+  return childFolder(storage, orbit, `${FOLDER_NAME}/${name}`, name);
 }
 
 function putFile(folder: MegaNode, file: string, size: number, name: string): Promise<MegaNode> {
@@ -108,8 +134,14 @@ export type MegaAccounts = {
   get: typeof getWorkspaceMega;
   refresh: typeof refreshMegaTree;
   noteError: typeof noteMegaError;
+  folderName: typeof uploadFolderName;
 };
-const ACCOUNTS: MegaAccounts = { get: getWorkspaceMega, refresh: refreshMegaTree, noteError: noteMegaError };
+const ACCOUNTS: MegaAccounts = {
+  get: getWorkspaceMega,
+  refresh: refreshMegaTree,
+  noteError: noteMegaError,
+  folderName: uploadFolderName,
+};
 
 export class MegaStorageDriver {
   public providerName = 'MEGA';
@@ -120,7 +152,7 @@ export class MegaStorageDriver {
    * Stores the file in the workspace's MEGA account, or returns null when the workspace has no MEGA attached (the caller
    * then stores it on the server). Throws StorageUnavailableError when MEGA is attached but can't be used.
    */
-  async uploadFile({ stream, fileName, workspaceId }: UploadParams) {
+  async uploadFile({ stream, fileName, workspaceId, channelId }: UploadParams) {
     const first = await this.accounts.get(workspaceId);
     if ('error' in first && first.code === 'MEGA_NOT_CONNECTED') return null;
 
@@ -134,17 +166,18 @@ export class MegaStorageDriver {
       }
       if ('error' in first) throw unavailable(first);
       const { size } = await fs.promises.stat(tmp);
+      const folderName = await this.accounts.folderName(channelId);
 
       let node: MegaNode;
       try {
-        node = await putFile(await orbitFolder(first.storage), tmp, size, fileName);
+        node = await putFile(await uploadFolder(first.storage, folderName), tmp, size, fileName);
       } catch (err) {
         this.accounts.noteError(workspaceId, err);
         // The folder may have been deleted on MEGA's website: load the tree again and retry once.
         await this.accounts.refresh(workspaceId, { olderThanMs: 0 });
         const again = await this.accounts.get(workspaceId);
         if ('error' in again) throw unavailable(again);
-        node = await putFile(await orbitFolder(again.storage), tmp, size, fileName);
+        node = await putFile(await uploadFolder(again.storage, folderName), tmp, size, fileName);
       }
 
       const fileKey = `${MEGA_KEY_PREFIX}${workspaceId}/${node.nodeId}`;
