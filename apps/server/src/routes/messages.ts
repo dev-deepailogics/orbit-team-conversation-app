@@ -1,6 +1,6 @@
 import { getThreadAlertRecipientIds } from '../services/alertRecipients.js';
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
-import { prisma } from '@orbit/db';
+import { prisma, Prisma } from '@orbit/db';
 import { POLL_LIMITS, SOCKET_EVENTS } from '@orbit/types';
 import { z } from 'zod';
 import { audit } from '../services/audit.js';
@@ -19,9 +19,33 @@ const searchQuerySchema = z.object({
   channelId: z.string().optional(),
   userId: z.string().optional(),
   hasAttachment: z.enum(['true', 'false']).optional(),
+  // Only messages with an attachment of this kind (implies hasAttachment).
+  fileType: z.enum(['images', 'pdfs', 'documents', 'spreadsheets', 'presentations', 'audio', 'video']).optional(),
+  after: z.coerce.date().optional(),
+  before: z.coerce.date().optional(),
+  sort: z.enum(['newest', 'oldest']).optional().default('newest'),
+  // Only channels the caller is a member of (leaves out public channels they never joined).
+  onlyMine: z.enum(['true', 'false']).optional(),
   limit: z.string().optional().default('20'),
   page: z.string().optional().default('1'),
 });
+
+// Attachment MIME types per searchable file kind.
+const FILE_TYPE_WHERE: Record<string, Prisma.AttachmentWhereInput[]> = {
+  images: [{ fileType: { startsWith: 'image/' } }],
+  pdfs: [{ fileType: 'application/pdf' }],
+  documents: [
+    { fileType: { contains: 'word' } },
+    { fileType: { contains: 'opendocument.text' } },
+    { fileType: { contains: 'rtf' } },
+    { fileType: 'text/plain' },
+    { fileType: 'text/markdown' },
+  ],
+  spreadsheets: [{ fileType: { contains: 'sheet' } }, { fileType: { contains: 'excel' } }, { fileType: 'text/csv' }],
+  presentations: [{ fileType: { contains: 'presentation' } }, { fileType: { contains: 'powerpoint' } }],
+  audio: [{ fileType: { startsWith: 'audio/' } }],
+  video: [{ fileType: { startsWith: 'video/' } }],
+};
 
 const threadReplySchema = z.object({
   content: z.string().optional().default(''),
@@ -61,7 +85,8 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: parseResult.error.errors[0].message });
     }
 
-    const { workspaceId, q, channelId, userId: filterUserId, hasAttachment, limit, page } = parseResult.data;
+    const { workspaceId, q, channelId, userId: filterUserId, hasAttachment, fileType, after, before, sort, onlyMine, limit, page } =
+      parseResult.data;
     const queryTerm = q.trim();
 
     // Verify workspace membership (or SUPER_ADMIN)
@@ -76,6 +101,7 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
         isArchived: false,
         ...(isSuperAdmin ? {} : visibleChannelsWhere(currentUserId)),
         ...(channelId ? { id: channelId } : {}),
+        ...(onlyMine === 'true' ? { members: { some: { userId: currentUserId } } } : {}),
       },
       select: { id: true },
     });
@@ -97,7 +123,7 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     }
 
     // If query is empty and no specific filters are applied, return empty
-    if (!queryTerm && !filterUserId && hasAttachment !== 'true') {
+    if (!queryTerm && !filterUserId && hasAttachment !== 'true' && !fileType) {
       return reply.send({
         messages: [],
         total: 0,
@@ -121,20 +147,28 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     }
 
     if (queryTerm) {
-      whereClause.content = {
-        contains: queryTerm,
-        mode: 'insensitive',
-      };
+      const contentMatch = { content: { contains: queryTerm, mode: 'insensitive' } };
+      // A file search also finds files by name, not only by the text of the message they were posted with.
+      whereClause.OR =
+        hasAttachment === 'true' || fileType
+          ? [contentMatch, { attachments: { some: { isDeleted: false, fileName: { contains: queryTerm, mode: 'insensitive' } } } }]
+          : [contentMatch];
     }
 
     if (filterUserId) {
       whereClause.userId = filterUserId;
     }
 
-    if (hasAttachment === 'true') {
+    if (fileType) {
+      whereClause.attachments = { some: { isDeleted: false, OR: FILE_TYPE_WHERE[fileType] } };
+    } else if (hasAttachment === 'true') {
       whereClause.attachments = {
         some: { isDeleted: false },
       };
+    }
+
+    if (after || before) {
+      whereClause.createdAt = { ...(after ? { gte: after } : {}), ...(before ? { lt: before } : {}) };
     }
 
     // Fetch one extra row to know whether another page exists, and only count the total on the first page
@@ -142,7 +176,7 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     const [fetched, total] = await Promise.all([
       prisma.message.findMany({
         where: whereClause,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sort === 'oldest' ? [{ createdAt: 'asc' }, { id: 'asc' }] : [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limitNum + 1,
         skip: offsetNum,
         include: {

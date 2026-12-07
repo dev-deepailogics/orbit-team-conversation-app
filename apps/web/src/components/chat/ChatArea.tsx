@@ -1974,6 +1974,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                       >
                                         <MarkdownRenderer
                                           content={msg.content}
+                                          mentionMembers={mentionUsers}
                                           currentUsername={
                                             currentUser?.username
                                           }
@@ -2061,6 +2062,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                         >
                                           <MarkdownRenderer
                                             content={msg.content}
+                                            mentionMembers={mentionUsers}
                                             currentUsername={
                                               currentUser?.username
                                             }

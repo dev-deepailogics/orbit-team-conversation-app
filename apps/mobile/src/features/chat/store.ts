@@ -26,7 +26,8 @@ interface ChatState {
   typing: Record<string, string>; // userId → display name, open channel only
   thread: ThreadState;
 
-  openChannel: (channelId: string) => Promise<void>;
+  // focusId: a message to jump to; the first page is loaded back far enough to include it.
+  openChannel: (channelId: string, focusId?: string) => Promise<void>;
   closeChannel: (channelId: string) => void;
   loadOlder: () => Promise<void>;
   receiveMessage: (m: Message) => void;
@@ -79,10 +80,10 @@ const bumpReplies = (m: Message, parentId: string) =>
 export const useChatStore = create<ChatState>((set, get) => ({
   ...initial,
 
-  openChannel: async channelId => {
+  openChannel: async (channelId, focusId) => {
     set({ ...initial, channelId, isLoading: true });
     try {
-      const page = await getMessages(channelId);
+      const page = await getMessages(channelId, null, focusId);
       if (get().channelId !== channelId) return; // user already moved on
       set(s => ({
         // Keep anything the socket delivered while the first page was loading.

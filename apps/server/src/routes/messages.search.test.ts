@@ -38,6 +38,17 @@ before(async () => {
     // several share a timestamp so paging relies on the id tie-break
     await prisma.message.create({ data: { channelId, userId, content: `needle ${i}`, createdAt: new Date(t0 + Math.floor(i / 3) * 1000) } });
   }
+  // Two older messages with files, for the file type / date / sort filters.
+  const files = [
+    { content: 'report pdf', fileType: 'application/pdf', fileName: 'quarterly.pdf', at: new Date('2024-01-10T00:00:00Z') },
+    { content: 'report photo', fileType: 'image/png', fileName: 'r.png', at: new Date('2024-03-10T00:00:00Z') },
+  ];
+  for (const f of files) {
+    const m = await prisma.message.create({ data: { channelId, userId, content: f.content, createdAt: f.at } });
+    await prisma.attachment.create({
+      data: { workspaceId, channelId, messageId: m.id, fileName: f.fileName, fileKey: f.fileName, fileUrl: `/f/${f.fileName}`, fileType: f.fileType, fileSize: 1 },
+    });
+  }
 });
 
 after(async () => {
@@ -74,5 +85,32 @@ describe('message search', () => {
     const body = (await search('needle', '&limit=10&page=3')).json();
     assert.equal(body.messages.length, 5);
     assert.equal(body.hasMore, false);
+  });
+
+  it('filters by file type, with or without a query', async () => {
+    const pdfs = (await search('report', '&fileType=pdfs')).json();
+    assert.deepEqual(pdfs.messages.map((m: any) => m.content), ['report pdf']);
+    const images = (await search('', '&fileType=images')).json();
+    assert.deepEqual(images.messages.map((m: any) => m.content), ['report photo']);
+  });
+
+  it('finds files by name in a file search', async () => {
+    const byName = (await search('quarterly', '&hasAttachment=true')).json();
+    assert.deepEqual(byName.messages.map((m: any) => m.content), ['report pdf']);
+    const plain = (await search('quarterly')).json();
+    assert.deepEqual(plain.messages, [], 'a plain message search still matches text only');
+  });
+
+  it('filters by date and sorts oldest first', async () => {
+    const recent = (await search('report', '&after=2024-02-01T00:00:00Z')).json();
+    assert.deepEqual(recent.messages.map((m: any) => m.content), ['report photo']);
+    const early = (await search('report', '&before=2024-02-01T00:00:00Z')).json();
+    assert.deepEqual(early.messages.map((m: any) => m.content), ['report pdf']);
+    const oldest = (await search('report', '&sort=oldest')).json();
+    assert.deepEqual(oldest.messages.map((m: any) => m.content), ['report pdf', 'report photo']);
+  });
+
+  it('rejects a malformed date', async () => {
+    assert.equal((await search('report', '&after=not-a-date')).statusCode, 400);
   });
 });

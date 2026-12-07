@@ -551,6 +551,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                   <div className="text-xs text-[var(--theme-text)] mt-1 max-w-none break-words">
                     <MarkdownRenderer
                       content={parentMessage.content}
+                      mentionMembers={mentionUsers}
                       currentUsername={currentUser?.username}
                       onMentionClick={handleMentionClick}
                       onChannelClick={handleChannelClick}
@@ -855,6 +856,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                     <div className="text-xs text-[var(--theme-text)] mt-0.5 max-w-none break-words">
                       <MarkdownRenderer
                         content={reply.content}
+                        mentionMembers={mentionUsers}
                         currentUsername={currentUser?.username}
                         onMentionClick={handleMentionClick}
                         onChannelClick={handleChannelClick}

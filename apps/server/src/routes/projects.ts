@@ -533,7 +533,7 @@ export const projectRoutes: FastifyPluginAsync = async (
   // 3. Get project details with columns & tickets.
   // ?ticketLimit=N returns only the N most recent tickets per column (newest
   // first); page further with GET /:projectId/columns/:columnId/tickets.
-  // Without it, every ticket is returned in board order (mobile relies on this).
+  // Without it, every ticket is returned in board order (older mobile builds rely on this).
   fastify.get(
     "/:projectId",
     { preHandler: [fastify.authenticate] },

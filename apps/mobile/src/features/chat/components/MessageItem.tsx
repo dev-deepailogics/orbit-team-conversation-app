@@ -33,6 +33,8 @@ interface Props {
   onOpenImages: (gallery: Gallery) => void;
   // Omitted inside a thread, where replies don't have their own threads.
   onOpenThread?: (m: Message) => void;
+  // Tinted briefly after jumping to it (search result).
+  highlighted?: boolean;
 }
 
 export const MessageItem = memo(function MessageItemView({
@@ -43,6 +45,7 @@ export const MessageItem = memo(function MessageItemView({
   onToggleReaction,
   onOpenImages,
   onOpenThread,
+  highlighted,
 }: Props) {
   const { colors } = useTheme();
   const header = showHeader(prev, m);
@@ -67,7 +70,7 @@ export const MessageItem = memo(function MessageItemView({
       <Pressable
         onLongPress={m.isDeleted ? undefined : () => onLongPress(m)}
         delayLongPress={300}
-        className={cn('flex-row gap-2 px-4 pb-1 active:bg-muted', header ? 'pt-2.5' : 'pt-0')}
+        className={cn('flex-row gap-2 px-4 pb-1 active:bg-muted', header ? 'pt-2.5' : 'pt-0', highlighted && 'bg-warning/20')}
       >
         <View className="w-9">{header && <Avatar name={name} url={senderAvatarUrl(m)} emoji={senderEmoji(m)} />}</View>
         <View className="flex-1">

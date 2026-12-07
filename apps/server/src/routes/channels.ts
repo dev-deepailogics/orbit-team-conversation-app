@@ -32,6 +32,10 @@ import {
   toPollView,
 } from "../services/pollService.js";
 
+// Jumping to an old message loads everything newer than it in one page, up to this many messages.
+const MAX_JUMP_PAGE = 1000;
+const JUMP_CONTEXT = 10;
+
 const createChannelSchema = z.object({
   name: z
     .string()
@@ -681,14 +685,30 @@ export const channelRoutes: FastifyPluginAsync = async (
     async (request, reply) => {
       const { channelId } = request.params as { channelId: string };
       const userId = (request.user as { id: string }).id;
-      const { cursor, limit = "30" } = request.query as {
+      const { cursor, limit = "30", until } = request.query as {
         cursor?: string;
         limit?: string;
+        // Jump to a message (search result, link): the first page reaches back to it, plus a little context.
+        until?: string;
       };
-      const take = Math.min(Math.max(parseInt(limit, 10) || 30, 5), 100);
+      let take = Math.min(Math.max(parseInt(limit, 10) || 30, 5), 100);
 
       const access = await verifyChannelAccess(userId, channelId, reply);
       if (!access) return;
+
+      if (until && !cursor) {
+        const target = await prisma.message.findFirst({
+          where: { id: until, channelId, parentMessageId: null },
+          select: { createdAt: true },
+        });
+        if (target) {
+          const newer = await prisma.message.count({
+            where: { channelId, parentMessageId: null, createdAt: { gte: target.createdAt } },
+          });
+          // Past the cap the target isn't in the page; the client says it couldn't jump there.
+          take = Math.max(take, Math.min(newer + JUMP_CONTEXT, MAX_JUMP_PAGE));
+        }
+      }
 
       // Fetch take + 1 to detect if older messages exist
       const rawMessages = await prisma.message.findMany({
