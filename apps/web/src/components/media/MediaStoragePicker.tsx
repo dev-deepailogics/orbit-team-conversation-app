@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Workspace } from '@orbit/types';
 import { Check, Cloud, FolderOpen, HardDrive, X } from '@/components/ui/icons';
 import { api } from '../../lib/api';
-import { describeMega, fetchMegaStatus } from '../settings/MegaStorage';
+import { describeStorage, fetchStorageStatus } from './ObjectStorageModal';
 import { DialogButton, DialogFrame, SUCCESS, WARNING, tint } from '../settings/ui';
 
 export type MediaChoice = 'google' | 'mega';
@@ -35,15 +35,15 @@ const OPTIONS: {
   },
   {
     id: 'mega',
-    name: 'MEGA',
-    tagline: 'File storage for uploads',
+    name: 'MEGA S4',
+    tagline: 'Object storage for uploads',
     icon: <Cloud size={22} />,
     points: [
-      'Stores every file uploaded in this workspace',
+      'Stores every file uploaded in Orbit',
       'Chat files, recordings, ticket files and images',
-      'Your MEGA account, attached by a workspace admin',
+      'Fast S3-compatible storage, set up on the server',
     ],
-    action: 'Manage MEGA storage',
+    action: 'View storage details',
   },
 ];
 
@@ -71,11 +71,11 @@ function useStatuses(workspaceId: string, googleEnabled: boolean): Record<MediaC
     } else {
       setGoogle({ label: 'Not available', color: MUTED });
     }
-    fetchMegaStatus(workspaceId)
+    fetchStorageStatus()
       .then((data) => {
         if (!alive) return;
-        const state = describeMega(data);
-        setMega({ label: state.title, detail: data.email, color: state.color });
+        const state = describeStorage(data);
+        setMega({ label: state.label, detail: state.detail, color: state.color });
       })
       .catch(() => alive && setMega({ label: 'Status unavailable', color: MUTED }));
     return () => {

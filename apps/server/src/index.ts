@@ -42,11 +42,10 @@ import { avatarRoutes } from "./routes/avatar.js";
 import { todoRoutes } from "./routes/todos.js";
 import { registerPushMiddleware } from "./services/pushService.js";
 import { initFileSession } from "./services/fileAccess.js";
-import { initMegaSessionKey } from "./services/megaAuth.js";
-import { megaRoutes } from "./routes/mega.js";
 import { driveRoutes } from "./routes/drive.js";
 import { audit, pruneAuditLogs } from "./services/audit.js";
 import { cleanupStagedUploads } from "./services/stagedUploads.js";
+import { objectStorage } from "./services/storage.js";
 
 import { setupSocketServer } from "./socket/index.js";
 
@@ -100,7 +99,6 @@ function resolveJwtSecret(): string {
 
 const JWT_SECRET = resolveJwtSecret();
 initFileSession(JWT_SECRET);
-initMegaSessionKey(JWT_SECRET);
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
 // No default Redis credentials in production: the URL must be supplied. The local-development default matches
@@ -331,7 +329,6 @@ async function bootstrap() {
   await fastify.register(pushRoutes, { prefix: "/api/push" });
   await fastify.register(availabilityRoutes, { prefix: "/api/availability" });
   await fastify.register(driveRoutes, { prefix: "/api" });
-  await fastify.register(megaRoutes, { prefix: "/api" });
   await fastify.register(reportRoutes, { prefix: "/api/reports" });
   await fastify.register(canvasRoutes, { prefix: "/api/canvases" });
   await fastify.register(documentRoutes, { prefix: "/api/documents" });
@@ -366,6 +363,12 @@ async function bootstrap() {
     // Remove uploads that were never sent (see services/stagedUploads.ts): at start-up and every 6 hours.
     void cleanupStagedUploads();
     setInterval(() => void cleanupStagedUploads(), 6 * 60 * 60 * 1000);
+
+    console.log(
+      objectStorage.enabled
+        ? `☁️  File storage: object storage, bucket "${process.env.S3_BUCKET}"`
+        : "💾 File storage: this server's disk",
+    );
   } catch (err) {
     fastify.log.error(err);
     process.exit(1);

@@ -4,10 +4,8 @@ import { emitToPublicChannel } from '../services/permissions.js';
 import { prisma, Prisma } from '@orbit/db';
 import { RECORDING_LIMITS, RecordingViewedEvent, RecordingViewers, SOCKET_EVENTS } from '@orbit/types';
 import { Readable } from 'stream';
-import { storageDriver } from '../services/storage.js';
-import { StorageUnavailableError } from '../services/megaStorage.js';
+import { storageDriver, StorageUnavailableError } from '../services/storage.js';
 import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
-import { MEGA_ERROR_STATUS } from '../services/megaAuth.js';
 import { verifyWorkspaceMember, verifyChannelAccess, canUserAccessChannel, visibleChannelsWhere } from '../utils/security.js';
 
 const RECORDING_INCLUDE = {
@@ -208,7 +206,7 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
         return reply.status(413).send({ error: `Recording is larger than ${RECORDING_LIMITS.maxBytes / (1024 * 1024)} MB` });
       }
       if (err instanceof StorageUnavailableError) {
-        return reply.status(MEGA_ERROR_STATUS).send({ error: err.message, code: err.code });
+        return reply.status(503).send({ error: err.message, code: err.code });
       }
       fastify.log.error(err, 'Failed to upload recording');
       return reply.status(500).send({ error: 'Failed to process recording upload' });

@@ -8,7 +8,6 @@ import { isForeignDemoUser } from '../services/demoWorkspace.js';
 import { availabilityViewersRoom, getWorkspaceAccess, hasWorkspacePermission, workspaceGuestsRoom } from '../services/permissions.js';
 import { ASSIGNABLE_WORKSPACE_ROLES } from '@orbit/types';
 import { visibleChannelsWhere } from '../utils/security.js';
-import { MEGA_SETTINGS_KEY, withoutMegaSettings, withoutMegaSettingsOf } from '../services/megaAuth.js';
 
 const createWorkspaceSchema = z.object({
   name: z.string().min(2).max(50),
@@ -47,7 +46,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       orderBy: { joinedAt: 'asc' },
     });
 
-    return reply.send(memberships.map((m) => withoutMegaSettingsOf(m.workspace)));
+    return reply.send(memberships.map((m) => m.workspace));
   });
 
   // Create workspace
@@ -150,7 +149,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       },
     });
 
-    return reply.status(201).send(withoutMegaSettingsOf(workspace));
+    return reply.status(201).send(workspace);
   });
 
   // Get workspace details by ID
@@ -218,7 +217,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
 
     // Anonymous channels list their members by real name only, never with character names.
     return reply.send({
-      ...withoutMegaSettingsOf(workspace),
+      ...workspace,
       channels: workspace.channels.map((c) => sanitizeChannelForViewer(c, userId)),
     });
   });
@@ -511,7 +510,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
     });
 
     audit(request, { action: 'workspace.update', actorId: callerId, workspaceId, targetType: 'workspace', targetId: workspaceId, metadata: { fields: Object.keys(parseResult.data) } });
-    return reply.send(withoutMegaSettingsOf(updated));
+    return reply.send(updated);
   });
 
   // Get theme & appearance settings for workspace & member
@@ -540,7 +539,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
     return reply.send({
       theme: activeTheme,
       memberSettings,
-      workspaceSettings: withoutMegaSettings(workspaceSettings),
+      workspaceSettings,
     });
   });
 
@@ -639,7 +638,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       success: true,
       theme,
       memberSettings: updatedMemberSettings,
-      workspaceSettings: withoutMegaSettings(updatedWorkspaceSettings),
+      workspaceSettings: updatedWorkspaceSettings,
     });
   });
 
@@ -709,12 +708,10 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       select: { settings: true },
     });
 
-    // The MEGA attachment is managed only through /api/mega (see services/megaAuth.ts), never through here.
-    const { [MEGA_SETTINGS_KEY]: _ignored, ...changes } = parseResult.data;
     const existingSettings = (workspace?.settings as any) || {};
     const mergedSettings = {
       ...existingSettings,
-      ...changes,
+      ...parseResult.data,
     };
 
     const updated = await prisma.workspace.update({
@@ -722,10 +719,10 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       data: { settings: mergedSettings },
     });
 
-    audit(request, { action: 'workspace.settings_update', actorId: userId, workspaceId, targetType: 'workspace', targetId: workspaceId, metadata: { keys: Object.keys(changes) } });
+    audit(request, { action: 'workspace.settings_update', actorId: userId, workspaceId, targetType: 'workspace', targetId: workspaceId, metadata: { keys: Object.keys(parseResult.data) } });
     return reply.send({
       success: true,
-      settings: withoutMegaSettings(updated.settings),
+      settings: updated.settings,
     });
   });
 };

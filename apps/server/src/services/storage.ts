@@ -1,7 +1,8 @@
 import path from 'path';
 import fs from 'fs';
 import { pipeline } from 'stream/promises';
-import { MegaStorageDriver, isMegaKey } from './megaStorage.js';
+import { S3StorageDriver, isS3Key } from './s3Storage.js';
+export { StorageUnavailableError } from './s3Storage.js';
 
 export interface StorageDriver {
   providerName: string;
@@ -149,18 +150,19 @@ export class LocalStorageDriver implements StorageDriver {
 }
 
 const local = new LocalStorageDriver();
-const mega = new MegaStorageDriver();
+export const objectStorage = new S3StorageDriver();
 
 /**
- * The storage every route uses. A workspace with a MEGA account attached stores its uploads there; any other workspace
- * stores them on this server. Reads and deletes follow the file's key, so files stored before MEGA was attached (or
- * after it was detached) keep working.
+ * The storage every route uses. New uploads go to object storage (MEGA S4 / any S3) when it is configured (see
+ * s3Storage.ts), otherwise to this server's disk. Reads and deletes follow the file's key, so files stored on disk
+ * before object storage was set up keep working.
  */
 export const storageDriver: StorageDriver = {
   providerName: 'AUTO',
-  uploadFile: async (params) => (await mega.uploadFile(params)) ?? local.uploadFile(params),
-  deleteFile: (fileKey) => (isMegaKey(fileKey) ? mega.deleteFile(fileKey) : local.deleteFile(fileKey)),
-  getFileStream: (fileKey, options) => (isMegaKey(fileKey) ? mega.getFileStream(fileKey, options) : local.getFileStream(fileKey, options)),
+  uploadFile: (params) => (objectStorage.enabled ? objectStorage : local).uploadFile(params),
+  deleteFile: (fileKey) => (isS3Key(fileKey) ? objectStorage.deleteFile(fileKey) : local.deleteFile(fileKey)),
+  getFileStream: (fileKey, options) =>
+    isS3Key(fileKey) ? objectStorage.getFileStream(fileKey, options) : local.getFileStream(fileKey, options),
 };
 
 /**

@@ -8,7 +8,6 @@ import {
 } from "../services/systemBot.js";
 import { revokeAllForUser } from "../services/tokens.js";
 import { audit } from "../services/audit.js";
-import { withoutMegaSettingsOf } from "../services/megaAuth.js";
 import {
   createDemoWorkspace,
   demoEmailDomain,
@@ -354,7 +353,7 @@ export const adminRoutes: FastifyPluginAsync = async (
         orderBy: { createdAt: "desc" },
       });
 
-      return reply.send(workspaces.map(withoutMegaSettingsOf));
+      return reply.send(workspaces);
     },
   );
 

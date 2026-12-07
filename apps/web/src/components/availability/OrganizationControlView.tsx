@@ -89,8 +89,8 @@ import { ReportsView } from "./ReportsView";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { MediaManagementView } from "../media/MediaManagementView";
-import { MegaStorageModal } from "../settings/MegaStorage";
 import { MediaStoragePicker } from "../media/MediaStoragePicker";
+import { ObjectStorageModal } from "../media/ObjectStorageModal";
 import { tint } from "../settings/ui";
 
 export const OrganizationControlView: React.FC<
@@ -121,7 +121,7 @@ export const OrganizationControlView: React.FC<
   const [showMediaManagementPage, setShowMediaManagementPage] =
     useState<boolean>(false);
   const [showReportsPage, setShowReportsPage] = useState<boolean>(false);
-  // Media Management opens a picker (Google Drive or MEGA); MEGA storage then opens as its own modal.
+  // Media Management opens a picker (Google Drive or MEGA S4); MEGA S4's details then open as their own modal.
   const [showMediaPicker, setShowMediaPicker] = useState<boolean>(false);
   const [showMegaModal, setShowMegaModal] = useState<boolean>(false);
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
@@ -952,8 +952,8 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Manage project media in Google Drive, or store this
-                  workspace&apos;s uploaded files in a MEGA account.
+                  Manage project media in Google Drive, and see where uploaded
+                  files are stored in MEGA S4 object storage.
                 </p>
               </div>
             </div>
@@ -1618,7 +1618,7 @@ export const OrganizationControlView: React.FC<
         />
       )}
       {showMegaModal && (
-        <MegaStorageModal workspace={workspace} onClose={() => setShowMegaModal(false)} />
+        <ObjectStorageModal workspaceName={workspace.name} onClose={() => setShowMegaModal(false)} />
       )}
     </div>
   );
