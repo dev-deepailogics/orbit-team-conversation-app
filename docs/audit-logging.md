@@ -32,7 +32,8 @@ passwords, tokens or message content.
 | Workspace | `workspace.join`, `workspace.member_add`, `workspace.member_remove`, `workspace.member_role_change`, `workspace.update`, `workspace.settings_update` |
 | Channels and messages | `channel.delete`, `message.delete` (author or admin) |
 | Bots and integrations | `bot.create`, `bot.update`, `webhook.create` |
-| Files and recordings | `file.upload`, `file.download` (success and denied), `file.delete`, `recording.delete` |
+| Files and recordings | `file.upload`, `file.download` (success and denied), `file.delete`, `file.discard_unsent` (removed from the message box before sending), `recording.delete` |
+| Storage | `storage.mega_connect` (success and failure with reason), `storage.mega_disconnect` |
 | Sharing | `document.share_add`, `document.share_remove`, `document.sharing_settings_change`, `drive.file_share_change` |
 
 ## Configuration

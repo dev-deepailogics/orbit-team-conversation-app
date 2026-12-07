@@ -3,6 +3,9 @@ import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
 import path from 'path';
 import { storageDriver, classifyFileType, formatBytes } from '../services/storage.js';
+import { StorageUnavailableError } from '../services/megaStorage.js';
+import { MEGA_ERROR_STATUS } from '../services/megaAuth.js';
+import { deleteUnusedFiles } from '../services/storedFiles.js';
 import { verifyChannelAccess, visibleChannelsWhere } from '../utils/security.js';
 import { audit } from '../services/audit.js';
 import { canReadAttachment, canReadUntrackedFile, isSharedRecordingKey, resolveRequesterId } from '../services/fileAccess.js';
@@ -176,6 +179,9 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         uploader,
       });
     } catch (err) {
+      if (err instanceof StorageUnavailableError) {
+        return reply.status(MEGA_ERROR_STATUS).send({ error: err.message, code: err.code });
+      }
       fastify.log.error(err, 'Failed to upload file');
       return reply.status(500).send({ error: 'Failed to process file upload' });
     }
@@ -316,6 +322,27 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   });
 
   // 3. Delete File from server & database
+  // Discard an unsent composer upload (removed from the message before sending), so it doesn't sit in storage (MEGA or
+  // this server) until the staged-upload cleanup. Only the caller's own upload that is on no message yet can be
+  // discarded; the stored file goes too unless another live record (the same file already sent) still uses it.
+  fastify.delete('/staged', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const userId = (request.user as { id: string }).id;
+    const fileKey = String((request.query as any)?.fileKey || '');
+    if (!fileKey) return reply.status(400).send({ error: 'fileKey is required' });
+
+    const staged = await prisma.attachment.findFirst({
+      where: { fileKey, uploaderId: userId, messageId: null, isDeleted: false, channelId: { not: null }, recording: { is: null } },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, workspaceId: true, fileName: true },
+    });
+    if (!staged) return reply.status(404).send({ error: 'No unsent upload to discard' });
+
+    await prisma.attachment.delete({ where: { id: staged.id } });
+    const storageDeleted = (await deleteUnusedFiles([fileKey])) > 0;
+    audit(request, { action: 'file.discard_unsent', actorId: userId, workspaceId: staged.workspaceId, targetType: 'file', targetId: staged.id, metadata: { fileName: staged.fileName, storageDeleted } });
+    return reply.send({ success: true });
+  });
+
   fastify.delete('/:fileId', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const { fileId } = request.params as { fileId: string };
     const userId = (request.user as { id: string }).id;
@@ -351,20 +378,14 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(403).send({ error: 'You do not have permission to delete this file' });
     }
 
-    // 1. Delete from physical storage, unless another live record (a forwarded copy, a reused upload) still uses the file
-    const stillUsed = await prisma.attachment.count({
-      where: { fileKey: attachment.fileKey, isDeleted: false, id: { not: attachment.id } },
-    });
-    if (stillUsed === 0) {
-      await storageDriver.deleteFile(attachment.fileKey);
-    }
     audit(request, { action: 'file.delete', actorId: userId, workspaceId: attachment.workspaceId, targetType: 'file', targetId: attachment.id, metadata: { fileName: attachment.fileName } });
 
-    // 2. Mark deleted in database
+    // 1. Mark deleted, then 2. delete the stored file unless something else (a forwarded copy...) still uses it
     await prisma.attachment.update({
       where: { id: fileId },
       data: { isDeleted: true },
     });
+    await deleteUnusedFiles([attachment.fileKey]);
 
     // 3. Notify real-time clients
     if (fastify.io) {

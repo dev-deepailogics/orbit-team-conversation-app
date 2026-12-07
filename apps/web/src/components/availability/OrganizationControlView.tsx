@@ -44,6 +44,7 @@ import {
   Zap,
   FolderKanban,
   HardDrive,
+  Cloud,
   UploadCloud,
   ClipboardList,
 } from "@/components/ui/icons";
@@ -89,6 +90,8 @@ import { ReportsView } from "./ReportsView";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { MediaManagementView } from "../media/MediaManagementView";
+import { MegaStorageModal } from "../settings/MegaStorage";
+import { tint } from "../settings/ui";
 
 export const OrganizationControlView: React.FC<
   OrganizationControlViewProps
@@ -106,9 +109,8 @@ export const OrganizationControlView: React.FC<
   const timeFormat = useTimeFormat();
   const fmtTime = (d: string | number | Date) => formatMessageTime(d, timeFormat);
 
-  // Media Management (Google Drive) is switched off for now: its API routes are not registered on the server.
-  // Flip this and re-register driveRoutes in apps/server/src/index.ts to bring it back.
-  const MEDIA_MANAGEMENT_ENABLED = false;
+  // Media Management (Google Drive). Needs driveRoutes registered in apps/server/src/index.ts; set false to hide it.
+  const MEDIA_MANAGEMENT_ENABLED = true;
 
   // Navigation: Toggle between Org Control overview, Employee Status page, User Availability page, View Projects page, & Media Management page
   const [showUserAvailabilityPage, setShowUserAvailabilityPage] =
@@ -119,6 +121,8 @@ export const OrganizationControlView: React.FC<
   const [showMediaManagementPage, setShowMediaManagementPage] =
     useState<boolean>(false);
   const [showReportsPage, setShowReportsPage] = useState<boolean>(false);
+  // MEGA storage opens as a modal over this page (attach/detach the workspace's MEGA account).
+  const [showMegaModal, setShowMegaModal] = useState<boolean>(false);
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
     useState<string>("");
 
@@ -944,6 +948,59 @@ export const OrganizationControlView: React.FC<
             </div>
             )}
 
+            {/* MEGA Storage: where the workspace's uploaded files are stored */}
+            <div
+              onClick={() => setShowMegaModal(true)}
+              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:shadow-md hover:border-[var(--theme-primary)]"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="w-10 h-10 rounded-xl border flex items-center justify-center"
+                      style={{
+                        backgroundColor: tint("var(--theme-primary)"),
+                        borderColor: tint("var(--theme-primary)", 30),
+                        color: "var(--theme-primary)",
+                      }}
+                    >
+                      <Cloud size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--theme-text)]">
+                        MEGA Storage
+                      </h3>
+                      <span
+                        className="text-[11px] font-medium px-2 py-0.5 rounded-full border inline-block mt-0.5"
+                        style={{
+                          backgroundColor: tint("var(--theme-primary)"),
+                          borderColor: tint("var(--theme-primary)", 30),
+                          color: "var(--theme-primary)",
+                        }}
+                      >
+                        File storage
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={17}
+                    className="text-[var(--theme-text-muted)] group-hover:translate-x-0.5 transition"
+                  />
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  Attach a MEGA account to store everything uploaded in
+                  this workspace there instead of on the Orbit server.
+                </p>
+              </div>
+            </div>
+
             {/* 7. Reports (guests have none) */}
             {myRole !== "GUEST" && (
             <div
@@ -1586,6 +1643,9 @@ export const OrganizationControlView: React.FC<
             </div>
           </div>
         </div>
+      )}
+      {showMegaModal && (
+        <MegaStorageModal workspace={workspace} onClose={() => setShowMegaModal(false)} />
       )}
     </div>
   );

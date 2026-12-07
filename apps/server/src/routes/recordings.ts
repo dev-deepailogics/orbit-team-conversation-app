@@ -5,6 +5,9 @@ import { prisma, Prisma } from '@orbit/db';
 import { RECORDING_LIMITS, RecordingViewedEvent, RecordingViewers, SOCKET_EVENTS } from '@orbit/types';
 import { Readable } from 'stream';
 import { storageDriver } from '../services/storage.js';
+import { StorageUnavailableError } from '../services/megaStorage.js';
+import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
+import { MEGA_ERROR_STATUS } from '../services/megaAuth.js';
 import { verifyWorkspaceMember, verifyChannelAccess, canUserAccessChannel, visibleChannelsWhere } from '../utils/security.js';
 
 const RECORDING_INCLUDE = {
@@ -57,8 +60,6 @@ const visibleTo = (userId: string): Prisma.RecordingWhereInput => ({
 });
 
 const baseMimeType = (mime?: string | null) => (mime || '').split(';')[0].trim().toLowerCase();
-const fileKeyFromUrl = (url?: string | null) =>
-  url?.startsWith('/api/files/download/') ? decodeURIComponent(url.slice('/api/files/download/'.length)) : null;
 
 export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   /**
@@ -205,6 +206,9 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       await Promise.all(storedKeys.map((k) => storageDriver.deleteFile(k)));
       if (err?.code === 'FST_REQ_FILE_TOO_LARGE') {
         return reply.status(413).send({ error: `Recording is larger than ${RECORDING_LIMITS.maxBytes / (1024 * 1024)} MB` });
+      }
+      if (err instanceof StorageUnavailableError) {
+        return reply.status(MEGA_ERROR_STATUS).send({ error: err.message, code: err.code });
       }
       fastify.log.error(err, 'Failed to upload recording');
       return reply.status(500).send({ error: 'Failed to process recording upload' });
@@ -490,11 +494,8 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       prisma.recording.update({ where: { id: recordingId }, data: { isDeleted: true } }),
       prisma.attachment.update({ where: { id: recording.attachmentId }, data: { isDeleted: true } }),
     ]);
-    const thumbKey = fileKeyFromUrl(recording.thumbnailUrl);
-    await Promise.all([
-      storageDriver.deleteFile(recording.attachment.fileKey),
-      thumbKey ? storageDriver.deleteFile(thumbKey) : Promise.resolve(false),
-    ]);
+    // A forwarded copy of the clip keeps using the same stored video, so only what nothing else uses is deleted.
+    await deleteUnusedFiles([recording.attachment.fileKey, fileKeyFromUrl(recording.thumbnailUrl)]);
 
     if (fastify.io) {
       // Ids only, so it is safe to announce workspace-wide.

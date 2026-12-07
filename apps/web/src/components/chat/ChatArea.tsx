@@ -52,6 +52,7 @@ import {
 } from "./ChannelSidePanel";
 
 import { api } from "../../lib/api";
+import { discardStagedUpload } from "../../lib/stagedUploads";
 import { getSocket } from "../../lib/socket";
 import { loadDraft, saveDraft, clearDraft } from "../../lib/drafts";
 import { useChatStore } from "../../stores/chatStore";
@@ -2077,14 +2078,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                         msg.attachments.length > 0 && (
                                           <FileAttachmentList
                                             attachments={msg.attachments}
-                                            currentUser={currentUser}
-                                            onFileDeleted={(deletedFileId) => {
-                                              useChatStore
-                                                .getState()
-                                                .removeAttachment(
-                                                  deletedFileId,
-                                                );
-                                            }}
                                           />
                                         )}
                                     </>
@@ -2552,11 +2545,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                discardStagedUpload(att);
                                 setAttachments(
                                   attachments.filter((_, i) => i !== idx),
-                                )
-                              }
+                                );
+                              }}
                               title="Remove attachment"
                               className="text-[var(--theme-text-muted)] hover:text-red-400 p-0.5 rounded transition"
                             >

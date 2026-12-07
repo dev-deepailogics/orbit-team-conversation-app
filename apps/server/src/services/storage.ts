@@ -1,6 +1,7 @@
 import path from 'path';
 import fs from 'fs';
 import { pipeline } from 'stream/promises';
+import { MegaStorageDriver, isMegaKey } from './megaStorage.js';
 
 export interface StorageDriver {
   providerName: string;
@@ -147,8 +148,20 @@ export class LocalStorageDriver implements StorageDriver {
   }
 }
 
-// Default storage driver instance (Local by default, easily swapped with Firebase/S3)
-export const storageDriver: StorageDriver = new LocalStorageDriver();
+const local = new LocalStorageDriver();
+const mega = new MegaStorageDriver();
+
+/**
+ * The storage every route uses. A workspace with a MEGA account attached stores its uploads there; any other workspace
+ * stores them on this server. Reads and deletes follow the file's key, so files stored before MEGA was attached (or
+ * after it was detached) keep working.
+ */
+export const storageDriver: StorageDriver = {
+  providerName: 'AUTO',
+  uploadFile: async (params) => (await mega.uploadFile(params)) ?? local.uploadFile(params),
+  deleteFile: (fileKey) => (isMegaKey(fileKey) ? mega.deleteFile(fileKey) : local.deleteFile(fileKey)),
+  getFileStream: (fileKey, options) => (isMegaKey(fileKey) ? mega.getFileStream(fileKey, options) : local.getFileStream(fileKey, options)),
+};
 
 /**
  * Classify file types into readable storage categories
