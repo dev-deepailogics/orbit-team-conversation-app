@@ -3,8 +3,6 @@ import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
 import path from 'path';
 import { storageDriver, classifyFileType, formatBytes, StorageUnavailableError } from '../services/storage.js';
-import { s3Config } from '../services/s3Storage.js';
-import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { deleteUnusedFiles } from '../services/storedFiles.js';
 import { verifyChannelAccess, visibleChannelsWhere } from '../utils/security.js';
 import { audit } from '../services/audit.js';
@@ -185,22 +183,6 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       fastify.log.error(err, 'Failed to upload file');
       return reply.status(500).send({ error: 'Failed to process file upload' });
     }
-  });
-
-  // Where new uploads are stored (shown in Media Management): object storage (MEGA S4 / S3) or this server's disk.
-  // Names the service and bucket only, never credentials.
-  fastify.get('/storage/status', { preHandler: [fastify.authenticate] }, async (_request, reply) => {
-    const s3 = s3Config();
-    if (!s3) return reply.send({ provider: 'LOCAL' });
-    const endpoint = process.env.S3_ENDPOINT ? new URL(process.env.S3_ENDPOINT).host : 'Amazon S3';
-    const reachable = await s3.client
-      .send(new HeadBucketCommand({ Bucket: s3.bucket }))
-      .then(() => true)
-      .catch((err) => {
-        fastify.log.warn({ err: err?.name }, 'Object storage bucket check failed');
-        return false;
-      });
-    return reply.send({ provider: 'S3', bucket: s3.bucket, endpoint, reachable });
   });
 
   // 2. Download / View File by Key or ID

@@ -30,7 +30,7 @@ function fakeS3(objects: Record<string, { body: Buffer; type: string }>) {
       throw new Error(`unexpected ${command.constructor.name}`);
     },
   } as unknown as S3Client;
-  return { driver: new S3StorageDriver(() => ({ client, bucket: 'test' })), calls };
+  return { driver: new S3StorageDriver({ shared: () => ({ client, bucket: 'test' }), ofWorkspace: async () => null }), calls };
 }
 
 const KEY = 's3/ws1/general/1700000000000-abcd1234-report.pdf';
@@ -99,7 +99,7 @@ describe('S3StorageDriver uploads', () => {
       maxAttempts: 1,
       credentials: { accessKeyId: 'x', secretAccessKey: 'y' },
     });
-    const driver = new S3StorageDriver(() => ({ client, bucket: 'test' }));
+    const driver = new S3StorageDriver({ shared: () => ({ client, bucket: 'test' }), ofWorkspace: async () => null });
     await assert.rejects(
       driver.uploadFile({ stream: Readable.from([Buffer.from('hi')]), fileName: 'a.txt', mimeType: 'text/plain', workspaceId: 'ws1' }),
       (err) => err instanceof StorageUnavailableError && /try again/.test(err.message),
@@ -108,7 +108,7 @@ describe('S3StorageDriver uploads', () => {
 
   it('reports a failure of the incoming file itself as it is (e.g. over the size limit)', async () => {
     const client = new S3Client({ endpoint: 'http://127.0.0.1:1', region: 'us-east-1', forcePathStyle: true, credentials: { accessKeyId: 'x', secretAccessKey: 'y' } });
-    const driver = new S3StorageDriver(() => ({ client, bucket: 'test' }));
+    const driver = new S3StorageDriver({ shared: () => ({ client, bucket: 'test' }), ofWorkspace: async () => null });
     const stream = new Readable({
       read() {
         this.destroy(Object.assign(new Error('too large'), { code: 'FST_REQ_FILE_TOO_LARGE' }));
@@ -118,6 +118,75 @@ describe('S3StorageDriver uploads', () => {
       driver.uploadFile({ stream, fileName: 'big.bin', mimeType: 'application/octet-stream', workspaceId: 'ws1' }),
       (err: any) => err.code === 'FST_REQ_FILE_TOO_LARGE',
     );
+  });
+});
+
+describe("a workspace's own bucket", () => {
+  const own = (objects: Record<string, string>) =>
+    ({
+      async send(command: any) {
+        const body = objects[command.input.Key];
+        if (command instanceof DeleteObjectCommand) return {};
+        if (body === undefined) throw Object.assign(new Error('nf'), { name: 'NotFound' });
+        if (command instanceof HeadObjectCommand) return { ContentLength: body.length };
+        return { Body: Readable.from([Buffer.from(body)]) };
+      },
+    }) as unknown as S3Client;
+
+  it('reads "s3w/<workspace>/..." files from that workspace bucket and "s3/..." files from the shared one', async () => {
+    const asked: string[] = [];
+    const driver = new S3StorageDriver({
+      shared: () => ({ client: own({ 's3/ws1/general/1-aaaaaaaa-a.txt': 'shared copy' }), bucket: 'shared' }),
+      ofWorkspace: async (ws) => {
+        asked.push(ws);
+        return { client: own({ 's3w/ws1/general/1-aaaaaaaa-a.txt': 'own copy' }), bucket: 'own' };
+      },
+    });
+    assert.equal(await text((await driver.getFileStream('s3w/ws1/general/1-aaaaaaaa-a.txt'))!.stream as Readable), 'own copy');
+    assert.equal(await text((await driver.getFileStream('s3/ws1/general/1-aaaaaaaa-a.txt'))!.stream as Readable), 'shared copy');
+    assert.deepEqual(asked, ['ws1'], 'the workspace named in the key');
+  });
+
+  it('after disconnecting, its files read as missing (and nothing is deleted anywhere)', async () => {
+    const driver = new S3StorageDriver({ shared: () => null, ofWorkspace: async () => null });
+    assert.equal(await driver.getFileStream('s3w/ws1/general/1-aaaaaaaa-a.txt'), null);
+    assert.equal(await driver.deleteFile('s3w/ws1/general/1-aaaaaaaa-a.txt'), false);
+  });
+
+  it('with no bucket at all, uploads are left to the server (the stream untouched)', async () => {
+    const driver = new S3StorageDriver({ shared: () => null, ofWorkspace: async () => null });
+    const stream = Readable.from([Buffer.from('local')]);
+    assert.equal(await driver.uploadFile({ stream, fileName: 'a.txt', mimeType: 'text/plain', workspaceId: 'ws1' }), null);
+    assert.equal(await text(stream), 'local');
+  });
+
+  it('refuses uploads when its stored keys can no longer be read (never falls back to the shared bucket)', async () => {
+    const sharedUsed: string[] = [];
+    const driver = new S3StorageDriver({
+      shared: () => (sharedUsed.push('x'), null),
+      ofWorkspace: async () => 'unreadable',
+    });
+    await assert.rejects(
+      driver.uploadFile({ stream: Readable.from([Buffer.from('x')]), fileName: 'a.txt', mimeType: 'text/plain', workspaceId: 'ws1' }),
+      (err) => err instanceof StorageUnavailableError && /connect it again/.test(err.message),
+    );
+    assert.equal(sharedUsed.length, 0);
+  });
+});
+
+describe('sealed secrets', () => {
+  it('round-trip, never in clear text, and refuse tampering or another server secret', async () => {
+    const { initSecretBox, seal, open } = await import('./secretBox.js');
+    initSecretBox('x'.repeat(48));
+    const secret = { accessKeyId: 'AKIAEXAMPLE1234', secretAccessKey: 'very-secret-value' };
+    const sealed = seal(secret);
+    assert.deepEqual(open(sealed), secret);
+    assert.ok(!sealed.includes('very-secret-value') && !sealed.includes('AKIAEXAMPLE1234'));
+    assert.notEqual(seal(secret), sealed, 'a fresh IV each time');
+    const [v, iv, tag, body] = sealed.split('.');
+    assert.equal(open([v, iv, tag, (body[0] === 'A' ? 'B' : 'A') + body.slice(1)].join('.')), null);
+    initSecretBox('y'.repeat(48));
+    assert.equal(open(sealed), null);
   });
 });
 

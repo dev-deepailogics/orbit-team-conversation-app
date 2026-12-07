@@ -39,11 +39,11 @@ const OPTIONS: {
     tagline: 'Object storage for uploads',
     icon: <Cloud size={22} />,
     points: [
-      'Stores every file uploaded in Orbit',
+      'Stores every file uploaded in this workspace',
       'Chat files, recordings, ticket files and images',
-      'Fast S3-compatible storage, set up on the server',
+      "Use your own MEGA S4 bucket, or Orbit's shared one",
     ],
-    action: 'View storage details',
+    action: 'Manage file storage',
   },
 ];
 
@@ -71,7 +71,7 @@ function useStatuses(workspaceId: string, googleEnabled: boolean): Record<MediaC
     } else {
       setGoogle({ label: 'Not available', color: MUTED });
     }
-    fetchStorageStatus()
+    fetchStorageStatus(workspaceId)
       .then((data) => {
         if (!alive) return;
         const state = describeStorage(data);

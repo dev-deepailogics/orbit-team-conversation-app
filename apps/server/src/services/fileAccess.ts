@@ -115,7 +115,7 @@ export async function canReadAttachment(
  */
 export async function canReadUntrackedFile(userId: string, fileKey: string): Promise<boolean> {
   if (fileKey.split('/').includes('..')) return false;
-  const workspace = /^(?:workspaces|s3)\/([^/]+)\//.exec(fileKey);
+  const workspace = /^(?:workspaces|s3w?)\/([^/]+)\//.exec(fileKey);
   if (workspace && (await canUserAccessWorkspace(userId, workspace[1]))) return true;
 
   const url = INTERNAL_FILE_PREFIX + fileKey;

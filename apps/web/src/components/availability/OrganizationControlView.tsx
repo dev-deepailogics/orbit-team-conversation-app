@@ -952,8 +952,8 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Manage project media in Google Drive, and see where uploaded
-                  files are stored in MEGA S4 object storage.
+                  Manage project media in Google Drive, and choose where this
+                  workspace&apos;s uploaded files are stored with MEGA S4.
                 </p>
               </div>
             </div>
@@ -1618,7 +1618,7 @@ export const OrganizationControlView: React.FC<
         />
       )}
       {showMegaModal && (
-        <ObjectStorageModal workspaceName={workspace.name} onClose={() => setShowMegaModal(false)} />
+        <ObjectStorageModal workspace={workspace} onClose={() => setShowMegaModal(false)} />
       )}
     </div>
   );

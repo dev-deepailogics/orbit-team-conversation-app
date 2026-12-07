@@ -1,26 +1,30 @@
 import { randomBytes } from 'crypto';
 import path from 'path';
 import { Readable, Transform } from 'stream';
-import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import { prisma } from '@orbit/db';
 import type { StorageDriver } from './storage.js';
+import { getWorkspaceStorage, makeClient, type S3Config } from './workspaceStorage.js';
 
 /**
- * S3-compatible object storage (MEGA S4, or AWS S3 / MinIO / any S3 API). When it is configured, every new upload is
- * stored in the bucket; otherwise uploads stay on this server's disk.
+ * S3-compatible object storage (MEGA S4, or AWS S3 / MinIO / any S3 API). A workspace that connected its own MEGA S4
+ * account (workspaceStorage.ts) stores its uploads in that bucket; other workspaces use the shared bucket below; with
+ * neither, uploads stay on this server's disk.
  *
+ * The shared bucket:
  *   S3_ENDPOINT     e.g. https://s3.g.s4.mega.io (MEGA S4). Leave empty for AWS S3.
  *   S3_REGION       e.g. eu-central-1
  *   S3_BUCKET       the bucket (it must exist)
  *   S3_ACCESS_KEY   access key id
  *   S3_SECRET_KEY   secret access key
  *
- * Keys look like "s3/<workspaceId>/<folder>/<unique>-<file name>": the "s3/" prefix tells reads and deletes that the
- * file is in the bucket (files stored on disk keep their "workspaces/..." keys), and the folder part only makes the
- * bucket easy to browse: a file is always found by its full key.
+ * Keys look like "<prefix><workspaceId>/<folder>/<unique>-<file name>". The prefix says which bucket holds the file:
+ * "s3/" the shared one, "s3w/" the workspace's own (files stored on disk keep their "workspaces/..." keys). The folder
+ * part only makes the bucket easy to browse: a file is always found by its full key.
  */
 export const S3_KEY_PREFIX = 's3/';
+export const WORKSPACE_KEY_PREFIX = 's3w/';
 const DM_FOLDER = 'direct-messages';
 const OTHER_FOLDER = 'other-files';
 
@@ -29,26 +33,24 @@ export class StorageUnavailableError extends Error {
   readonly code = 'STORAGE_UNAVAILABLE';
 }
 
-export const isS3Key = (fileKey: string) => fileKey.startsWith(S3_KEY_PREFIX);
+export const isS3Key = (fileKey: string) => fileKey.startsWith(S3_KEY_PREFIX) || fileKey.startsWith(WORKSPACE_KEY_PREFIX);
 
-type S3Config = { client: S3Client; bucket: string };
-
-/** Read when first needed (the server loads .env after its imports run); null when S3 is not configured. */
+/** The shared bucket. Read when first needed (the server loads .env after its imports run); null when not configured. */
 let cached: S3Config | null | undefined;
 export function s3Config(): S3Config | null {
   if (cached !== undefined) return cached;
   const { S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY } = process.env;
   if (!S3_BUCKET || !S3_ACCESS_KEY || !S3_SECRET_KEY) return (cached = null);
-  const client = new S3Client({
-    endpoint: S3_ENDPOINT || undefined,
-    region: S3_REGION || 'us-east-1',
-    forcePathStyle: !!S3_ENDPOINT, // S3-compatible services (MEGA S4, MinIO) use path-style bucket addressing
-    credentials: { accessKeyId: S3_ACCESS_KEY, secretAccessKey: S3_SECRET_KEY },
-    // Never wait forever on a hung connection: fail, and let the SDK's retries (3 attempts) take over.
-    requestHandler: { connectionTimeout: 10_000, requestTimeout: 120_000 },
-  });
+  const client = makeClient(S3_ENDPOINT || undefined, S3_REGION || 'us-east-1', { accessKeyId: S3_ACCESS_KEY, secretAccessKey: S3_SECRET_KEY });
   return (cached = { client, bucket: S3_BUCKET });
 }
+
+/** Where to find the buckets (replaceable in tests). */
+export type Buckets = {
+  shared: () => S3Config | null;
+  ofWorkspace: (workspaceId: string) => Promise<S3Config | 'unreadable' | null>;
+};
+const BUCKETS: Buckets = { shared: s3Config, ofWorkspace: getWorkspaceStorage };
 
 /** A path segment that is safe in a URL and readable in a bucket browser. */
 const safeSegment = (text: string, fallback: string) =>
@@ -67,12 +69,12 @@ export async function uploadFolderName(channelId?: string): Promise<string> {
   return safeSegment(channel.name, OTHER_FOLDER);
 }
 
-/** "s3/<workspace>/<folder>/<time>-<random>-<name>"; unique, so an upload never overwrites another file. */
-export function buildS3Key(workspaceId: string, folder: string, fileName: string): string {
+/** "<prefix><workspace>/<folder>/<time>-<random>-<name>"; unique, so an upload never overwrites another file. */
+export function buildS3Key(workspaceId: string, folder: string, fileName: string, prefix = S3_KEY_PREFIX): string {
   const ext = safeSegment(path.extname(fileName).slice(1), '');
   const base = safeSegment(path.basename(fileName, path.extname(fileName)), 'file');
   const unique = `${Date.now()}-${randomBytes(4).toString('hex')}`;
-  return `${S3_KEY_PREFIX}${safeSegment(workspaceId, 'workspace')}/${folder}/${unique}-${base}${ext ? `.${ext}` : ''}`;
+  return `${prefix}${safeSegment(workspaceId, 'workspace')}/${folder}/${unique}-${base}${ext ? `.${ext}` : ''}`;
 }
 
 /** Counts the bytes passing through (an upload stream has no size up front). */
@@ -119,20 +121,33 @@ function lazyStream(open: () => Promise<Readable>): Readable {
 
 const isNotFound = (err: any) => err?.name === 'NotFound' || err?.name === 'NoSuchKey' || err?.$metadata?.httpStatusCode === 404;
 
-export class S3StorageDriver implements StorageDriver {
+export class S3StorageDriver {
   public providerName = 'S3';
 
-  constructor(private config: () => S3Config | null = s3Config) {}
+  constructor(private buckets: Buckets = BUCKETS) {}
 
-  get enabled(): boolean {
-    return !!this.config();
+  /** The bucket a stored file is in: the workspace's own ("s3w/<workspace>/...") or the shared one ("s3/..."). */
+  private async bucketOf(fileKey: string): Promise<S3Config | null> {
+    if (fileKey.startsWith(WORKSPACE_KEY_PREFIX)) {
+      const own = await this.buckets.ofWorkspace(fileKey.slice(WORKSPACE_KEY_PREFIX.length).split('/')[0]);
+      return own === 'unreadable' ? null : own; // disconnected: the file can't be read until it is connected again
+    }
+    return fileKey.startsWith(S3_KEY_PREFIX) ? this.buckets.shared() : null;
   }
 
+  /**
+   * Stores the file in the workspace's own bucket, else the shared one; returns null when neither exists (the caller
+   * then stores it on the server). Throws StorageUnavailableError when the bucket can't be used.
+   */
   async uploadFile({ stream, fileName, mimeType, workspaceId, channelId }: Parameters<StorageDriver['uploadFile']>[0]) {
-    const s3 = this.config();
-    if (!s3) throw new Error('S3 storage is not configured');
+    const own = await this.buckets.ofWorkspace(workspaceId);
+    if (own === 'unreadable') {
+      throw new StorageUnavailableError("This workspace's MEGA S4 keys can't be read any more. Ask a workspace admin to connect it again.");
+    }
+    const s3 = own ?? this.buckets.shared();
+    if (!s3) return null;
 
-    const key = buildS3Key(workspaceId, await uploadFolderName(channelId), fileName);
+    const key = buildS3Key(workspaceId, await uploadFolderName(channelId), fileName, own ? WORKSPACE_KEY_PREFIX : S3_KEY_PREFIX);
     const counter = byteCounter();
     let streamFailed = false;
     (stream as Readable)
@@ -159,8 +174,8 @@ export class S3StorageDriver implements StorageDriver {
   }
 
   async getFileStream(fileKey: string, options?: { start?: number; end?: number }) {
-    const s3 = this.config();
-    if (!s3 || !isS3Key(fileKey)) return null;
+    const s3 = await this.bucketOf(fileKey);
+    if (!s3) return null;
     let head;
     try {
       head = await s3.client.send(new HeadObjectCommand({ Bucket: s3.bucket, Key: fileKey }));
@@ -183,8 +198,8 @@ export class S3StorageDriver implements StorageDriver {
   }
 
   async deleteFile(fileKey: string): Promise<boolean> {
-    const s3 = this.config();
-    if (!s3 || !isS3Key(fileKey)) return false;
+    const s3 = await this.bucketOf(fileKey);
+    if (!s3) return false;
     try {
       await s3.client.send(new DeleteObjectCommand({ Bucket: s3.bucket, Key: fileKey }));
       return true;

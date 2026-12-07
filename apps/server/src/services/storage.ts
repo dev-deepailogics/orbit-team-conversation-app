@@ -153,13 +153,13 @@ const local = new LocalStorageDriver();
 export const objectStorage = new S3StorageDriver();
 
 /**
- * The storage every route uses. New uploads go to object storage (MEGA S4 / any S3) when it is configured (see
- * s3Storage.ts), otherwise to this server's disk. Reads and deletes follow the file's key, so files stored on disk
+ * The storage every route uses. New uploads go to object storage (the workspace's own MEGA S4 bucket, else the shared
+ * one; see s3Storage.ts) when there is one, otherwise to this server's disk. Reads and deletes follow the file's key, so files stored on disk
  * before object storage was set up keep working.
  */
 export const storageDriver: StorageDriver = {
   providerName: 'AUTO',
-  uploadFile: (params) => (objectStorage.enabled ? objectStorage : local).uploadFile(params),
+  uploadFile: async (params) => (await objectStorage.uploadFile(params)) ?? local.uploadFile(params),
   deleteFile: (fileKey) => (isS3Key(fileKey) ? objectStorage.deleteFile(fileKey) : local.deleteFile(fileKey)),
   getFileStream: (fileKey, options) =>
     isS3Key(fileKey) ? objectStorage.getFileStream(fileKey, options) : local.getFileStream(fileKey, options),
