@@ -94,7 +94,6 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const url = oauth2Client.generateAuthUrl({
       access_type: 'offline',
       prompt: 'consent',
-      login_hint: 'affansidd1030@gmail.com',
       scope: ['https://www.googleapis.com/auth/drive'],
     });
 
@@ -118,12 +117,12 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       const { google } = await import('googleapis');
       const drive = google.drive({ version: 'v3', auth: oauth2Client });
 
-      // Verify email matches affansidd1030@gmail.com
+      // Any Google account may connect, unless GOOGLE_DRIVE_ACCOUNT_EMAIL limits it to one.
       const about = await drive.about.get({ fields: 'user(emailAddress)' });
       const authedEmail = about.data.user?.emailAddress?.toLowerCase();
-      const requiredEmail = (process.env.GOOGLE_DRIVE_ACCOUNT_EMAIL || 'affansidd1030@gmail.com').toLowerCase();
+      const requiredEmail = process.env.GOOGLE_DRIVE_ACCOUNT_EMAIL?.trim().toLowerCase();
 
-      if (authedEmail && authedEmail !== requiredEmail) {
+      if (requiredEmail && authedEmail && authedEmail !== requiredEmail) {
         return reply.status(403).send({
           error: `Invalid Google Account. Please sign in with ${requiredEmail} (attempted with ${authedEmail}).`,
         });

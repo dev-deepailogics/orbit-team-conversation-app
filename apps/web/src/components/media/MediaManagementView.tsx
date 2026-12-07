@@ -556,18 +556,18 @@ export const MediaManagementView: React.FC<MediaManagerProps> = ({
           ) : isDriveConnected ? (
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-xs font-semibold">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Connected:</span>
-              <span className="text-[var(--theme-text)] font-normal underline">{connectedEmail || 'affansidd1030@gmail.com'}</span>
+              <span>Connected{connectedEmail ? ':' : ''}</span>
+              {connectedEmail && <span className="text-[var(--theme-text)] font-normal underline">{connectedEmail}</span>}
             </div>
           ) : (
             <a
               href="/api/google/auth"
-              title="Connect to affansidd1030@gmail.com"
+              title="Connect Google Drive"
               className="px-4 py-2 rounded-xl text-xs font-bold text-white shadow-sm flex items-center gap-1.5 transition hover:opacity-90"
               style={{ backgroundColor: 'var(--theme-primary)' }}
             >
               <HardDrive size={14} />
-              <span>Connect Drive (affansidd1030@gmail.com)</span>
+              <span>Connect Drive</span>
             </a>
           )}
         </div>
