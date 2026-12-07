@@ -4,6 +4,8 @@ import { pipeline } from 'stream/promises';
 import { prisma } from '@orbit/db';
 import { getWorkspaceDrive } from './driveAuth.js';
 import { ensureChannelFolder, WorkspaceDrive } from './driveFolders.js';
+import { getWorkspaceMega } from './megaAuth.js';
+import { deleteMegaFile, getMegaFileStream, megaUploadProblem, parseMegaKey, uploadToMega } from './megaStorage.js';
 
 export interface StorageDriver {
   providerName: string;
@@ -228,11 +230,24 @@ async function deleteDriveFile(fileKey: string): Promise<boolean> {
 
 const localDriver = new LocalStorageDriver();
 
+/** Cloud storage isn't usable: save on this server, or refuse if the workspace chose chatStorageFallback = 'block'. */
+async function fallbackUpload(params: Parameters<StorageDriver['uploadFile']>[0], provider: string, reason: string) {
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: params.workspaceId },
+    select: { settings: true },
+  });
+  if ((workspace?.settings as any)?.chatStorageFallback === 'block') {
+    throw new StorageBlockedError(`Uploads are saved to ${provider} in this workspace, but it is unavailable (${reason})`);
+  }
+  return localDriver.uploadFile(params);
+}
+
 /**
- * The storage every upload goes through. Chat uploads (those with a channelId) go to the workspace's Google Drive
- * when it is connected; otherwise to this server, or nowhere if the workspace set chatStorageFallback = 'block'.
- * Everything else (avatars, doc images, ticket files) stays on this server.
- * Reads and deletes follow the file's key, so files saved before Drive was connected keep working.
+ * The storage every upload goes through. Chat uploads (those with a channelId) go to the workspace's MEGA account
+ * when one is attached, else to its Google Drive when connected. When the chosen cloud is unavailable they go to this
+ * server, or nowhere if the workspace set chatStorageFallback = 'block' (an attached but broken MEGA never silently
+ * switches to Drive). Everything else (avatars, doc images, ticket files) stays on this server.
+ * Reads and deletes follow the file's key, so files saved anywhere before keep working.
  */
 export const storageDriver: StorageDriver = {
   providerName: 'AUTO',
@@ -240,25 +255,36 @@ export const storageDriver: StorageDriver = {
   async uploadFile(params) {
     if (!params.channelId) return localDriver.uploadFile(params);
 
+    const mega = await getWorkspaceMega(params.workspaceId);
+    if (!('error' in mega)) {
+      try {
+        return await uploadToMega(mega, { ...params, channelId: params.channelId });
+      } catch (err) {
+        // The upload stream is used up by now, so a refusal is reported rather than saved elsewhere.
+        const problem = megaUploadProblem(err);
+        throw problem ? new StorageBlockedError(problem) : err;
+      }
+    }
+    if (mega.code !== 'MEGA_NOT_CONNECTED') return fallbackUpload(params, 'MEGA', mega.error);
+
     const ws = await getWorkspaceDrive(params.workspaceId);
     if (!('error' in ws)) return uploadToDrive(ws, { ...params, channelId: params.channelId });
-
-    const workspace = await prisma.workspace.findUnique({
-      where: { id: params.workspaceId },
-      select: { settings: true },
-    });
-    if ((workspace?.settings as any)?.chatStorageFallback === 'block') {
-      throw new StorageBlockedError(
-        `Uploads are saved to Google Drive in this workspace, but Drive is unavailable (${ws.error})`
-      );
-    }
-    return localDriver.uploadFile(params);
+    return fallbackUpload(params, 'Google Drive', ws.error);
   },
 
-  deleteFile: (fileKey) => (parseDriveKey(fileKey) ? deleteDriveFile(fileKey) : localDriver.deleteFile(fileKey)),
+  deleteFile: (fileKey) =>
+    parseMegaKey(fileKey)
+      ? deleteMegaFile(fileKey)
+      : parseDriveKey(fileKey)
+        ? deleteDriveFile(fileKey)
+        : localDriver.deleteFile(fileKey),
 
   getFileStream: (fileKey, options) =>
-    parseDriveKey(fileKey) ? getDriveFileStream(fileKey, options) : localDriver.getFileStream(fileKey, options),
+    parseMegaKey(fileKey)
+      ? getMegaFileStream(fileKey, options)
+      : parseDriveKey(fileKey)
+        ? getDriveFileStream(fileKey, options)
+        : localDriver.getFileStream(fileKey, options),
 };
 
 /**

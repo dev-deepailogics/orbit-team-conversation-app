@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Attachment, StorageStats, UserProfile, Workspace } from '@orbit/types';
 import {
   Clock,
+  Cloud,
   Download,
   ExternalLink,
   File,
@@ -24,6 +25,7 @@ import {
 import { api } from '../../lib/api';
 import { formatFileSize, getFileCategory } from '../chat/FileAttachmentList';
 import { Card, CardTitle, OutlineButton, PageHeader, SettingRow, DANGER } from './ui';
+import { MegaStatus, describeMega, fetchMegaStatus } from './MegaStorage';
 
 const LARGE_BYTES = 25 * 1024 * 1024;
 const YEAR_MS = 365 * 86_400_000;
@@ -50,24 +52,37 @@ export const StorageSettings: React.FC<{
     canManage: boolean;
     chatStorageFallback: 'server' | 'block';
   } | null>(null);
+  // An attached MEGA account takes chat uploads instead of Google Drive (managed from Organization Control).
+  const [mega, setMega] = useState<MegaStatus | null>(null);
+  // What chat uploads do when no cloud storage is usable. Both status calls report it; MEGA's is always available.
+  const [fallback, setFallback] = useState<{ value: 'server' | 'block'; canManage: boolean } | null>(null);
   const [savingFallback, setSavingFallback] = useState(false);
 
   useEffect(() => {
     api
       .get(`/api/google/status?workspaceId=${workspace.id}`)
-      .then((res) => setDrive(res.data))
+      .then((res) => {
+        setDrive(res.data);
+        setFallback((f) => f ?? { value: res.data.chatStorageFallback, canManage: res.data.canManage });
+      })
       .catch(() => setDrive(null));
+    fetchMegaStatus(workspace.id)
+      .then((data) => {
+        setMega(data);
+        setFallback({ value: data.chatStorageFallback, canManage: data.canManage });
+      })
+      .catch(() => setMega(null));
   }, [workspace.id]);
 
   const changeFallback = async (value: 'server' | 'block') => {
-    if (!drive) return;
-    const previous = drive.chatStorageFallback;
-    setDrive({ ...drive, chatStorageFallback: value });
+    if (!fallback) return;
+    const previous = fallback.value;
+    setFallback({ ...fallback, value });
     setSavingFallback(true);
     try {
       await api.patch(`/api/workspaces/${workspace.id}/settings`, { chatStorageFallback: value });
     } catch (err: any) {
-      setDrive((d) => d && { ...d, chatStorageFallback: previous });
+      setFallback((f) => f && { ...f, value: previous });
       alert(err.response?.data?.error || 'Could not save the setting');
     } finally {
       setSavingFallback(false);
@@ -170,42 +185,57 @@ export const StorageSettings: React.FC<{
         }
       />
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 flex flex-col gap-4" style={{ backgroundColor: 'var(--theme-bg-surface)' }}>
-        {drive && (
+        {(drive || mega) && (
           <Card>
             <CardTitle title="Where chat files are saved" subtitle="Files and media shared in channels, threads and DMs" />
-            <SettingRow
-              icon={<HardDrive size={18} />}
-              title={drive.connected ? 'Google Drive' : 'Google Drive is not connected'}
-              subtitle={
-                drive.connected
-                  ? `New chat uploads are saved to ${drive.email || 'the connected Google Drive'}`
-                  : 'Admins can connect it from Organization Control → Media'
-              }
-            />
-            <SettingRow
-              icon={<Paperclip size={18} />}
-              title="When Google Drive isn't available"
-              subtitle="Not connected, or its Google sign-in has expired"
-              action={
-                drive.canManage ? (
-                  <select
-                    aria-label="When Google Drive isn't available"
-                    value={drive.chatStorageFallback}
-                    disabled={savingFallback}
-                    onChange={(e) => changeFallback(e.target.value as 'server' | 'block')}
-                    className="h-9 px-3 rounded-[10px] border text-sm font-semibold cursor-pointer disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--theme-bg-app)', borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
-                  >
-                    <option value="server">Save on the Orbit server</option>
-                    <option value="block">Block uploads</option>
-                  </select>
-                ) : (
-                  <span className="text-sm font-semibold shrink-0" style={{ color: 'var(--theme-text)' }}>
-                    {drive.chatStorageFallback === 'block' ? 'Uploads blocked' : 'Saved on the Orbit server'}
-                  </span>
-                )
-              }
-            />
+            {mega && (
+              <SettingRow
+                icon={<Cloud size={18} />}
+                title={mega.attached ? `MEGA · ${describeMega(mega).title}` : 'MEGA is not attached'}
+                subtitle={
+                  mega.attached ? describeMega(mega).detail : 'Admins can attach it from Organization Control → MEGA Storage'
+                }
+              />
+            )}
+            {drive && (
+              <SettingRow
+                icon={<HardDrive size={18} />}
+                title={drive.connected ? 'Google Drive' : 'Google Drive is not connected'}
+                subtitle={
+                  mega?.attached
+                    ? 'Not used for chat files while MEGA is attached (project media still uses it)'
+                    : drive.connected
+                      ? `New chat uploads are saved to ${drive.email || 'the connected Google Drive'}`
+                      : 'Admins can connect it from Organization Control → Media'
+                }
+              />
+            )}
+            {fallback && (
+              <SettingRow
+                icon={<Paperclip size={18} />}
+                title="When cloud storage isn't available"
+                subtitle="Nothing attached or connected, or its sign-in has ended"
+                action={
+                  fallback.canManage ? (
+                    <select
+                      aria-label="When cloud storage isn't available"
+                      value={fallback.value}
+                      disabled={savingFallback}
+                      onChange={(e) => changeFallback(e.target.value as 'server' | 'block')}
+                      className="h-9 px-3 rounded-[10px] border text-sm font-semibold cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--theme-bg-app)', borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
+                    >
+                      <option value="server">Save on the Orbit server</option>
+                      <option value="block">Block uploads</option>
+                    </select>
+                  ) : (
+                    <span className="text-sm font-semibold shrink-0" style={{ color: 'var(--theme-text)' }}>
+                      {fallback.value === 'block' ? 'Uploads blocked' : 'Saved on the Orbit server'}
+                    </span>
+                  )
+                }
+              />
+            )}
           </Card>
         )}
 

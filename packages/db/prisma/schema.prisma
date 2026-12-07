@@ -186,6 +186,7 @@ model Workspace {
   canvases    Canvas[]
   recordings  Recording[]
   googleConnection GoogleConnection?
+  megaConnection   MegaConnection?
 
   @@index([slug])
   @@index([ownerId])
@@ -219,6 +220,8 @@ model Channel {
   isAnonymous Boolean     @default(false)
   // Google Drive folder ("Orbit Chat Uploads/<channel>") this channel's chat files are saved in; made on first upload.
   driveFolderId String?
+  // MEGA folder ("Orbit Chat Uploads/<channel>") for the same, when the workspace stores chat files in MEGA.
+  megaFolderId  String?
   whiteboardData Json?
   createdById String
   createdAt   DateTime    @default(now())
@@ -768,6 +771,21 @@ model GoogleConnection {
   // Drive folder that new project folders are created in. null = GOOGLE_DRIVE_ROOT_FOLDER_IDS, else My Drive.
   rootFolderId String?
   // "Orbit Chat Uploads" folder (inside the root folder) that chat attachments are saved in; created on first upload.
+  chatFolderId String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+// The MEGA account a workspace admin attached. While attached, the workspace's chat files are saved in it.
+// Only a login session is kept (never the password), sealed with a server key: see services/megaAuth.ts.
+model MegaConnection {
+  id           String    @id @default(uuid())
+  workspaceId  String    @unique
+  email        String
+  session      String    // sealed MEGA session (sid + account keys)
+  // "Orbit Chat Uploads" folder node that channel folders are created in; created on first upload.
   chatFolderId String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt

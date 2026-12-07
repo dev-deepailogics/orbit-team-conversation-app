@@ -18,7 +18,9 @@ import {
 } from "../services/systemBot.js";
 import { handleMessageMentions } from "../services/mentionService.js";
 import { renameChannelFolder } from "../services/driveFolders.js";
+import { renameMegaChannelFolder } from "../services/megaStorage.js";
 import { unreadMessageSql } from "../services/unread.js";
+import { deleteUnusedFiles, fileKeyFromUrl } from "../services/storedFiles.js";
 import {
   generateRandomPersona,
   getOrCreateAnonProfile,
@@ -1197,6 +1199,9 @@ export const channelRoutes: FastifyPluginAsync = async (
             "Could not rename the channel's Google Drive folder",
           ),
         );
+        renameMegaChannelFolder(updated).catch((err) =>
+          fastify.log.warn(err, "Could not rename the channel's MEGA folder"),
+        );
       }
 
       return reply.send(sanitizeChannelForViewer(updated, userId));
@@ -1239,9 +1244,22 @@ export const channelRoutes: FastifyPluginAsync = async (
           .send({ error: "You do not have permission to delete this channel" });
       }
 
-      await prisma.channel.delete({
-        where: { id: channelId },
-      });
+      // The channel's messages, attachments and recordings go with it (cascade). Unsent uploads would only be unlinked
+      // (SetNull), so they are removed too; then the stored files nothing else uses (a forwarded copy keeps its file).
+      const [files, recordings] = await Promise.all([
+        prisma.attachment.findMany({ where: { channelId }, select: { fileKey: true } }),
+        prisma.recording.findMany({ where: { channelId }, select: { thumbnailUrl: true } }),
+      ]);
+      await prisma.$transaction([
+        prisma.attachment.deleteMany({ where: { channelId, messageId: null } }),
+        prisma.channel.delete({ where: { id: channelId } }),
+      ]);
+      deleteUnusedFiles([
+        ...files.map((f) => f.fileKey),
+        ...recordings.map((r) => fileKeyFromUrl(r.thumbnailUrl)),
+      ]).catch((err) =>
+        fastify.log.error(err, "Could not delete the files of a deleted channel"),
+      );
       audit(request, {
         action: "channel.delete",
         actorId: userId,

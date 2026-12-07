@@ -6,6 +6,7 @@ import { RECORDING_LIMITS, RecordingViewedEvent, RecordingViewers, SOCKET_EVENTS
 import { Readable } from 'stream';
 import { storageDriver, StorageBlockedError } from '../services/storage.js';
 import { verifyWorkspaceMember, verifyChannelAccess, canUserAccessChannel, visibleChannelsWhere } from '../utils/security.js';
+import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
 
 const RECORDING_INCLUDE = {
   attachment: true,
@@ -57,9 +58,6 @@ const visibleTo = (userId: string): Prisma.RecordingWhereInput => ({
 });
 
 const baseMimeType = (mime?: string | null) => (mime || '').split(';')[0].trim().toLowerCase();
-const fileKeyFromUrl = (url?: string | null) =>
-  url?.startsWith('/api/files/download/') ? decodeURIComponent(url.slice('/api/files/download/'.length)) : null;
-
 export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   /**
    * Realtime fan-out. Private/DM recordings go only to their channel room; only workspace-wide and
@@ -493,11 +491,8 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       prisma.recording.update({ where: { id: recordingId }, data: { isDeleted: true } }),
       prisma.attachment.update({ where: { id: recording.attachmentId }, data: { isDeleted: true } }),
     ]);
-    const thumbKey = fileKeyFromUrl(recording.thumbnailUrl);
-    await Promise.all([
-      storageDriver.deleteFile(recording.attachment.fileKey),
-      thumbKey ? storageDriver.deleteFile(thumbKey) : Promise.resolve(false),
-    ]);
+    // A forwarded copy of the clip keeps using the same stored video, so only what nothing else uses is deleted.
+    await deleteUnusedFiles([recording.attachment.fileKey, fileKeyFromUrl(recording.thumbnailUrl)]);
 
     if (fastify.io) {
       // Ids only, so it is safe to announce workspace-wide.

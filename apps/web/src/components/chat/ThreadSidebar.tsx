@@ -6,6 +6,7 @@ import { Message, UserProfile, Channel } from '@orbit/types';
 import { X, Send, CornerUpLeft, Smile, SmilePlus, Type, Paperclip, FileText, Loader2, Pencil, Trash2, ChevronDown, ListChecks } from '@/components/ui/icons';
 import { addTodoFromMessage } from '../../lib/todos';
 import { api } from '../../lib/api';
+import { discardStagedUpload } from '../../lib/stagedUploads';
 import { useAnonStore } from '../../stores/anonStore';
 import { loadDraft, saveDraft, clearDraft } from '../../lib/drafts';
 import { useChatStore } from '../../stores/chatStore';
@@ -1080,7 +1081,10 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                   <span className="text-[10px] text-[var(--theme-text-muted)]">({formatFileSize(file.fileSize)})</span>
                   <button
                     type="button"
-                    onClick={() => setThreadAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => {
+                      discardStagedUpload(file);
+                      setThreadAttachments((prev) => prev.filter((_, i) => i !== idx));
+                    }}
                     className="text-[var(--theme-text-muted)] hover:text-red-400 ml-1"
                   >
                     <X size={12} />

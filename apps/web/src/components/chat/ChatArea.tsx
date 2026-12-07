@@ -52,6 +52,7 @@ import {
 } from "./ChannelSidePanel";
 
 import { api } from "../../lib/api";
+import { discardStagedUpload } from "../../lib/stagedUploads";
 import { getSocket } from "../../lib/socket";
 import { loadDraft, saveDraft, clearDraft } from "../../lib/drafts";
 import { useChatStore } from "../../stores/chatStore";
@@ -222,6 +223,8 @@ const BannerTip: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   </span>
 );
 
+const NO_ATTACHMENTS: any[] = [];
+
 export const ChatArea: React.FC<ChatAreaProps> = ({
   channel,
   messages,
@@ -273,7 +276,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     "🎉",
     "🚀",
   ]);
-  const [attachments, setAttachments] = useState<any[]>([]);
+  // Files waiting to be sent, kept per channel like text drafts, so switching channels never carries them along.
+  const [attachmentsByChannel, setAttachmentsByChannel] = useState<Record<string, any[]>>({});
+  const attachments = attachmentsByChannel[channel.id] ?? NO_ATTACHMENTS;
+  const updateAttachments = useCallback((channelId: string, update: (current: any[]) => any[]) => {
+    setAttachmentsByChannel((all) => {
+      const next = update(all[channelId] ?? NO_ATTACHMENTS);
+      if (next.length > 0) return { ...all, [channelId]: next };
+      const { [channelId]: _cleared, ...rest } = all;
+      return rest;
+    });
+  }, []);
   const [isUploading, setIsUploading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showFormatting, setShowFormatting] = useState(false);
@@ -623,6 +636,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
     if (sendingRef.current) return;
     sendingRef.current = true;
+    const sentChannelId = channel.id;
     const sentAttachments = attachments;
     const sentReplyTo = replyingToMessage;
     // Clear input immediately so a second Enter can't resend
@@ -632,7 +646,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     // Stop the typing indicator for everyone now, not after the request finishes
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     getSocket().emit("typing:stop", { channelId: channel.id });
-    setAttachments([]);
+    updateAttachments(sentChannelId, () => NO_ATTACHMENTS);
     setReplyingToMessage(null);
 
     try {
@@ -650,7 +664,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       socket.emit("typing:stop", { channelId: channel.id });
     } catch (err) {
       console.error("Failed to send message", err);
-      setAttachments(sentAttachments);
+      // Put them back in front of anything attached while it was sending.
+      updateAttachments(sentChannelId, (current) => [...sentAttachments, ...current]);
       setReplyingToMessage(sentReplyTo);
       // Put the unsent text back (unless the user already started a new one) so a failed send isn't lost
       if (!editorRef.current?.getText()) {
@@ -668,6 +683,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     filesToUpload: File[],
     shouldCompress: boolean,
   ) => {
+    // Every file goes to the channel the upload started in, even if the user switches channels meanwhile.
+    const { id: channelId, workspaceId } = channel;
     setIsUploading(true);
     if (shouldCompress) {
       setIsCompressing(true);
@@ -686,15 +703,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         }
 
         const formData = new FormData();
-        formData.append("workspaceId", channel.workspaceId);
-        formData.append("channelId", channel.id);
+        formData.append("workspaceId", workspaceId);
+        formData.append("channelId", channelId);
         formData.append("file", file);
 
-        const url = `/api/files/upload?workspaceId=${encodeURIComponent(channel.workspaceId)}&channelId=${encodeURIComponent(channel.id)}`;
+        const url = `/api/files/upload?workspaceId=${encodeURIComponent(workspaceId)}&channelId=${encodeURIComponent(channelId)}`;
         const res = await api.post(url, formData, {
           headers: { "Content-Type": "multipart/form-data" },
         });
-        setAttachments((prev) => [...prev, res.data]);
+        updateAttachments(channelId, (current) => [...current, res.data]);
       }
     } catch (err: any) {
       alert(err.response?.data?.error || "File upload failed");
@@ -2552,11 +2569,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() =>
-                                setAttachments(
-                                  attachments.filter((_, i) => i !== idx),
-                                )
-                              }
+                              onClick={() => {
+                                discardStagedUpload(att);
+                                updateAttachments(channel.id, (current) =>
+                                  current.filter((_, i) => i !== idx),
+                                );
+                              }}
                               title="Remove attachment"
                               className="text-[var(--theme-text-muted)] hover:text-red-400 p-0.5 rounded transition"
                             >

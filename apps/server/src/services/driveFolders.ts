@@ -103,7 +103,7 @@ async function ensureChatRootFolder(workspaceId: string, ws: WorkspaceDrive): Pr
 }
 
 /** Folder name for a channel: its name, or the people in it for DMs (whose internal names are ids). */
-async function channelFolderName(channel: { id: string; name: string; type: string }): Promise<string> {
+export async function channelFolderName(channel: { id: string; name: string; type: string }): Promise<string> {
   if (channel.type !== 'DIRECT' && channel.type !== 'GROUP_DIRECT') return channel.name;
   const members = await prisma.channelMember.findMany({
     where: { channelId: channel.id },
