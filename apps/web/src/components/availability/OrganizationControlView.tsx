@@ -89,6 +89,7 @@ import { ReportsView } from "./ReportsView";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { MediaManagementView } from "../media/MediaManagementView";
+import { tint } from "../settings/ui";
 
 export const OrganizationControlView: React.FC<
   OrganizationControlViewProps
@@ -105,10 +106,6 @@ export const OrganizationControlView: React.FC<
 }) => {
   const timeFormat = useTimeFormat();
   const fmtTime = (d: string | number | Date) => formatMessageTime(d, timeFormat);
-
-  // Media Management (Google Drive) is switched off for now: its API routes are not registered on the server.
-  // Flip this and re-register driveRoutes in apps/server/src/index.ts to bring it back.
-  const MEDIA_MANAGEMENT_ENABLED = false;
 
   // Navigation: Toggle between Org Control overview, Employee Status page, User Availability page, View Projects page, & Media Management page
   const [showUserAvailabilityPage, setShowUserAvailabilityPage] =
@@ -149,7 +146,7 @@ export const OrganizationControlView: React.FC<
       setShowEmployeeStatusPage(subview === "employee-status");
       setShowProjectsPage(subview === "projects");
       setShowReportsPage(subview === "reports");
-      setShowMediaManagementPage(MEDIA_MANAGEMENT_ENABLED && subview === "media");
+      setShowMediaManagementPage(subview === "media");
     }
   };
 
@@ -448,16 +445,14 @@ export const OrganizationControlView: React.FC<
     );
   }
 
-  if (MEDIA_MANAGEMENT_ENABLED && showMediaManagementPage) {
+  if (showMediaManagementPage) {
     return (
       <MediaManagementView
         workspace={workspace}
-        currentUser={currentUser}
         onBackToOrganizationControl={() => {
           setShowMediaManagementPage(false);
           updateUrlParam();
         }}
-        onOpenProjectBoard={onOpenProjectBoard}
       />
     );
   }
@@ -900,14 +895,13 @@ export const OrganizationControlView: React.FC<
               </div>
             </div>
 
-            {/* 6. Media Management (Google Drive) */}
-            {MEDIA_MANAGEMENT_ENABLED && (
+            {/* 6. Media Management: which storage each channel's files go to (server, Google Drive, MEGA S4) */}
             <div
               onClick={() => {
                 setShowMediaManagementPage(true);
                 updateUrlParam("media");
               }}
-              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:border-blue-500/80 hover:shadow-md"
+              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:shadow-md hover:border-[var(--theme-primary)]"
               style={{
                 backgroundColor: "var(--theme-bg-surface)",
                 borderColor: "var(--theme-border)",
@@ -916,15 +910,29 @@ export const OrganizationControlView: React.FC<
               <div>
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/15 border border-blue-400/30 flex items-center justify-center text-blue-700 dark:text-blue-400">
+                    <div
+                      className="w-10 h-10 rounded-xl border flex items-center justify-center"
+                      style={{
+                        backgroundColor: tint("var(--theme-primary)"),
+                        borderColor: tint("var(--theme-primary)", 30),
+                        color: "var(--theme-primary)",
+                      }}
+                    >
                       <HardDrive size={19} />
                     </div>
                     <div>
                       <h3 className="text-sm font-bold text-[var(--theme-text)]">
                         Media Management
                       </h3>
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 inline-block mt-0.5">
-                        Google Drive Sync
+                      <span
+                        className="text-[11px] font-medium px-2 py-0.5 rounded-full border inline-block mt-0.5"
+                        style={{
+                          backgroundColor: tint("var(--theme-primary)"),
+                          borderColor: tint("var(--theme-primary)", 30),
+                          color: "var(--theme-primary)",
+                        }}
+                      >
+                        Server · Drive · MEGA
                       </span>
                     </div>
                   </div>
@@ -937,12 +945,11 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Manage project media folders, upload large assets via 16MB
-                  direct chunked streams, and share viewer links.
+                  Choose where each channel&apos;s files are stored: this
+                  server, Google Drive or MEGA S4.
                 </p>
               </div>
             </div>
-            )}
 
             {/* 7. Reports (guests have none) */}
             {myRole !== "GUEST" && (

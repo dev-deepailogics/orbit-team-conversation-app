@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Attachment, UserProfile } from '@orbit/types';
+import { Attachment } from '@orbit/types';
 import {
   FileText,
   FileCode,
@@ -10,7 +10,6 @@ import {
   Film,
   Music,
   Download,
-  Trash2,
   ExternalLink,
   X,
   ZoomIn,
@@ -19,7 +18,6 @@ import {
   File,
   PriorityUp,
 } from '@/components/ui/icons';
-import { api } from '../../lib/api';
 
 const fileTypeLabel = (fileName: string, category: string) => {
   const ext = fileName.includes('.') ? fileName.split('.').pop()!.toUpperCase() : '';
@@ -28,8 +26,6 @@ const fileTypeLabel = (fileName: string, category: string) => {
 
 interface FileAttachmentListProps {
   attachments?: Attachment[];
-  currentUser?: UserProfile | null;
-  onFileDeleted?: (fileId: string) => void;
   isThreadView?: boolean;
 }
 
@@ -103,12 +99,9 @@ export function getFileCategory(
 
 export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
   attachments,
-  currentUser,
-  onFileDeleted,
 }) => {
   const [lightboxImage, setLightboxImage] = useState<Attachment | null>(null);
   const [zoomLevel, setZoomLevel] = useState<number>(1);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
@@ -123,27 +116,6 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
   const nonImages = activeAttachments.filter(
     (a) => getFileCategory(a.fileType, a.fileName) !== 'image' || failedImageIds[a.id]
   );
-
-  const handleDeleteFile = async (e: React.MouseEvent, file: Attachment) => {
-    e.stopPropagation();
-    e.preventDefault();
-
-    if (!confirm(`Are you sure you want to delete "${file.fileName}" from the server?`)) {
-      return;
-    }
-
-    try {
-      setDeletingId(file.id);
-      await api.delete(`/api/files/${file.id}`);
-      if (onFileDeleted) {
-        onFileDeleted(file.id);
-      }
-    } catch (err: any) {
-      alert(err.response?.data?.error || 'Failed to delete file');
-    } finally {
-      setDeletingId(null);
-    }
-  };
 
   const getFullFileUrl = (url: string) => {
     if (!url) return '';
@@ -305,15 +277,6 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                   >
                     <Download size={14} />
                   </a>
-                  {(currentUser?.id === media.uploaderId || !media.uploaderId) && (
-                    <button
-                      onClick={(e) => handleDeleteFile(e, media)}
-                      title="Delete file"
-                      className="p-1.5 text-red-600 dark:text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-lg transition"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
                 </div>
               </div>
 
@@ -382,17 +345,6 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                 >
                   <Download size={14} />
                 </a>
-                {(currentUser?.id === file.uploaderId || !file.uploaderId) && (
-                  <button
-                    onClick={(e) => handleDeleteFile(e, file)}
-                    disabled={deletingId === file.id}
-                    title="Delete file from server"
-                    className="p-1 rounded-md transition opacity-0 group-hover:opacity-100 hover:bg-[var(--theme-fill-hover)] hover:text-[#DC2626]"
-                    style={{ color: 'var(--theme-text-muted)' }}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                )}
                 <a
                   href={getFullFileUrl(file.fileUrl)}
                   target="_blank"

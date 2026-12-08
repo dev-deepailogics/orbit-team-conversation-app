@@ -32,7 +32,8 @@ passwords, tokens or message content.
 | Workspace | `workspace.join`, `workspace.member_add`, `workspace.member_remove`, `workspace.member_role_change`, `workspace.update`, `workspace.settings_update` |
 | Channels and messages | `channel.delete`, `message.delete` (author or admin) |
 | Bots and integrations | `bot.create`, `bot.update`, `webhook.create` |
-| Files and recordings | `file.upload`, `file.download` (success and denied), `file.delete`, `recording.delete` |
+| Files and recordings | `file.upload`, `file.download` (success and denied), `file.delete`, `file.discard_unsent` (removed from the message box before sending), `recording.delete` |
+| Storage | `storage.connect` (a workspace's own MEGA S4 account; success and failure with reason), `storage.disconnect`, `storage.drive_connect` / `storage.drive_disconnect` (a workspace's own Google Drive), `storage.channel_move` (Media Management: a channel's files go to the server, Google Drive or MEGA S4) |
 | Sharing | `document.share_add`, `document.share_remove`, `document.sharing_settings_change`, `drive.file_share_change` |
 
 ## Configuration

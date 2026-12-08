@@ -5,6 +5,7 @@ import { z } from "zod";
 import { audit } from "../services/audit.js";
 import { emitToPublicChannel, workspaceGuestsRoom } from "../services/permissions.js";
 import { applyAttachments, prepareAttachments } from "../services/attachments.js";
+import { deleteUnusedFiles, fileKeyFromUrl } from "../services/storedFiles.js";
 import {
   ACTIVITY_CHANNEL,
   postActivity,
@@ -1178,9 +1179,20 @@ export const channelRoutes: FastifyPluginAsync = async (
           .send({ error: "You do not have permission to delete this channel" });
       }
 
-      await prisma.channel.delete({
-        where: { id: channelId },
-      });
+      // The channel's messages, attachments and recordings go with it (cascade). Unsent uploads would only be unlinked
+      // (SetNull), so they are removed too; then the stored files nothing else uses (a forwarded copy keeps its file).
+      const [files, recordings] = await Promise.all([
+        prisma.attachment.findMany({ where: { channelId }, select: { fileKey: true } }),
+        prisma.recording.findMany({ where: { channelId }, select: { thumbnailUrl: true } }),
+      ]);
+      await prisma.$transaction([
+        prisma.attachment.deleteMany({ where: { channelId, messageId: null } }),
+        prisma.channel.delete({ where: { id: channelId } }),
+      ]);
+      deleteUnusedFiles([
+        ...files.map((f) => f.fileKey),
+        ...recordings.map((r) => fileKeyFromUrl(r.thumbnailUrl)),
+      ]).catch((err) => fastify.log.error(err, "Could not delete the files of a deleted channel"));
       audit(request, { action: 'channel.delete', actorId: userId, workspaceId: channel.workspaceId, targetType: 'channel', targetId: channelId, metadata: { name: channel.name, type: channel.type } });
 
       if (fastify.io) {
