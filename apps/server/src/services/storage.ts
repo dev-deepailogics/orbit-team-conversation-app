@@ -1,6 +1,10 @@
 import path from 'path';
 import fs from 'fs';
 import { pipeline } from 'stream/promises';
+import { S3StorageDriver, isS3Key } from './s3Storage.js';
+import { DriveStorageDriver, isDriveKey } from './driveStorage.js';
+import { uploadTarget } from './workspaceStorage.js';
+export { StorageUnavailableError } from './s3Storage.js';
 
 export interface StorageDriver {
   providerName: string;
@@ -147,8 +151,30 @@ export class LocalStorageDriver implements StorageDriver {
   }
 }
 
-// Default storage driver instance (Local by default, easily swapped with Firebase/S3)
-export const storageDriver: StorageDriver = new LocalStorageDriver();
+const local = new LocalStorageDriver();
+export const objectStorage = new S3StorageDriver();
+export const driveStorage = new DriveStorageDriver();
+
+/**
+ * The storage every route uses. A new upload goes where an admin put its channel on the Media Management board: MEGA S4
+ * (the workspace's own bucket, else the shared one; s3Storage.ts), Google Drive (the workspace's own; driveStorage.ts),
+ * or this server. When the chosen one isn't connected the file is kept on the server; when it is connected but fails,
+ * the upload is refused (never stored somewhere else). Uploads with no channel stay on the server. Reads and deletes
+ * follow the file's key, so moving a channel never breaks the files it already has.
+ */
+export const storageDriver: StorageDriver = {
+  providerName: 'AUTO',
+  uploadFile: async (params) => {
+    const target = await uploadTarget(params.workspaceId, params.channelId);
+    const stored =
+      target === 'mega' ? await objectStorage.uploadFile(params) : target === 'drive' ? await driveStorage.uploadFile(params) : null;
+    return stored ?? local.uploadFile(params);
+  },
+  deleteFile: (fileKey) => driverOf(fileKey).deleteFile(fileKey),
+  getFileStream: (fileKey, options) => driverOf(fileKey).getFileStream(fileKey, options),
+};
+
+const driverOf = (fileKey: string) => (isS3Key(fileKey) ? objectStorage : isDriveKey(fileKey) ? driveStorage : local);
 
 /**
  * Classify file types into readable storage categories

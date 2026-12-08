@@ -11,6 +11,7 @@ import {
 import { resolveRequesterId } from '../services/fileAccess.js';
 import { audit } from '../services/audit.js';
 import { projectAccessError } from './projects.js';
+import { finishDriveCallback } from './objectStorage.js';
 
 function escapeDriveQueryValue(value: string) {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -94,7 +95,6 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const url = oauth2Client.generateAuthUrl({
       access_type: 'offline',
       prompt: 'consent',
-      login_hint: 'affansidd1030@gmail.com',
       scope: ['https://www.googleapis.com/auth/drive'],
     });
 
@@ -103,6 +103,8 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
   // GET /api/google/callback - Exchange code for tokens
   fastify.get('/google/callback', async (request, reply) => {
+    // A workspace connecting its own Drive for channel files (Media Management) carries a sealed state.
+    if ((request.query as { state?: string }).state) return finishDriveCallback(request, reply);
     const { code } = request.query as { code?: string };
 
     if (!code) {
@@ -118,12 +120,12 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       const { google } = await import('googleapis');
       const drive = google.drive({ version: 'v3', auth: oauth2Client });
 
-      // Verify email matches affansidd1030@gmail.com
+      // Any Google account may connect, unless GOOGLE_DRIVE_ACCOUNT_EMAIL limits it to one.
       const about = await drive.about.get({ fields: 'user(emailAddress)' });
       const authedEmail = about.data.user?.emailAddress?.toLowerCase();
-      const requiredEmail = (process.env.GOOGLE_DRIVE_ACCOUNT_EMAIL || 'affansidd1030@gmail.com').toLowerCase();
+      const requiredEmail = process.env.GOOGLE_DRIVE_ACCOUNT_EMAIL?.trim().toLowerCase();
 
-      if (authedEmail && authedEmail !== requiredEmail) {
+      if (requiredEmail && authedEmail && authedEmail !== requiredEmail) {
         return reply.status(403).send({
           error: `Invalid Google Account. Please sign in with ${requiredEmail} (attempted with ${authedEmail}).`,
         });

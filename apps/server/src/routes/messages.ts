@@ -10,6 +10,7 @@ import { handleMessageMentions } from '../services/mentionService.js';
 import { emitPerViewer, getOrCreateAnonProfile, sanitizeMessageForViewer } from '../services/anonymousService.js';
 import { ACTIVITY_CHANNEL, postActivity } from '../services/systemBot.js';
 import { castPollVote, pollInclude, PollVoteError, toPollView } from '../services/pollService.js';
+import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
 
 export const MIN_SEARCH_LENGTH = 3;
 
@@ -716,11 +717,20 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       },
     });
 
-    // Also mark attachments as deleted
-    await prisma.attachment.updateMany({
-      where: { messageId },
-      data: { isDeleted: true },
+    // Its attachments (and any recording posted with it) go too, then the stored files nothing else uses.
+    const attachmentIds = updated.attachments.map((a) => a.id);
+    const recordings = await prisma.recording.findMany({
+      where: { attachmentId: { in: attachmentIds }, isDeleted: false },
+      select: { thumbnailUrl: true },
     });
+    await prisma.$transaction([
+      prisma.attachment.updateMany({ where: { messageId }, data: { isDeleted: true } }),
+      prisma.recording.updateMany({ where: { attachmentId: { in: attachmentIds } }, data: { isDeleted: true } }),
+    ]);
+    deleteUnusedFiles([
+      ...updated.attachments.map((a) => a.fileKey),
+      ...recordings.map((r) => fileKeyFromUrl(r.thumbnailUrl)),
+    ]).catch((err) => fastify.log.error(err, 'Could not delete the files of a deleted message'));
 
     const isAnon = access.channel.isAnonymous;
     const sanitizedUpdated = sanitizeMessageForViewer(updated, userId, isAnon);

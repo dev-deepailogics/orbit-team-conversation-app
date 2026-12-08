@@ -42,8 +42,12 @@ import { avatarRoutes } from "./routes/avatar.js";
 import { todoRoutes } from "./routes/todos.js";
 import { registerPushMiddleware } from "./services/pushService.js";
 import { initFileSession } from "./services/fileAccess.js";
+import { driveRoutes } from "./routes/drive.js";
 import { audit, pruneAuditLogs } from "./services/audit.js";
 import { cleanupStagedUploads } from "./services/stagedUploads.js";
+import { s3Config } from "./services/s3Storage.js";
+import { initSecretBox } from "./services/secretBox.js";
+import { objectStorageRoutes } from "./routes/objectStorage.js";
 
 import { setupSocketServer } from "./socket/index.js";
 
@@ -97,6 +101,7 @@ function resolveJwtSecret(): string {
 
 const JWT_SECRET = resolveJwtSecret();
 initFileSession(JWT_SECRET);
+initSecretBox(JWT_SECRET);
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
 // No default Redis credentials in production: the URL must be supplied. The local-development default matches
@@ -326,6 +331,8 @@ async function bootstrap() {
   await fastify.register(projectRoutes, { prefix: "/api/projects" });
   await fastify.register(pushRoutes, { prefix: "/api/push" });
   await fastify.register(availabilityRoutes, { prefix: "/api/availability" });
+  await fastify.register(driveRoutes, { prefix: "/api" });
+  await fastify.register(objectStorageRoutes, { prefix: "/api/storage" });
   await fastify.register(reportRoutes, { prefix: "/api/reports" });
   await fastify.register(canvasRoutes, { prefix: "/api/canvases" });
   await fastify.register(documentRoutes, { prefix: "/api/documents" });
@@ -360,6 +367,12 @@ async function bootstrap() {
     // Remove uploads that were never sent (see services/stagedUploads.ts): at start-up and every 6 hours.
     void cleanupStagedUploads();
     setInterval(() => void cleanupStagedUploads(), 6 * 60 * 60 * 1000);
+
+    console.log(
+      s3Config()
+        ? `☁️  File storage: shared object storage bucket "${process.env.S3_BUCKET}" (workspaces may connect their own)`
+        : "💾 File storage: this server's disk (workspaces may connect their own MEGA S4)",
+    );
   } catch (err) {
     fastify.log.error(err);
     process.exit(1);
