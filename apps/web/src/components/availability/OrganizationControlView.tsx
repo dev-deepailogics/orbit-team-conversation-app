@@ -119,7 +119,7 @@ export const OrganizationControlView: React.FC<
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
     useState<string>("");
 
-  // Synchronize subview with URL query parameter
+  // Synchronize subview with URL query parameter: each sub-page is its own history entry, so Back returns to the overview
   const updateUrlParam = (subview?: string) => {
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -129,7 +129,7 @@ export const OrganizationControlView: React.FC<
       } else {
         url.searchParams.delete("subview");
       }
-      window.history.replaceState(null, "", url.toString());
+      if (url.toString() !== window.location.href) window.history.pushState(null, "", url.toString());
     }
   };
 

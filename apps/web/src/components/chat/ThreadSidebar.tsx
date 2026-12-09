@@ -22,6 +22,9 @@ import { CompressFileConfirmModal } from './CompressFileConfirmModal';
 import { compressFile } from '../../lib/compression';
 import { useTimeFormat, formatMessageTime } from '../../lib/timeFormat';
 import { MessageChangeNote } from './MessageChangeNote';
+import { MessageRowsSkeleton } from './MessageRowsSkeleton';
+import { PendingMessageRow } from './PendingMessageRow';
+import { sendMessage } from '../../lib/outbox';
 import { useResizableSidebar, ResizableSidebarOptions } from '../layout/useResizableSidebar';
 
 // Shared by the panel and its loading skeleton so both open at the width the user last dragged it to
@@ -48,25 +51,6 @@ const ThreadHeader: React.FC<{ onClose: () => void }> = ({ onClose }) => (
   </div>
 );
 
-const SkeletonBar: React.FC<{ className: string }> = ({ className }) => (
-  <span className={`block rounded ${className}`} style={{ backgroundColor: 'var(--theme-border)' }} />
-);
-
-/** Placeholder message rows while a thread loads. */
-const MessageRowsSkeleton: React.FC<{ rows: number }> = ({ rows }) => (
-  <div className="space-y-4 animate-pulse" aria-hidden="true">
-    {Array.from({ length: rows }, (_, i) => (
-      <div key={i} className="flex gap-3 p-2">
-        <SkeletonBar className="w-8 h-8 rounded-lg shrink-0" />
-        <div className="flex-1 space-y-2 pt-0.5">
-          <SkeletonBar className="h-3 w-28" />
-          <SkeletonBar className={`h-3 ${i % 2 ? 'w-1/2' : 'w-4/5'}`} />
-        </div>
-      </div>
-    ))}
-  </div>
-);
-
 /** The whole panel as a skeleton, for a thread opened by id whose parent message hasn't loaded yet. */
 export const ThreadSidebarSkeleton: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const sidebar = useResizableSidebar(THREAD_SIDEBAR_SIZE);
@@ -88,7 +72,6 @@ interface ThreadSidebarProps {
   replies: Message[];
   currentUser: UserProfile | null;
   onClose: () => void;
-  onReplyAdded: (reply: Message) => void;
   members?: any[];
   onSelectUserDM?: (user: UserProfile) => void;
   onSelectChannel?: (channel: Channel) => void;
@@ -105,7 +88,6 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   replies,
   currentUser,
   onClose,
-  onReplyAdded,
   members,
   onSelectUserDM,
   onSelectChannel,
@@ -127,7 +109,6 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   }, [initialDraft, draftScope]);
   const sidebar = useResizableSidebar(THREAD_SIDEBAR_SIZE);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [threadAttachments, setThreadAttachments] = useState<any[]>([]);
   const [isUploading, setIsUploading] = useState(false);
   const [activeEmojiMessageId, setActiveEmojiMessageId] = useState<string | null>(null);
@@ -206,6 +187,23 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   const isParentAnon = !!parentMessage.isAnonymous;
   // The parent's reply count covers replies that haven't been loaded yet; never show fewer than are on screen
   const totalReplies = Math.max(parentMessage.replyCount ?? 0, replies.length);
+
+  // Replies sent here that the server hasn't confirmed yet (shown after the list as "sending" / "not sent")
+  const pendingMessages = useChatStore((s) => s.pendingMessages);
+  const pendingReplies = useMemo(
+    () => pendingMessages.filter((p) => p.parentMessageId === parentMessage.id),
+    [pendingMessages, parentMessage.id],
+  );
+  const myAnonProfile = useChatStore((s) =>
+    s.currentChannel?.id === parentMessage.channelId ? s.currentChannel.myAnonProfile : null,
+  );
+  const pendingAuthor = useMemo(
+    () =>
+      isParentAnon
+        ? { name: myAnonProfile?.anonName || 'Anonymous', anonEmoji: myAnonProfile?.anonEmoji || '🎭' }
+        : { name: currentUser?.displayName || 'You', avatarUrl: currentUser?.avatarUrl },
+    [isParentAnon, myAnonProfile, currentUser?.displayName, currentUser?.avatarUrl],
+  );
 
   const mentionUsers = React.useMemo(() => {
     if (isParentAnon) return [];
@@ -400,30 +398,26 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
     setShowCompressModal(true);
   };
 
-  const handleSendReply = async (e?: React.FormEvent) => {
+  const handleSendReply = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const rawMarkdown = editorRef.current?.getMarkdown() || content.trim();
-    if ((!rawMarkdown.trim() && threadAttachments.length === 0) || isSubmitting || isUploading) return;
+    if ((!rawMarkdown.trim() && threadAttachments.length === 0) || isUploading) return;
 
-    setIsSubmitting(true);
-    try {
-      const res = await api.post(`/api/messages/${parentMessage.id}/replies`, {
-        content: rawMarkdown.trim(),
-        quotedMessageId: replyingToMessage?.id,
-        attachments: threadAttachments,
-      });
-      onReplyAdded(res.data);
-      editorRef.current?.clear();
-      setContent('');
-      if (currentUser) clearDraft(currentUser.id, draftScope);
-      setThreadAttachments([]);
-      setReplyingToMessage(null);
-      setShowComposerEmoji(false);
-    } catch (err) {
-      console.error('Failed to post reply', err);
-    } finally {
-      setIsSubmitting(false);
-    }
+    // Shown in the thread at once as "sending" (retry if it fails), so the composer is free straight away
+    sendMessage({
+      channelId: parentMessage.channelId,
+      parentMessageId: parentMessage.id,
+      content: rawMarkdown.trim(),
+      attachments: threadAttachments,
+      quotedMessage: replyingToMessage,
+    });
+    editorRef.current?.clear();
+    setContent('');
+    if (currentUser) clearDraft(currentUser.id, draftScope);
+    setThreadAttachments([]);
+    setReplyingToMessage(null);
+    setShowComposerEmoji(false);
+    requestAnimationFrame(() => repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
   };
 
   const scrollToMessage = (targetId: string) => {
@@ -1004,6 +998,17 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
           </React.Fragment>
         );
       })}
+      {pendingReplies.map((pending) => (
+        <div key={pending.clientId} className="px-2">
+          <PendingMessageRow
+            pending={pending}
+            author={pendingAuthor}
+            avatarSize={28}
+            mentionMembers={mentionUsers}
+            currentUsername={currentUser?.username}
+          />
+        </div>
+      ))}
       <div ref={repliesEndRef} />
     </div>
 
@@ -1151,7 +1156,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
 
             <button
               type="submit"
-              disabled={(!content.trim() && threadAttachments.length === 0) || isSubmitting || isUploading}
+              disabled={(!content.trim() && threadAttachments.length === 0) || isUploading}
               className="p-1 bg-slack-green hover:bg-[#008a65] text-white rounded transition disabled:opacity-30"
             >
               <Send size={13} />

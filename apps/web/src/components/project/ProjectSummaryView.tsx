@@ -166,8 +166,7 @@ export const ProjectSummaryView: React.FC<ProjectSummaryViewProps> = ({
 
   const openProject = (p: Project) => {
     if (p.id === project.id) return;
-    setCurrentProject(p);
-    window.history.replaceState(null, "", `?projectId=${p.id}`);
+    setCurrentProject(p); // the app shell puts it in the address (and history)
   };
 
   return (

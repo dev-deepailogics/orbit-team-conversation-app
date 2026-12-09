@@ -11,6 +11,7 @@ import { emitPerViewer, getOrCreateAnonProfile, sanitizeMessageForViewer } from 
 import { ACTIVITY_CHANNEL, postActivity } from '../services/systemBot.js';
 import { castPollVote, pollInclude, PollVoteError, toPollView } from '../services/pollService.js';
 import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
+import { sendOnce } from '../services/sendOnce.js';
 
 export const MIN_SEARCH_LENGTH = 3;
 
@@ -60,6 +61,8 @@ const threadReplySchema = z.object({
     fileKey: z.string().optional(),
     storageProvider: z.string().optional(),
   })).optional(),
+  // Echoed back so the sender can swap its "sending" placeholder for the reply (see the channel message route)
+  clientId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
 }).refine((data) => (data.content && data.content.trim().length > 0) || (data.attachments && data.attachments.length > 0), {
   message: 'Reply must contain text or at least one attachment',
 });
@@ -336,104 +339,108 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: parseResult.error.errors[0].message });
     }
 
-    const { content, attachments, quotedMessageId } = parseResult.data;
+    const { content, attachments, quotedMessageId, clientId } = parseResult.data;
     if (quotedMessageId && !(await verifyQuotable(userId, quotedMessageId, parent.channelId, reply))) return;
 
     // Files the client names must be its own uploads. Checked now, before anything is created.
     const preparedAttachments = await prepareAttachments(userId, access.channel.workspaceId, attachments);
     if (!preparedAttachments.ok) return reply.status(400).send({ error: preparedAttachments.error });
 
-    let anonName: string | undefined;
-    let anonEmoji: string | undefined;
-    if (access.channel.isAnonymous) {
-      const anonProfile = await getOrCreateAnonProfile(parent.channelId, userId);
-      anonName = anonProfile.anonName;
-      anonEmoji = anonProfile.anonEmoji;
-    }
-
-    const replyMessage = await prisma.message.create({
-      data: {
-        channelId: parent.channelId,
-        parentMessageId: parent.id,
-        userId,
-        content: content || '',
-        quotedMessageId: quotedMessageId || undefined,
-        anonName,
-        anonEmoji,
-      },
-    });
-
-    // Link or create attachments (already verified to be the caller's own uploads)
-    if (preparedAttachments.ok && preparedAttachments.items.length > 0) {
-      await applyAttachments(preparedAttachments.items, {
-        messageId: replyMessage.id,
-        channelId: parent.channelId,
-        workspaceId: access.channel.workspaceId,
-        uploaderId: userId,
-      });
-    }
-
-    const fullReplyMessage = await prisma.message.findUnique({
-      where: { id: replyMessage.id },
-      include: {
-        user: {
-          select: { id: true, username: true, displayName: true, avatarUrl: true, status: true },
-        },
-        quotedMessage: quotedMessageInclude,
-        attachments: true,
-        reactions: true,
-      },
-    });
-
-    if (!fullReplyMessage) {
-      return reply.status(500).send({ error: 'Failed to retrieve reply message' });
-    }
-
-    const selfReply = sanitizeMessageForViewer(fullReplyMessage, userId, access.channel.isAnonymous);
-    const publicReply = sanitizeMessageForViewer(fullReplyMessage, 'public', access.channel.isAnonymous);
-
-    // Realtime notification to channel & thread
-    if (fastify.io) {
+    // A resend of a reply the server already has (same clientId) gets that reply back instead of a second copy
+    const selfReply = await sendOnce(userId, clientId, async (): Promise<unknown> => {
+      let anonName: string | undefined;
+      let anonEmoji: string | undefined;
       if (access.channel.isAnonymous) {
-        fastify.io.to(`channel:${parent.channelId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
-          ...publicReply,
-          isThreadReply: true,
-        });
-        fastify.io.to(`user:${userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
-          ...selfReply,
-          isThreadReply: true,
-        });
-      } else {
-        fastify.io.to(`channel:${parent.channelId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
-          ...fullReplyMessage,
-          isThreadReply: true,
+        const anonProfile = await getOrCreateAnonProfile(parent.channelId, userId);
+        anonName = anonProfile.anonName;
+        anonEmoji = anonProfile.anonEmoji;
+      }
+
+      const replyMessage = await prisma.message.create({
+        data: {
+          channelId: parent.channelId,
+          parentMessageId: parent.id,
+          userId,
+          content: content || '',
+          quotedMessageId: quotedMessageId || undefined,
+          anonName,
+          anonEmoji,
+        },
+      });
+
+      // Link or create attachments (already verified to be the caller's own uploads)
+      if (preparedAttachments.ok && preparedAttachments.items.length > 0) {
+        await applyAttachments(preparedAttachments.items, {
+          messageId: replyMessage.id,
+          channelId: parent.channelId,
+          workspaceId: access.channel.workspaceId,
+          uploaderId: userId,
         });
       }
-    }
 
-    // Alert the people in the thread (the parent's author and earlier repliers) set to notify on everything, plus anyone
-    // the reply @mentions (always, even if muted), not the whole channel. Everyone in the channel still gets the
-    // message:new above, so reply counts and an open thread stay current silently.
-    if (fastify.io) {
-      const threadPeople = await getThreadAlertRecipientIds(parent.id, parent.channelId, userId, content || '');
-      const alert = access.channel.isAnonymous ? publicReply : fullReplyMessage;
-      for (const id of threadPeople) {
-        fastify.io.to(`user:${id}`).emit(SOCKET_EVENTS.THREAD_REPLY_NOTIFY, { ...alert, isThreadReply: true });
+      const storedReply = await prisma.message.findUnique({
+        where: { id: replyMessage.id },
+        include: {
+          user: {
+            select: { id: true, username: true, displayName: true, avatarUrl: true, status: true },
+          },
+          quotedMessage: quotedMessageInclude,
+          attachments: true,
+          reactions: true,
+        },
+      });
+
+      if (!storedReply) throw new Error('Failed to retrieve reply message');
+      const fullReplyMessage: typeof storedReply & { clientId?: string } = clientId ? { ...storedReply, clientId } : storedReply;
+
+      const selfReply = sanitizeMessageForViewer(fullReplyMessage, userId, access.channel.isAnonymous);
+      const publicReply = sanitizeMessageForViewer(fullReplyMessage, 'public', access.channel.isAnonymous);
+
+      // Realtime notification to channel & thread
+      if (fastify.io) {
+        if (access.channel.isAnonymous) {
+          fastify.io.to(`channel:${parent.channelId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
+            ...publicReply,
+            isThreadReply: true,
+          });
+          fastify.io.to(`user:${userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
+            ...selfReply,
+            isThreadReply: true,
+          });
+        } else {
+          fastify.io.to(`channel:${parent.channelId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
+            ...fullReplyMessage,
+            isThreadReply: true,
+          });
+        }
       }
-    }
 
-    // Process mentions in thread reply & trigger DM notifications (skip if anonymous channel)
-    if (!access.channel.isAnonymous) {
-      handleMessageMentions({
-        workspaceId: access.channel.workspaceId,
-        channelId: parent.channelId,
-        authorId: userId,
-        content: content || '',
-        messageId: replyMessage.id,
-        parentMessageId: parent.id,
-        io: fastify.io,
-      }).catch((err) => fastify.log.error(err, 'Failed to process thread reply mentions'));
-    }
+      // Alert the people in the thread (the parent's author and earlier repliers) set to notify on everything, plus anyone
+      // the reply @mentions (always, even if muted), not the whole channel. Everyone in the channel still gets the
+      // message:new above, so reply counts and an open thread stay current silently.
+      if (fastify.io) {
+        const threadPeople = await getThreadAlertRecipientIds(parent.id, parent.channelId, userId, content || '');
+        const alert = access.channel.isAnonymous ? publicReply : fullReplyMessage;
+        for (const id of threadPeople) {
+          fastify.io.to(`user:${id}`).emit(SOCKET_EVENTS.THREAD_REPLY_NOTIFY, { ...alert, isThreadReply: true });
+        }
+      }
+
+      // Process mentions in thread reply & trigger DM notifications (skip if anonymous channel)
+      if (!access.channel.isAnonymous) {
+        handleMessageMentions({
+          workspaceId: access.channel.workspaceId,
+          channelId: parent.channelId,
+          authorId: userId,
+          content: content || '',
+          messageId: replyMessage.id,
+          parentMessageId: parent.id,
+          io: fastify.io,
+        }).catch((err) => fastify.log.error(err, 'Failed to process thread reply mentions'));
+      }
+
+      return selfReply;
+    });
 
     return reply.status(201).send(selfReply);
   });

@@ -80,6 +80,9 @@ import { ForwardMessageDialog } from "./ForwardMessageDialog";
 import { PollCard } from "./PollCard";
 import { CreatePollModal } from "./CreatePollModal";
 import { MessageChangeNote } from "./MessageChangeNote";
+import { PendingMessageRow } from "./PendingMessageRow";
+import { MessageRowsSkeleton } from "./MessageRowsSkeleton";
+import { sendMessage } from "../../lib/outbox";
 // Anonymous-feed warm accent (Figma amber/600); text uses a darker mix so it stays readable on any theme.
 const ANON_WARM = "#D97706";
 const ANON_WARM_TEXT = "color-mix(in srgb, #D97706 70%, var(--theme-text))";
@@ -195,6 +198,8 @@ interface ChatAreaProps {
   currentUser: UserProfile | null;
   typingUsers: string[];
   hasMoreMessages?: boolean;
+  /** The first page of this channel's messages is still loading (and nothing was cached to show meanwhile). */
+  isLoadingMessages?: boolean;
   isLoadingOlder?: boolean;
   onLoadOlderMessages?: () => void;
   onOpenThread: (message: Message) => void;
@@ -229,6 +234,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   currentUser,
   typingUsers,
   hasMoreMessages = false,
+  isLoadingMessages = false,
   isLoadingOlder = false,
   onLoadOlderMessages,
   onOpenThread,
@@ -256,7 +262,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   useEffect(() => {
     setContent(initialDraft ?? "");
   }, [initialDraft, channel.id]);
-  const sendingRef = useRef(false);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(
     null,
   );
@@ -394,6 +399,30 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         status: u.status,
       }));
   }, [members, channel.isAnonymous]);
+
+  // Messages sent here that the server hasn't confirmed yet (shown after the list as "sending" / "not sent")
+  const pendingMessages = useChatStore((s) => s.pendingMessages);
+  const pendingHere = useMemo(
+    () => pendingMessages.filter((p) => p.channelId === channel.id && !p.parentMessageId),
+    [pendingMessages, channel.id],
+  );
+  const pendingAuthor = useMemo(
+    () =>
+      channel.isAnonymous
+        ? { name: anonProfile?.anonName || "Anonymous", anonEmoji: anonProfile?.anonEmoji || "🎭" }
+        : { name: currentUser?.displayName || "You", avatarUrl: currentUser?.avatarUrl },
+    [channel.isAnonymous, anonProfile, currentUser?.displayName, currentUser?.avatarUrl],
+  );
+
+  const pendingRows = pendingHere.map((pending) => (
+    <PendingMessageRow
+      key={pending.clientId}
+      pending={pending}
+      author={pendingAuthor}
+      mentionMembers={mentionUsers}
+      currentUsername={currentUser?.username}
+    />
+  ));
 
   const handleMentionClick = (username: string) => {
     if (channel.isAnonymous) return;
@@ -622,46 +651,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       }
     }
 
-    if (sendingRef.current) return;
-    sendingRef.current = true;
+    if (isUploading) return; // the files still uploading would be left out
     const sentAttachments = attachments;
     const sentReplyTo = replyingToMessage;
-    // Clear input immediately so a second Enter can't resend
+    // The message shows in the conversation at once, as "sending" (with a retry if it fails), so the composer is free
+    // for the next one straight away
+    sendMessage({
+      channelId: channel.id,
+      content: trimmed,
+      attachments: sentAttachments,
+      quotedMessage: sentReplyTo,
+    });
     editorRef.current?.clear();
     setContent("");
-    clearDraft(currentUser.id, channel.id); // cleared now, not after the request, so text typed while it sends isn't wiped
+    clearDraft(currentUser.id, channel.id);
     // Stop the typing indicator for everyone now, not after the request finishes
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     getSocket().emit("typing:stop", { channelId: channel.id });
     setAttachments([]);
     setReplyingToMessage(null);
-
-    try {
-      const res = await api.post(`/api/channels/${channel.id}/messages`, {
-        content: trimmed,
-        attachments: sentAttachments,
-        quotedMessageId: sentReplyTo?.id,
-      });
-
-      // Optimistically append sent message immediately to avoid channel reload delay
-      useChatStore.getState().addMessage(res.data);
-
-      setShowEmoji(false);
-      const socket = getSocket();
-      socket.emit("typing:stop", { channelId: channel.id });
-    } catch (err) {
-      console.error("Failed to send message", err);
-      setAttachments(sentAttachments);
-      setReplyingToMessage(sentReplyTo);
-      // Put the unsent text back (unless the user already started a new one) so a failed send isn't lost
-      if (!editorRef.current?.getText()) {
-        editorRef.current?.setMarkdown(trimmed);
-        setContent(trimmed);
-        saveDraft(currentUser.id, channel.id, trimmed);
-      }
-    } finally {
-      sendingRef.current = false;
-    }
+    setShowEmoji(false);
+    // Your own message always scrolls into view
+    requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }));
   };
 
   // Core file uploading logic with optional compression
@@ -1057,7 +1068,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     ? channel.description ||
                       channel.topic ||
                       "Post without revealing your identity"
-                    : messages.length === 0 && !hasMoreMessages
+                    : !isLoadingMessages && messages.length === 0 && !hasMoreMessages
                       ? `New channel · ${channelPeople.length} ${channelPeople.length === 1 ? "member" : "members"}`
                       : channel.description ||
                         channel.topic ||
@@ -1420,7 +1431,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onScroll={handleScroll}
                 className="flex-1 overflow-y-auto px-3 sm:px-6 py-6 space-y-2.5"
               >
-                {messages.length === 0 ? (
+                {isLoadingMessages && messages.length === 0 ? (
+                  <>
+                    <div aria-busy="true" aria-label="Loading messages">
+                      <MessageRowsSkeleton rows={6} />
+                    </div>
+                    {pendingRows}
+                  </>
+                ) : messages.length === 0 && pendingHere.length === 0 ? (
                   dmIntro || (
                     <div className="min-h-full flex flex-col">
                       <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-center">
@@ -2362,6 +2380,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         </React.Fragment>
                       );
                     })}
+                    {pendingRows}
                   </>
                 )}
                 <div ref={messagesEndRef} />

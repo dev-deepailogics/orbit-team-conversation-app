@@ -13,6 +13,7 @@ import {
 } from "../services/systemBot.js";
 import { handleMessageMentions } from "../services/mentionService.js";
 import { unreadMessageSql } from "../services/unread.js";
+import { sendOnce } from "../services/sendOnce.js";
 import {
   generateRandomPersona,
   getOrCreateAnonProfile,
@@ -70,6 +71,9 @@ const postMessageSchema = z
       .optional(),
     // A poll is a message of its own: its content is generated, and it carries no attachments or quote
     poll: pollInputSchema.optional(),
+    // The sender's own id for the message it is showing as "sending"; echoed back (response and broadcast) so it can
+    // swap that placeholder for the real message whichever copy arrives first. Never stored.
+    clientId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
   })
   .refine(
     (data) =>
@@ -911,7 +915,7 @@ export const channelRoutes: FastifyPluginAsync = async (
           .send({ error: parseResult.error.errors[0].message });
       }
 
-      const { content, attachments, quotedMessageId, poll } = parseResult.data;
+      const { content, attachments, quotedMessageId, poll, clientId } = parseResult.data;
 
       const access = await verifyChannelAccess(userId, channelId, reply);
       if (!access) return;
@@ -931,137 +935,139 @@ export const channelRoutes: FastifyPluginAsync = async (
         return reply.status(400).send({ error: prepared.error });
       }
 
-      let anonName: string | undefined;
-      let anonEmoji: string | undefined;
-      if (channel.isAnonymous) {
-        const anonProfile = await getOrCreateAnonProfile(channel.id, userId);
-        anonName = anonProfile.anonName;
-        anonEmoji = anonProfile.anonEmoji;
-      }
+      // A resend of a message the server already has (same clientId) gets that message back instead of a second copy
+      const selfPayload = await sendOnce(userId, clientId, async (): Promise<unknown> => {
+        let anonName: string | undefined;
+        let anonEmoji: string | undefined;
+        if (channel.isAnonymous) {
+          const anonProfile = await getOrCreateAnonProfile(channel.id, userId);
+          anonName = anonProfile.anonName;
+          anonEmoji = anonProfile.anonEmoji;
+        }
 
-      const message = await prisma.message.create({
-        data: {
-          channelId,
-          userId,
-          content: poll
-            ? pollFallbackContent(poll)
-            : isForward
-              ? quoted!.content
-              : content || "",
-          quotedMessageId: quotedMessageId || undefined,
-          anonName,
-          anonEmoji,
-          ...(poll ? { poll: { create: pollCreateData(poll) } } : {}),
-        },
-      });
-
-      // Link or create attachments
-      if (isForward) {
-        // Same stored files, new rows: deleting the original only soft-deletes its own rows. uploaderId stays the
-        // original uploader's so the forwarder gains no right to delete the underlying file.
-        const originals = await prisma.attachment.findMany({
-          where: { messageId: quoted!.id, isDeleted: false },
-        });
-        await prisma.attachment.createMany({
-          data: originals.map(({ id, createdAt, updatedAt, ...a }) => ({
-            ...a,
+        const message = await prisma.message.create({
+          data: {
             channelId,
-            messageId: message.id,
-          })),
+            userId,
+            content: poll
+              ? pollFallbackContent(poll)
+              : isForward
+                ? quoted!.content
+                : content || "",
+            quotedMessageId: quotedMessageId || undefined,
+            anonName,
+            anonEmoji,
+            ...(poll ? { poll: { create: pollCreateData(poll) } } : {}),
+          },
         });
-      } else if (prepared?.ok && prepared.items.length > 0) {
-        await applyAttachments(prepared.items, {
-          messageId: message.id,
-          channelId: channel.id,
-          workspaceId: channel.workspaceId,
-          uploaderId: userId,
-        });
-      }
 
-      const fullMessage = await prisma.message.findUnique({
-        where: { id: message.id },
-        include: {
-          user: {
-            select: {
-              id: true,
-              username: true,
-              displayName: true,
-              avatarUrl: true,
-              status: true,
+        // Link or create attachments
+        if (isForward) {
+          // Same stored files, new rows: deleting the original only soft-deletes its own rows. uploaderId stays the
+          // original uploader's so the forwarder gains no right to delete the underlying file.
+          const originals = await prisma.attachment.findMany({
+            where: { messageId: quoted!.id, isDeleted: false },
+          });
+          await prisma.attachment.createMany({
+            data: originals.map(({ id, createdAt, updatedAt, ...a }) => ({
+              ...a,
+              channelId,
+              messageId: message.id,
+            })),
+          });
+        } else if (prepared?.ok && prepared.items.length > 0) {
+          await applyAttachments(prepared.items, {
+            messageId: message.id,
+            channelId: channel.id,
+            workspaceId: channel.workspaceId,
+            uploaderId: userId,
+          });
+        }
+
+        const fullMessage = await prisma.message.findUnique({
+          where: { id: message.id },
+          include: {
+            user: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+                status: true,
+              },
+            },
+            quotedMessage: quotedMessageInclude,
+            bot: true,
+            attachments: true,
+            reactions: true,
+            poll: pollInclude,
+            _count: {
+              select: { replies: true },
             },
           },
-          quotedMessage: quotedMessageInclude,
-          bot: true,
-          attachments: true,
-          reactions: true,
-          poll: pollInclude,
-          _count: {
-            select: { replies: true },
-          },
-        },
-      });
+        });
 
-      if (!fullMessage) {
-        return reply
-          .status(500)
-          .send({ error: "Failed to retrieve created message" });
-      }
+        if (!fullMessage) throw new Error("Failed to retrieve created message");
 
-      const payload = {
-        ...fullMessage,
-        replyCount: 0,
-        workspaceId: channel.workspaceId,
-      };
-      // Non-anonymous rooms get `payload` unsanitized, so its poll is turned into the shared view here
-      const broadcastPayload = fullMessage.poll
-        ? { ...payload, poll: toPollView(fullMessage.poll, null, channel.isAnonymous) }
-        : payload;
-
-      const selfPayload = sanitizeMessageForViewer(
-        payload,
-        userId,
-        channel.isAnonymous,
-      );
-      const publicPayload = sanitizeMessageForViewer(
-        payload,
-        "public",
-        channel.isAnonymous,
-      );
-
-      // Scoped realtime broadcast via Socket.IO
-      if (fastify.io) {
-        if (channel.isAnonymous) {
-          // In anonymous channels, broadcast masked payload to room and self-payload to author
-          fastify.io
-            .to(`channel:${channel.id}`)
-            .emit(SOCKET_EVENTS.MESSAGE_NEW, publicPayload);
-          fastify.io
-            .to(`user:${userId}`)
-            .emit(SOCKET_EVENTS.MESSAGE_NEW, selfPayload);
-        } else if (channel.type === "PUBLIC") {
-          await emitToPublicChannel(fastify.io, channel, SOCKET_EVENTS.MESSAGE_NEW, broadcastPayload);
-        } else {
-          // Members of this private / direct channel only. One emit to all the rooms, so a socket that is in several
-          // (its user room and the open channel's room) still gets the message once, not once per room
-          fastify.io
-            .to([...channel.members.map((m: { userId: string }) => `user:${m.userId}`), `channel:${channel.id}`])
-            .emit(SOCKET_EVENTS.MESSAGE_NEW, broadcastPayload);
-        }
-      }
-
-      // Process mentions & trigger DM notifications (skip in anonymous channels to preserve total anonymity)
-      if (!channel.isAnonymous) {
-        handleMessageMentions({
+        const payload = {
+          ...fullMessage,
+          replyCount: 0,
           workspaceId: channel.workspaceId,
-          channelId: channel.id,
-          authorId: userId,
-          content: content || "",
-          messageId: message.id,
-          io: fastify.io,
-        }).catch((err) =>
-          fastify.log.error(err, "Failed to process message mentions"),
+          ...(clientId ? { clientId } : {}),
+        };
+        // Non-anonymous rooms get `payload` unsanitized, so its poll is turned into the shared view here
+        const broadcastPayload = fullMessage.poll
+          ? { ...payload, poll: toPollView(fullMessage.poll, null, channel.isAnonymous) }
+          : payload;
+
+        const selfPayload = sanitizeMessageForViewer(
+          payload,
+          userId,
+          channel.isAnonymous,
         );
-      }
+        const publicPayload = sanitizeMessageForViewer(
+          payload,
+          "public",
+          channel.isAnonymous,
+        );
+
+        // Scoped realtime broadcast via Socket.IO
+        if (fastify.io) {
+          if (channel.isAnonymous) {
+            // In anonymous channels, broadcast masked payload to room and self-payload to author
+            fastify.io
+              .to(`channel:${channel.id}`)
+              .emit(SOCKET_EVENTS.MESSAGE_NEW, publicPayload);
+            fastify.io
+              .to(`user:${userId}`)
+              .emit(SOCKET_EVENTS.MESSAGE_NEW, selfPayload);
+          } else if (channel.type === "PUBLIC") {
+            await emitToPublicChannel(fastify.io, channel, SOCKET_EVENTS.MESSAGE_NEW, broadcastPayload);
+          } else {
+            // Members of this private / direct channel only. One emit to all the rooms, so a socket that is in several
+            // (its user room and the open channel's room) still gets the message once, not once per room
+            fastify.io
+              .to([...channel.members.map((m: { userId: string }) => `user:${m.userId}`), `channel:${channel.id}`])
+              .emit(SOCKET_EVENTS.MESSAGE_NEW, broadcastPayload);
+          }
+        }
+
+        // Process mentions & trigger DM notifications (skip in anonymous channels to preserve total anonymity)
+        if (!channel.isAnonymous) {
+          handleMessageMentions({
+            workspaceId: channel.workspaceId,
+            channelId: channel.id,
+            authorId: userId,
+            content: content || "",
+            messageId: message.id,
+            io: fastify.io,
+          }).catch((err) =>
+            fastify.log.error(err, "Failed to process message mentions"),
+          );
+        }
+
+        return selfPayload;
+      });
 
       return reply.status(201).send(selfPayload);
     },

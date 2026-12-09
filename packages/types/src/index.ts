@@ -314,6 +314,8 @@ export interface Message {
   replyCount?: number;
   latestReplyAt?: string | null;
   poll?: MessagePoll | null;
+  /** On the delivery of a just-sent message only (never stored): the sender's id for the "sending" placeholder it replaces. */
+  clientId?: string;
 }
 
 /** Shared by the server's validation and the web's poll form. */
