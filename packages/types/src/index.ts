@@ -2,7 +2,7 @@
 // 1. User & Auth Types
 // ==========================================
 export type UserStatus = "ONLINE" | "OFFLINE" | "AWAY" | "BUSY" | "IN_HUDDLE";
-export type SystemRole = "SUPER_ADMIN" | "WORKSPACE_ADMIN" | "USER";
+export type SystemRole = "SUPER_ADMIN" | "USER";
 
 export interface UserProfile {
   id: string;
@@ -314,6 +314,8 @@ export interface Message {
   replyCount?: number;
   latestReplyAt?: string | null;
   poll?: MessagePoll | null;
+  /** On the delivery of a just-sent message only (never stored): the sender's id for the "sending" placeholder it replaces. */
+  clientId?: string;
 }
 
 /** Shared by the server's validation and the web's poll form. */
@@ -653,6 +655,9 @@ export const SOCKET_EVENTS = {
   USER_STATUS_CHANGE: "user:status_change",
   // Sent only to the people in a thread (not the whole channel) when someone replies in it
   THREAD_REPLY_NOTIFY: "thread:reply_notify",
+  // Sent only to the people a new top-level message should alert (their notification settings allow it): the same
+  // list as its push. Every member still gets message:new; this one only rings.
+  MESSAGE_NOTIFY: "message:notify",
   POLL_UPDATED: "poll:updated",
   NOTIFICATION_NEW: "notification:new",
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, View } from 'react-native';
-import { FlashList } from '@shopify/flash-list';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Headphones, Phone, UserPlus } from '@/components/icons';
 import type { Message } from '@orbit/types';
@@ -27,7 +27,7 @@ import { typingLabel } from '../utils';
 
 export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const { colors } = useTheme();
-  const { channelId } = route.params;
+  const { channelId, messageId } = route.params;
   const me = useAuthStore(s => s.user);
   const channel = useWorkspaceStore(s => s.current?.channels.find(c => c.id === channelId));
   const clearUnread = useWorkspaceStore(s => s.clearUnread);
@@ -50,7 +50,7 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const joinCall = useCallStore(s => s.join);
 
   useEffect(() => {
-    openChannel(channelId);
+    openChannel(channelId, messageId);
     clearUnread(channelId);
     markChannelRead(channelId).catch(() => {});
     // Typing, reactions and thread replies are broadcast to the channel room only.
@@ -61,7 +61,33 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
       // Anything that arrived while it was open counts as read.
       markChannelRead(channelId).catch(() => {});
     };
-  }, [channelId, openChannel, closeChannel, clearUnread]);
+  }, [channelId, messageId, openChannel, closeChannel, clearUnread]);
+
+  // Jump to `messageId` once its page is in, then tint it for a moment (Slack's search → message).
+  const listRef = useRef<FlashListRef<Message>>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const jumpedTo = useRef<string | null>(null);
+  // Cleared only on unmount: a message arriving mid-jump re-runs the effect below and mustn't cancel the jump.
+  const jumpTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(() => () => jumpTimers.current.forEach(clearTimeout), []);
+  useEffect(() => {
+    // Read the store directly: on first render `messages` may still be another channel's.
+    const s = useChatStore.getState();
+    if (!messageId || jumpedTo.current === messageId || s.channelId !== channelId || s.isLoading) return;
+    if (s.error) return; // the Retry button reloads; try again after that
+    jumpedTo.current = messageId;
+    const index = s.messages.findIndex(m => m.id === messageId);
+    if (index === -1) {
+      Alert.alert('Message not found', 'It may have been deleted, or it is too far back to jump to.');
+      return;
+    }
+    setHighlightId(messageId);
+    // Let the list lay out its first render before scrolling.
+    jumpTimers.current.push(
+      setTimeout(() => listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 }), 250),
+      setTimeout(() => setHighlightId(null), 3000),
+    );
+  }, [messageId, channelId, messages, isLoading]);
 
   // Someone deleted the channel while it was open (channel:deleted removes it from the store).
   const existed = useRef(!!channel);
@@ -160,13 +186,15 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
         ) : error && messages.length === 0 ? (
           <View className="flex-1 items-center justify-center gap-4 p-6">
             <Text className="text-center text-muted-foreground">{error}</Text>
-            <Button variant="outline" onPress={() => openChannel(channelId)}>
+            <Button variant="outline" onPress={() => openChannel(channelId, messageId)}>
               <Text>Retry</Text>
             </Button>
           </View>
         ) : (
           <FlashList
+            ref={listRef}
             data={messages}
+            extraData={highlightId}
             keyExtractor={m => m.id}
             renderItem={({ item, index }) => (
               <MessageItem
@@ -177,6 +205,7 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
                 onToggleReaction={handleReaction}
                 onOpenImages={setGallery}
                 onOpenThread={openThread}
+                highlighted={item.id === highlightId}
               />
             )}
             maintainVisibleContentPosition={{ startRenderingFromBottom: true, autoscrollToBottomThreshold: 0.2 }}

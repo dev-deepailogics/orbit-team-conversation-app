@@ -45,6 +45,7 @@ import {
   FolderKanban,
   HardDrive,
   UploadCloud,
+  ClipboardList,
 } from "@/components/ui/icons";
 import { withBreakEmoji } from "./breakStatus";
 
@@ -84,10 +85,12 @@ interface TeamMemberAvailability {
 
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 import { UserAvailabilityView } from "./UserAvailabilityView";
+import { ReportsView } from "./ReportsView";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
 import { NoMatches, matchesSearch } from "../ui/DropdownSearch";
 import { MediaManagementView } from "../media/MediaManagementView";
+import { tint } from "../settings/ui";
 
 export const OrganizationControlView: React.FC<
   OrganizationControlViewProps
@@ -113,10 +116,11 @@ export const OrganizationControlView: React.FC<
   const [showProjectsPage, setShowProjectsPage] = useState<boolean>(false);
   const [showMediaManagementPage, setShowMediaManagementPage] =
     useState<boolean>(false);
+  const [showReportsPage, setShowReportsPage] = useState<boolean>(false);
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
     useState<string>("");
 
-  // Synchronize subview with URL query parameter
+  // Synchronize subview with URL query parameter: each sub-page is its own history entry, so Back returns to the overview
   const updateUrlParam = (subview?: string) => {
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -126,8 +130,13 @@ export const OrganizationControlView: React.FC<
       } else {
         url.searchParams.delete("subview");
       }
-      window.history.replaceState(null, "", url.toString());
+      if (url.toString() !== window.location.href) window.history.pushState(null, "", url.toString());
     }
+  };
+
+  const openReports = () => {
+    setShowReportsPage(true);
+    updateUrlParam("reports");
   };
 
   const syncFromUrl = () => {
@@ -137,6 +146,7 @@ export const OrganizationControlView: React.FC<
       setShowUserAvailabilityPage(subview === "availability");
       setShowEmployeeStatusPage(subview === "employee-status");
       setShowProjectsPage(subview === "projects");
+      setShowReportsPage(subview === "reports");
       setShowMediaManagementPage(subview === "media");
     }
   };
@@ -243,6 +253,7 @@ export const OrganizationControlView: React.FC<
       setIsLoadingTeam(false);
     }
   };
+
 
   useEffect(() => {
     loadAvailability();
@@ -423,16 +434,27 @@ export const OrganizationControlView: React.FC<
     (m) => m.availability?.isOnBreak,
   ).length;
 
+  if (showReportsPage) {
+    return (
+      <ReportsView
+        workspace={workspace}
+        members={members}
+        onBack={() => {
+          setShowReportsPage(false);
+          updateUrlParam();
+        }}
+      />
+    );
+  }
+
   if (showMediaManagementPage) {
     return (
       <MediaManagementView
         workspace={workspace}
-        currentUser={currentUser}
         onBackToOrganizationControl={() => {
           setShowMediaManagementPage(false);
           updateUrlParam();
         }}
-        onOpenProjectBoard={onOpenProjectBoard}
       />
     );
   }
@@ -783,7 +805,7 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Provision staff accounts, dispatch magic invite links, monitor
+                  Provision staff accounts, add members, monitor
                   presence, and manage seat licenses.
                 </p>
               </div>
@@ -875,13 +897,13 @@ export const OrganizationControlView: React.FC<
               </div>
             </div>
 
-            {/* 6. Media Management (Google Drive) */}
+            {/* 6. Media Management: which storage each channel's files go to (server, Google Drive, MEGA S4) */}
             <div
               onClick={() => {
                 setShowMediaManagementPage(true);
                 updateUrlParam("media");
               }}
-              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:border-blue-500/80 hover:shadow-md"
+              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:shadow-md hover:border-[var(--theme-primary)]"
               style={{
                 backgroundColor: "var(--theme-bg-surface)",
                 borderColor: "var(--theme-border)",
@@ -890,15 +912,29 @@ export const OrganizationControlView: React.FC<
               <div>
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/15 border border-blue-400/30 flex items-center justify-center text-blue-700 dark:text-blue-400">
+                    <div
+                      className="w-10 h-10 rounded-xl border flex items-center justify-center"
+                      style={{
+                        backgroundColor: tint("var(--theme-primary)"),
+                        borderColor: tint("var(--theme-primary)", 30),
+                        color: "var(--theme-primary)",
+                      }}
+                    >
                       <HardDrive size={19} />
                     </div>
                     <div>
                       <h3 className="text-sm font-bold text-[var(--theme-text)]">
                         Media Management
                       </h3>
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 inline-block mt-0.5">
-                        Google Drive Sync
+                      <span
+                        className="text-[11px] font-medium px-2 py-0.5 rounded-full border inline-block mt-0.5"
+                        style={{
+                          backgroundColor: tint("var(--theme-primary)"),
+                          borderColor: tint("var(--theme-primary)", 30),
+                          color: "var(--theme-primary)",
+                        }}
+                      >
+                        Server · Drive · MEGA
                       </span>
                     </div>
                   </div>
@@ -911,11 +947,52 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Manage project media folders, upload large assets via 16MB
-                  direct chunked streams, and share viewer links.
+                  Choose where each channel&apos;s files are stored: this
+                  server, Google Drive or MEGA S4.
                 </p>
               </div>
             </div>
+
+            {/* 7. Reports (guests have none) */}
+            {myRole !== "GUEST" && (
+            <div
+              onClick={openReports}
+              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:border-teal-500/80 hover:shadow-md"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-400/30 flex items-center justify-center text-teal-700 dark:text-teal-400">
+                      <ClipboardList size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--theme-text)]">
+                        Reports
+                      </h3>
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 inline-block mt-0.5">
+                        {canViewTeam ? "Attendance, projects & more" : "Your attendance"}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={17}
+                    className="text-[var(--theme-text-muted)] group-hover:translate-x-0.5 transition"
+                  />
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  Attendance sheets and summaries, breaks, project progress and
+                  the audit log for any date range. View here or download CSV.
+                </p>
+              </div>
+            </div>
+            )}
           </div>
         </div>
 
@@ -1082,21 +1159,38 @@ export const OrganizationControlView: React.FC<
                   </p>
                 </div>
 
-                <button
-                  onClick={loadTeamAvailability}
-                  className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85 self-start sm:self-auto"
-                  style={{
-                    backgroundColor: "var(--theme-bg-app)",
-                    borderColor: "var(--theme-border)",
-                    color: "var(--theme-text-primary)",
-                  }}
-                >
-                  <RefreshCw
-                    size={13}
-                    className={isLoadingTeam ? "animate-spin" : ""}
-                  />
-                  <span>Refresh Team Status</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  {canViewTeam && (
+                    <button
+                      onClick={openReports}
+                      title="Attendance sheet, summary and breaks for any dates"
+                      className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85"
+                      style={{
+                        backgroundColor: "var(--theme-bg-app)",
+                        borderColor: "var(--theme-border)",
+                        color: "var(--theme-text-primary)",
+                      }}
+                    >
+                      <ClipboardList size={13} />
+                      <span>Attendance reports</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={loadTeamAvailability}
+                    className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85"
+                    style={{
+                      backgroundColor: "var(--theme-bg-app)",
+                      borderColor: "var(--theme-border)",
+                      color: "var(--theme-text-primary)",
+                    }}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={isLoadingTeam ? "animate-spin" : ""}
+                    />
+                    <span>Refresh Team Status</span>
+                  </button>
+                </div>
               </div>
 
               <div

@@ -1,9 +1,10 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { getAlertRecipientIds, getThreadAlertRecipientIds } from './alertRecipients.js';
 import webpush from 'web-push';
 import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getMessaging, type MulticastMessage } from 'firebase-admin/messaging';
 import { prisma } from '@orbit/db';
+import { SOCKET_EVENTS } from '@orbit/types';
 
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || '';
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || '';
@@ -155,24 +156,30 @@ export interface PushOverride {
   userIds: string[];
   open: { channelId: string; parentMessageId?: string };
 }
-const pushOverride = new AsyncLocalStorage<PushOverride>();
+/**
+ * Overrides by the id of the message they are for. Keyed by id, not by request context: Prisma middleware doesn't keep
+ * the caller's AsyncLocalStorage context, so an override stored there was never seen.
+ */
+const pushOverrides = new Map<string, PushOverride>();
 
 /**
- * Messages created inside `create` push only to `override.userIds`, and tapping the push opens `override.open`.
- * Scoped to that call (not a global), so concurrent requests can't pick it up.
+ * Reserves an id for a message about to be created: that message then alerts only `override.userIds` (nobody when
+ * empty), and tapping its push opens `override.open`. Create it with this id (an unused reservation is dropped later).
  */
-export function withPushOverride<T>(override: PushOverride, create: () => Promise<T>): Promise<T> {
-  return pushOverride.run(override, create);
+export function messageIdWithPushOverride(override: PushOverride): string {
+  const messageId = randomUUID();
+  pushOverrides.set(messageId, override);
+  setTimeout(() => pushOverrides.delete(messageId), 60_000).unref?.();
+  return messageId;
 }
 
 async function notifyMessage(io: any, messageId: string, override?: PushOverride) {
   const msg = await prisma.message.findUnique({
     where: { id: messageId },
     include: {
-      user: { select: { id: true, displayName: true, username: true } },
-      bot: { select: { name: true } },
+      user: { select: { id: true, displayName: true, username: true, avatarUrl: true } },
+      bot: { select: { name: true, avatarUrl: true } },
       channel: { select: { id: true, name: true, type: true, isAnonymous: true, workspaceId: true } },
-      attachments: { select: { id: true }, take: 1 },
     },
   });
   if (!msg || msg.isDeleted) return;
@@ -203,6 +210,25 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
     return;
   }
 
+  // In-app alert (chime + desktop notification) for a top-level message, to exactly these people, right away. Thread
+  // replies are alerted by the reply route (thread:reply_notify), which also counts them as unread.
+  if (!msg.parentMessageId && io) {
+    const anonymous = msg.channel.isAnonymous;
+    io.to(memberIds.map((id) => `user:${id}`)).emit(SOCKET_EVENTS.MESSAGE_NOTIFY, {
+      id: msg.id,
+      channelId: msg.channelId,
+      parentMessageId: null,
+      content: msg.content,
+      user: msg.user ? (anonymous ? { displayName: 'Someone' } : { displayName: msg.user.displayName || msg.user.username, avatarUrl: msg.user.avatarUrl }) : null,
+      bot: msg.bot ? { name: msg.bot.name, avatarUrl: msg.bot.avatarUrl } : null,
+    });
+  }
+  if (!pushEnabled && !initFcm()) return;
+
+  // Give attachments created right after the message a moment to land, so the push can say "Sent an attachment".
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const attachments = await prisma.attachment.count({ where: { messageId: msg.id } });
+
   const isDM = msg.channel.type === 'DIRECT' || msg.channel.type === 'GROUP_DIRECT';
   const sender = msg.channel.isAnonymous
     ? 'Someone'
@@ -210,7 +236,7 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
   const where = isDM ? '' : ` in #${msg.channel.name}`;
   const title = msg.parentMessageId ? `${sender} replied in a thread${where}` : `${sender}${where}`;
   const text = content.trim();
-  const bodyText = text ? text.slice(0, 160) : msg.attachments.length ? 'Sent an attachment' : 'New message';
+  const bodyText = text ? text.slice(0, 160) : attachments ? 'Sent an attachment' : 'New message';
 
   // A tap opens the conversation (an override can point elsewhere, e.g. at the message someone was mentioned in).
   // Thread replies open the thread itself (the web app reads ?threadId= on load) and stack per thread, like mobile.
@@ -223,6 +249,7 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
   // Mobile: always send. FCM doesn't show notifications while the app is foregrounded; the app draws its own banner.
   await sendToDevices(memberIds, { title, body: bodyText, channelId: open.channelId, parentMessageId: open.parentMessageId });
 
+  if (!pushEnabled) return;
   // Only users that have web push subscriptions
   const subscribed = await prisma.pushSubscription.findMany({
     where: { userId: { in: memberIds } },
@@ -248,21 +275,23 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
   }
 }
 
-/** Hook every message creation (routes, bots, webhooks, system bot) to fan out web push. */
+/**
+ * Hook every message creation (routes, bots, webhooks, system bot) to alert the people it is for: in the app always,
+ * and by web/mobile push when those are set up.
+ */
 export function registerPushMiddleware(io: any) {
   if (!pushEnabled) console.warn('Web push disabled: set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY');
-  const fcmEnabled = initFcm();
-  if (fcmEnabled) console.log('Mobile push (FCM) enabled');
+  if (initFcm()) console.log('Mobile push (FCM) enabled');
   else console.warn('Mobile push disabled: set FIREBASE_SERVICE_ACCOUNT (or FIREBASE_PROJECT_ID for local ADC)');
-  if (!pushEnabled && !fcmEnabled) return;
   prisma.$use(async (params, next) => {
     const result = await next(params);
     if (params.model === 'Message' && params.action === 'create' && result?.id) {
-      const override = pushOverride.getStore();
-      // Delay slightly so attachments created right after are visible; never block the request
-      setTimeout(() => {
+      const override = pushOverrides.get(result.id);
+      pushOverrides.delete(result.id);
+      // Never blocks the request that created the message.
+      setImmediate(() => {
         notifyMessage(io, result.id, override).catch((e) => console.error('Push fan-out error', e));
-      }, 500);
+      });
     }
     return result;
   });

@@ -1,6 +1,10 @@
 import path from 'path';
 import fs from 'fs';
 import { pipeline } from 'stream/promises';
+import { S3StorageDriver, StorageUnavailableError, isS3Key, s3Config } from './s3Storage.js';
+import { DriveStorageDriver, getWorkspaceDriveInfo, isDriveKey } from './driveStorage.js';
+import { StorageTarget, getWorkspaceStorageInfo, uploadTarget } from './workspaceStorage.js';
+export { StorageUnavailableError } from './s3Storage.js';
 
 export interface StorageDriver {
   providerName: string;
@@ -43,7 +47,13 @@ export class LocalStorageDriver implements StorageDriver {
   }
 
   public getFilePath(fileKey: string): string {
-    return path.join(this.baseDir, fileKey);
+    // A storage key is always a path inside the uploads folder. Refuse anything that resolves outside it ("..").
+    const base = path.resolve(this.baseDir);
+    const resolved = path.resolve(base, fileKey);
+    if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+      throw new Error('Invalid file key');
+    }
+    return resolved;
   }
 
   public async uploadFile({
@@ -121,7 +131,12 @@ export class LocalStorageDriver implements StorageDriver {
     size?: number;
     fileName?: string;
   } | null> {
-    const absolutePath = this.getFilePath(fileKey);
+    let absolutePath: string;
+    try {
+      absolutePath = this.getFilePath(fileKey);
+    } catch {
+      return null;
+    }
     if (!fs.existsSync(absolutePath)) {
       return null;
     }
@@ -136,8 +151,53 @@ export class LocalStorageDriver implements StorageDriver {
   }
 }
 
-// Default storage driver instance (Local by default, easily swapped with Firebase/S3)
-export const storageDriver: StorageDriver = new LocalStorageDriver();
+const local = new LocalStorageDriver();
+export const objectStorage = new S3StorageDriver();
+export const driveStorage = new DriveStorageDriver();
+
+/**
+ * The storage every route uses. A new upload goes where an admin put its channel on the Media Management board: MEGA S4
+ * (the workspace's own bucket, else the shared one; s3Storage.ts), Google Drive (the workspace's own; driveStorage.ts),
+ * or this server. When the chosen one isn't connected the file is kept on the server; when it is connected but fails,
+ * the upload is refused (never stored somewhere else). Uploads with no channel stay on the server. Reads and deletes
+ * follow the file's key, so moving a channel never breaks the files it already has.
+ */
+export const storageDriver: StorageDriver = {
+  providerName: 'AUTO',
+  uploadFile: async (params) => {
+    const target = await uploadTarget(params.workspaceId, params.channelId);
+    const stored =
+      target === 'mega' ? await objectStorage.uploadFile(params) : target === 'drive' ? await driveStorage.uploadFile(params) : null;
+    return stored ?? local.uploadFile(params);
+  },
+  deleteFile: (fileKey) => driverOf(fileKey).deleteFile(fileKey),
+  getFileStream: (fileKey, options) => driverOf(fileKey).getFileStream(fileKey, options),
+};
+
+const driverOf = (fileKey: string) => (isS3Key(fileKey) ? objectStorage : isDriveKey(fileKey) ? driveStorage : local);
+
+/** Where a stored file is, from its key. */
+export const storageTargetOf = (fileKey: string): StorageTarget => (isS3Key(fileKey) ? 'mega' : isDriveKey(fileKey) ? 'drive' : 'server');
+
+export const STORAGE_NAMES: Record<StorageTarget, string> = { server: 'the Orbit server', drive: 'Google Drive', mega: 'MEGA S4' };
+
+/** Whether the workspace can store files there now: MEGA S4 (its own bucket or Orbit's shared one) or a usable Drive. */
+export async function isStorageConnected(workspaceId: string, target: StorageTarget): Promise<boolean> {
+  if (target === 'mega') return !!s3Config() || !!(await getWorkspaceStorageInfo(workspaceId));
+  if (target === 'drive') {
+    const drive = await getWorkspaceDriveInfo(workspaceId);
+    return !!drive && !drive.requiresReconnect;
+  }
+  return true;
+}
+
+/** Stores a file in exactly that storage, never somewhere else: throws StorageUnavailableError when it isn't connected. */
+export async function uploadTo(target: StorageTarget, params: Parameters<StorageDriver['uploadFile']>[0]) {
+  const stored =
+    target === 'mega' ? await objectStorage.uploadFile(params) : target === 'drive' ? await driveStorage.uploadFile(params) : await local.uploadFile(params);
+  if (!stored) throw new StorageUnavailableError(`Connect ${STORAGE_NAMES[target]} first.`);
+  return stored;
+}
 
 /**
  * Classify file types into readable storage categories

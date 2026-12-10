@@ -1,8 +1,8 @@
-import { prisma } from '@orbit/db';
+import { prisma, Prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
 import { getOrCreateSystemBot } from './systemBot.js';
 import { extractMentionTokens, matchMentionedUserIds, mentionsChannel } from './mentionParser.js';
-import { withPushOverride } from './pushService.js';
+import { messageIdWithPushOverride } from './pushService.js';
 import { unreadMessageSql } from './unread.js';
 
 export async function handleMessageMentions({
@@ -64,11 +64,11 @@ export async function handleMessageMentions({
     const uniqueTargets = candidates.filter((u) => mentionedIds.has(u.id));
     const cleanSnippet = content.length > 250 ? `${content.slice(0, 247)}...` : content;
 
-    // 5b. @channel: one in-app notification per channel member, even if muted (not the author, not anyone personally
+    // 5b. @channel: one in-app notification per channel member who hasn't muted it (not the author, not anyone personally
     // mentioned — they get the fuller notice below). No bot DM per member: that would flood everyone's DMs.
     if (mentionsChannel(content)) {
       const channelMembers = await prisma.channelMember.findMany({
-        where: { channelId, userId: { notIn: [authorId, ...mentionedIds] } },
+        where: { channelId, userId: { notIn: [authorId, ...mentionedIds] }, notificationPreference: { not: 'MUTED' } },
         select: { userId: true },
       });
       if (channelMembers.length > 0) {
@@ -88,6 +88,17 @@ export async function handleMessageMentions({
     }
 
     if (uniqueTargets.length === 0) return;
+
+    // Members of the conversation are already alerted by the message itself (alertRecipients.ts: a mention by name
+    // always alerts), so their Orbit Bot note is posted silently; only someone outside it is alerted by the note.
+    const inConversation = new Set(
+      (
+        await prisma.channelMember.findMany({
+          where: { channelId, userId: { in: uniqueTargets.map((u) => u.id) } },
+          select: { userId: true },
+        })
+      ).map((m) => m.userId),
+    );
 
     const locationText = parentMessageId
       ? `in a thread in [#${channel.name}](channel://${channel.id})`
@@ -175,23 +186,25 @@ export async function handleMessageMentions({
         const bot = await getOrCreateSystemBot(workspaceId);
         const dmContent = `🤖 **Orbit Bot** • 🔔 **${authorName}** mentioned you ${locationText}:\n> ${cleanSnippet}\n\n[Jump to message →](${messageLink})`;
 
-        // The note is for the mentioned person only: its push goes to them (not the author, who shares this DM) and a
-        // tap opens the message they were mentioned in.
+        // The note is for the mentioned person only: it alerts them (never the author, who shares this DM) unless the
+        // message itself already did, and a tap opens the message they were mentioned in.
         const targetId = targetUser.id;
-        const dmMessage = await withPushOverride(
-          { userIds: [targetId], open: { channelId: channel.id, parentMessageId } },
-          () =>
-            prisma.message.create({
-              data: { channelId: dmChannel.id, botAppId: bot.id, content: dmContent },
-              include: {
-                user: { select: { id: true, username: true, displayName: true, avatarUrl: true, status: true } },
-                bot: true,
-                attachments: true,
-                reactions: { include: { user: { select: { id: true, displayName: true } } } },
-                _count: { select: { replies: true } },
-              },
-            }),
-        );
+        const noteId = messageIdWithPushOverride({
+          userIds: inConversation.has(targetId) ? [] : [targetId],
+          open: { channelId: channel.id, parentMessageId },
+        });
+        // Typed explicitly: an inferred create input with an explicit id sends the type checker out of memory.
+        const noteData: Prisma.MessageUncheckedCreateInput = { id: noteId, channelId: dmChannel.id, botAppId: bot.id, content: dmContent };
+        const dmMessage = await prisma.message.create({
+          data: noteData,
+          include: {
+            user: { select: { id: true, username: true, displayName: true, avatarUrl: true, status: true } },
+            bot: true,
+            attachments: true,
+            reactions: { include: { user: { select: { id: true, displayName: true } } } },
+            _count: { select: { replies: true } },
+          },
+        });
 
         // The author never sees the note arrive, so it mustn't come back as unread for them on their next load. Only
         // when they had nothing unread in this DM already: moving lastReadAt would otherwise hide real unread messages.

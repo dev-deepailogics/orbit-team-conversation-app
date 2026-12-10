@@ -95,14 +95,17 @@ describe('thread reply alerts', () => {
     await setPreference('d', 'ALL');
   });
 
-  it('alerts a mentions-only participant only when the reply @mentions them', async () => {
+  it('keeps alerting someone once they were mentioned in the thread, as they now follow it', async () => {
+    emitted.length = 0;
+    await reply('b', 'any update?');
+    assert.deepEqual(alertedRooms(), [room('d')], 'dave was pulled in by name; alice is still muted');
+  });
+
+  it('alerts a mentions-only participant: the thread is theirs, only muting silences it', async () => {
     await setPreference('a', 'MENTIONS');
     emitted.length = 0;
     await reply('b', 'no mention here');
-    assert.deepEqual(alertedRooms(), []);
-    emitted.length = 0;
-    await reply('b', 'ping @alice');
-    assert.deepEqual(alertedRooms(), [room('a')]);
+    assert.deepEqual(alertedRooms(), [room('a'), room('d')].sort());
     await setPreference('a', 'ALL');
   });
 });

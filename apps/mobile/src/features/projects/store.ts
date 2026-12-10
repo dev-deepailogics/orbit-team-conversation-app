@@ -1,17 +1,23 @@
 import { create } from 'zustand';
 import { getErrorMessage } from '@/lib/api';
-import { getProject, getProjects } from './services/projectApi';
+import { getColumnTickets, getProject, getProjects, moveTicket as moveTicketApi } from './services/projectApi';
 import type { Project, ProjectColumn, StatusFilter, Ticket } from './types';
-import { moveTicketInColumns } from './utils';
+import { insertByRecency, moveTicketInColumns, TICKET_PAGE, topOrderIndex } from './utils';
 
 interface ProjectState {
   projects: Project[];
   current: Project | null;
   isLoading: boolean;
   error: string;
+  // Per column of the open project: more pages on the server / a page request in flight.
+  hasMore: Record<string, boolean>;
+  loadingMore: Record<string, boolean>;
   loadProjects: (workspaceId: string, status?: StatusFilter) => Promise<void>;
   openProject: (projectId: string) => Promise<void>;
   closeProject: () => void;
+  loadMoreTickets: (columnId: string) => Promise<void>;
+  // Optimistically puts the ticket on top of the column, then persists; resyncs and rethrows on failure.
+  moveTicketTo: (t: Ticket, toColumnId: string) => Promise<void>;
 
   // Realtime + optimistic mutators (all no-ops when the data isn't loaded).
   upsertProject: (p: Project) => void;
@@ -23,11 +29,12 @@ interface ProjectState {
   addTicket: (t: Ticket) => void;
   updateTicket: (t: Ticket) => void;
   removeTicket: (ticketId: string) => void;
-  moveTicket: (t: Ticket, toColumnId: string, index: number) => void;
+  appendTickets: (columnId: string, tickets: Ticket[]) => void;
+  moveTicket: (t: Ticket, toColumnId: string, orderIndex: number) => void;
   reset: () => void;
 }
 
-const initial = { projects: [], current: null, isLoading: false, error: '' };
+const initial = { projects: [], current: null, isLoading: false, error: '', hasMore: {}, loadingMore: {} };
 
 // Guards against out-of-order responses when the user switches project/filter quickly.
 let listSeq = 0;
@@ -56,7 +63,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     set({ isLoading: true, error: '' });
     try {
       const current = await getProject(projectId);
-      if (req === openSeq) set({ current, isLoading: false });
+      if (req === openSeq) {
+        const hasMore = Object.fromEntries((current.columns ?? []).map(c => [c.id, (c.tickets?.length ?? 0) >= TICKET_PAGE]));
+        set({ current, hasMore, loadingMore: {}, isLoading: false });
+      }
     } catch (err) {
       if (req === openSeq) set({ isLoading: false, error: getErrorMessage(err, 'Failed to load project') });
     }
@@ -64,7 +74,40 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
   closeProject: () => {
     openSeq++;
-    set({ current: null, error: '' });
+    set({ current: null, error: '', hasMore: {}, loadingMore: {} });
+  },
+
+  loadMoreTickets: async columnId => {
+    const { current, hasMore, loadingMore } = get();
+    const col = current?.columns?.find(c => c.id === columnId);
+    if (!current || !col || !hasMore[columnId] || loadingMore[columnId]) return;
+    const req = openSeq;
+    const flag = (on: boolean) => set(s => ({ loadingMore: { ...s.loadingMore, [columnId]: on } }));
+    flag(true);
+    try {
+      // ponytail: offset paging; a live insert/delete can shift a page by one (appendTickets dedupes). Keyset cursor if it bites.
+      const page = await getColumnTickets(current.id, columnId, col.tickets?.length ?? 0);
+      if (req !== openSeq) return; // project closed or refreshed meanwhile
+      get().appendTickets(columnId, page);
+      if (page.length < TICKET_PAGE) set(s => ({ hasMore: { ...s.hasMore, [columnId]: false } }));
+    } catch {
+      // Silent: the next scroll to the end (or pull-to-refresh) retries.
+    } finally {
+      if (req === openSeq) flag(false);
+    }
+  },
+
+  moveTicketTo: async (t, toColumnId) => {
+    const projectId = t.projectId;
+    const target = get().current?.columns?.find(c => c.id === toColumnId);
+    const orderIndex = topOrderIndex(target?.tickets ?? [], t.id);
+    get().moveTicket(t, toColumnId, orderIndex);
+    try {
+      await moveTicketApi(projectId, t.id, toColumnId, orderIndex);
+    } catch (err) {
+      get().openProject(projectId);
+      throw err;
+    }
   },
 
   upsertProject: p =>
@@ -109,7 +152,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         ? s
         : withColumns(s, cols =>
             cols.map(c =>
-              c.id !== t.columnId || c.tickets?.some(x => x.id === t.id) ? c : { ...c, tickets: [...(c.tickets ?? []), t] },
+              c.id !== t.columnId || c.tickets?.some(x => x.id === t.id) ? c : { ...c, tickets: insertByRecency(c.tickets ?? [], t) },
             ),
           ),
     ),
@@ -120,7 +163,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       if (s.current?.id !== t.projectId) return s;
       return withColumns(s, cols => {
         const old = cols.find(c => c.tickets?.some(x => x.id === t.id));
-        if (old && old.id !== t.columnId) return moveTicketInColumns(cols, t, t.columnId, Infinity);
+        if (old && old.id !== t.columnId) return moveTicketInColumns(cols, t, t.columnId);
         return cols.map(c => ({ ...c, tickets: c.tickets?.map(x => (x.id === t.id ? { ...x, ...t } : x)) }));
       });
     }),
@@ -128,7 +171,19 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   removeTicket: ticketId =>
     set(s => withColumns(s, cols => cols.map(c => ({ ...c, tickets: c.tickets?.filter(x => x.id !== ticketId) })))),
 
-  moveTicket: (t, toColumnId, index) => set(s => withColumns(s, cols => moveTicketInColumns(cols, t, toColumnId, index))),
+  appendTickets: (columnId, tickets) =>
+    set(s =>
+      withColumns(s, cols =>
+        cols.map(c => {
+          if (c.id !== columnId) return c;
+          const seen = new Set((c.tickets ?? []).map(t => t.id));
+          return { ...c, tickets: [...(c.tickets ?? []), ...tickets.filter(t => !seen.has(t.id))] };
+        }),
+      ),
+    ),
+
+  moveTicket: (t, toColumnId, orderIndex) =>
+    set(s => withColumns(s, cols => moveTicketInColumns(cols, { ...t, orderIndex }, toColumnId))),
 
   reset: () => {
     listSeq++;

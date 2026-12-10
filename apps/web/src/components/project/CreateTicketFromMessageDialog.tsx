@@ -22,6 +22,17 @@ interface CreateTicketFromMessageDialogProps {
   onOpenCreateProject?: () => void;
 }
 
+/**
+ * The board a message's ticket goes to unless the user picks another: only when there is no real choice to make, i.e.
+ * the workspace has one board, or exactly one board reports to the message's channel. Otherwise nothing is preselected
+ * and the user picks, since a guess (say, the first board in the list) is how tickets ended up on the wrong board.
+ */
+const defaultProjectId = (projects: Project[], channelId: string | undefined): string => {
+  if (projects.length === 1) return projects[0].id;
+  const linked = channelId ? projects.filter((p) => p.notificationChannelId === channelId) : [];
+  return linked.length === 1 ? linked[0].id : '';
+};
+
 const EMPTY_DRAFT: TicketDraft = {
   title: '',
   columnId: '',
@@ -72,10 +83,19 @@ export const CreateTicketFromMessageDialog: React.FC<CreateTicketFromMessageDial
 
   const patch = (p: Partial<TicketDraft>) => setDraft((d) => ({ ...d, ...p }));
 
-  const loadProjectColumns = async (projId: string) => {
+  // The project whose columns were asked for last: a slower answer for a project picked before must not overwrite it
+  // (its columns would put the ticket in a column of another board).
+  const columnsForRef = useRef('');
+  const selectProject = async (projId: string) => {
+    columnsForRef.current = projId;
+    setSelectedProjectId(projId);
+    setColumns([]);
+    patch({ columnId: '' });
+    if (!projId) return;
     try {
       // Only columns are needed; keep the ticket payload minimal.
       const res = await api.get(`/api/projects/${projId}`, { params: { ticketLimit: 1 } });
+      if (columnsForRef.current !== projId) return;
       const cols: ProjectColumn[] = res.data.columns || [];
       setColumns(cols);
       patch({ columnId: cols[0]?.id || '' });
@@ -98,22 +118,22 @@ export const CreateTicketFromMessageDialog: React.FC<CreateTicketFromMessageDial
       }))
     );
 
-    const proj = projects[0];
-    if (proj) {
-      setSelectedProjectId(proj.id);
-      loadProjectColumns(proj.id);
-    } else {
-      setSelectedProjectId('');
-      setColumns([]);
-    }
-
     const cleanContent = (message.content || '').trim();
     const firstLine =
       cleanContent.split('\n')[0]?.replace(/^[#*`\-~>\s]+/, '').trim() || 'New Ticket from Message';
     setDraft({ ...EMPTY_DRAFT, title: firstLine.slice(0, 100) });
     setError('');
+    selectProject(defaultProjectId(projects, message.channelId));
+    // Only when opened for a message: live project updates (any board edited by anyone) must not reset what the user
+    // already picked or typed. `projects` is read here once, for the default.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, message, projects]);
+  }, [isOpen, message]);
+
+  // The picked board was deleted meanwhile: make the user pick again rather than create on a board that is gone
+  useEffect(() => {
+    if (selectedProjectId && !projects.some((p) => p.id === selectedProjectId)) selectProject('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects, selectedProjectId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -195,7 +215,7 @@ export const CreateTicketFromMessageDialog: React.FC<CreateTicketFromMessageDial
     <ModalShell
       width={640}
       title="Create ticket"
-      subtitle={`Add a ticket to the ${selectedProject?.name || 'selected'} board.`}
+      subtitle={selectedProject ? `Add a ticket to the ${selectedProject.name} board.` : 'Choose the board this ticket goes to.'}
       onClose={onClose}
       onSubmit={handleSubmit}
       footer={
@@ -203,7 +223,7 @@ export const CreateTicketFromMessageDialog: React.FC<CreateTicketFromMessageDial
           <SecondaryButton onClick={onClose} disabled={isSubmitting}>
             Cancel
           </SecondaryButton>
-          <PrimaryButton disabled={isSubmitting || !draft.title.trim() || !draft.columnId}>
+          <PrimaryButton disabled={isSubmitting || !selectedProjectId || !draft.title.trim() || !draft.columnId}>
             <Plus size={16} />
             {isSubmitting ? 'Creating…' : 'Create ticket'}
           </PrimaryButton>
@@ -224,10 +244,10 @@ export const CreateTicketFromMessageDialog: React.FC<CreateTicketFromMessageDial
             searchable
             searchPlaceholder="Search projects…"
             value={selectedProjectId}
+            placeholder="Choose a project board"
             options={projects.map((p) => ({ value: p.id, label: p.name, leading: <ProjectTile /> }))}
             onChange={(id) => {
-              setSelectedProjectId(id);
-              loadProjectColumns(id);
+              if (id !== selectedProjectId) selectProject(id);
             }}
           />
         }

@@ -2,9 +2,10 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
 import { availabilityViewersRoom, canViewUserAvailability, getWorkspaceAccess } from '../services/permissions.js';
+import { audit } from '../services/audit.js';
 
 // Helper: Get today's local date YYYY-MM-DD in PKT (UTC+5)
-function getTodayString(): string {
+export function getTodayString(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());
 }
 

@@ -4,6 +4,8 @@ import { prisma } from '@orbit/db';
 import { z } from 'zod';
 import { randomBytes } from 'crypto';
 import { isDemoEmail } from '../services/demoWorkspace.js';
+import { audit } from '../services/audit.js';
+import { clearFileSessionCookie, fileSessionCookie } from '../services/fileAccess.js';
 import { ACCESS_TOKEN_TTL, issueRefreshToken, revokeAllForUser, revokeByToken, rotateRefreshToken } from '../services/tokens.js';
 import {
   createAuthorizeRequest,
@@ -31,6 +33,14 @@ const readCookie = (header: string | undefined, name: string) =>
     .map((c) => c.trim())
     .find((c) => c.startsWith(`${name}=`))
     ?.slice(name.length + 1);
+
+// Per-client limits (per minute) on the routes attackers hit: password guessing, mass registration, token churn.
+const AUTH_LIMIT = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } });
+
+// Production switch: when true, only enterprise single sign-on (Microsoft Entra ID) is accepted; email/password sign-in and
+// self-registration are refused. Off by default so local and demo setups keep working.
+const localAuthDisabled = () => process.env.DISABLE_LOCAL_AUTH === 'true';
+const LOCAL_AUTH_DISABLED_MESSAGE = 'Password sign-in is disabled. Sign in with your organisation account.';
 
 const clientUrl = () => process.env.CLIENT_URL || 'http://localhost:3000';
 // The web login page maps these codes to friendly messages.
@@ -116,7 +126,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   });
 
   // Register
-  fastify.post('/register', async (request, reply) => {
+  fastify.post('/register', AUTH_LIMIT(5), async (request, reply) => {
+    if (localAuthDisabled()) return reply.status(403).send({ error: LOCAL_AUTH_DISABLED_MESSAGE });
     const parseResult = registerSchema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({ error: parseResult.error.errors[0].message });
@@ -150,11 +161,14 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       },
     });
 
+    reply.header('set-cookie', fileSessionCookie(user.id));
+    audit(request, { action: 'auth.register', actorId: user.id, actorLabel: user.email, targetType: 'user', targetId: user.id });
     return reply.status(201).send({ ...(await startSession(user)), user: publicUser(user) });
   });
 
   // Login
-  fastify.post('/login', async (request, reply) => {
+  fastify.post('/login', AUTH_LIMIT(10), async (request, reply) => {
+    if (localAuthDisabled()) return reply.status(403).send({ error: LOCAL_AUTH_DISABLED_MESSAGE });
     const parseResult = loginSchema.safeParse(request.body);
     if (!parseResult.success) {
       return reply.status(400).send({ error: parseResult.error.errors[0].message });
@@ -168,15 +182,18 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     // No passwordHash = Microsoft-only account; it can't sign in with a password.
     if (!user || !user.passwordHash) {
+      audit(request, { action: 'auth.login', outcome: 'failure', actorId: user?.id, actorLabel: email, metadata: { reason: user ? 'no_password' : 'unknown_user' } });
       return reply.status(401).send({ error: 'Invalid email or password' });
     }
 
     const isMatch = await bcrypt.compare(password, user.passwordHash);
     if (!isMatch) {
+      audit(request, { action: 'auth.login', outcome: 'failure', actorId: user.id, actorLabel: email, metadata: { reason: 'bad_password' } });
       return reply.status(401).send({ error: 'Invalid email or password' });
     }
 
     if (user.disabled) {
+      audit(request, { action: 'auth.login', outcome: 'failure', actorId: user.id, actorLabel: email, metadata: { reason: 'account_disabled' } });
       return reply.status(403).send({ error: 'Account is deactivated' });
     }
 
@@ -194,6 +211,8 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       }
     }
 
+    reply.header('set-cookie', fileSessionCookie(user.id));
+    audit(request, { action: 'auth.login', actorId: user.id, actorLabel: user.email, metadata: { method: 'password' } });
     return reply.send({ ...(await startSession(user)), user: publicUser(user) });
   });
 
@@ -221,6 +240,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     const pending = openCookie<PendingLogin>(config, 'login', readCookie(request.headers.cookie, MS_COOKIE));
     if (!pending || !query.code || query.state !== pending.state) {
+      audit(request, { action: 'auth.login', outcome: 'failure', metadata: { method: 'microsoft', reason: 'invalid_state' } });
       return reply.redirect(loginError('microsoft_invalid_state'));
     }
 
@@ -229,6 +249,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       profile = await exchangeCodeForProfile(config, query.code, pending.codeVerifier, pending.nonce);
     } catch (err) {
       request.log.warn({ reason: (err as Error).message }, 'Microsoft sign-in failed');
+      audit(request, { action: 'auth.login', outcome: 'failure', metadata: { method: 'microsoft', reason: 'token_exchange_failed' } });
       return reply.redirect(loginError('microsoft_failed'));
     }
 
@@ -252,6 +273,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         // ownership of the existing account with its password, and the login route links it then.
         const link: PendingLink = { providerUid: profile.providerUid, email };
         reply.header('set-cookie', linkCookie(sealCookie(config, 'link', link), 600));
+        audit(request, { action: 'auth.login', outcome: 'failure', actorLabel: email, metadata: { method: 'microsoft', reason: 'account_exists_unlinked' } });
         return reply.redirect(loginError('microsoft_account_exists'));
       }
 
@@ -269,13 +291,19 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       } catch (err) {
         // e.g. a concurrent callback for the same user won the unique constraint
         request.log.warn({ reason: (err as Error).message }, 'Microsoft sign-in: user creation failed');
+        audit(request, { action: 'auth.login', outcome: 'failure', metadata: { method: 'microsoft', reason: 'user_creation_failed' } });
         return reply.redirect(loginError('microsoft_failed'));
       }
     }
 
-    if (user.disabled) return reply.redirect(loginError('account_deactivated'));
+    if (user.disabled) {
+      audit(request, { action: 'auth.login', outcome: 'failure', actorId: user.id, actorLabel: user.email, metadata: { method: 'microsoft', reason: 'account_disabled' } });
+      return reply.redirect(loginError('account_deactivated'));
+    }
 
     const session = await startSession(user, 'microsoft');
+    reply.header('set-cookie', fileSessionCookie(user.id));
+    audit(request, { action: 'auth.login', actorId: user.id, actorLabel: user.email, metadata: { method: 'microsoft' } });
     // URL fragment: never sent to any server or logged; the login page stores it and strips it.
     return reply.redirect(
       `${clientUrl()}/login#token=${encodeURIComponent(session.accessToken)}&refreshToken=${encodeURIComponent(session.refreshToken)}`,
@@ -283,7 +311,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   });
 
   // Swap a refresh token for a new access token + rotated refresh token.
-  fastify.post('/refresh', async (request, reply) => {
+  fastify.post('/refresh', AUTH_LIMIT(60), async (request, reply) => {
     const parsed = refreshSchema.safeParse(request.body);
     if (!parsed.success) return reply.status(400).send({ error: 'refreshToken is required' });
 
@@ -294,9 +322,11 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     if (!user) return reply.status(401).send({ error: 'Invalid or expired refresh token' });
     if (user.disabled) {
       await revokeAllForUser(user.id);
+      audit(request, { action: 'auth.refresh', outcome: 'failure', actorId: user.id, actorLabel: user.email, metadata: { reason: 'account_disabled' } });
       return reply.status(403).send({ error: 'Account is deactivated' });
     }
 
+    reply.header('set-cookie', fileSessionCookie(user.id));
     return reply.send({
       accessToken: signAccessToken(user, rotated.provider),
       refreshToken: rotated.refreshToken,
@@ -307,7 +337,9 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   // Revoke this session's refresh token family. Always succeeds so clients can log out while offline-ish.
   fastify.post('/logout', async (request, reply) => {
     const parsed = refreshSchema.safeParse(request.body);
-    if (parsed.success) await revokeByToken(parsed.data.refreshToken).catch(() => {});
+    const loggedOutUserId = parsed.success ? await revokeByToken(parsed.data.refreshToken).catch(() => null) : null;
+    if (loggedOutUserId) audit(request, { action: 'auth.logout', actorId: loggedOutUserId });
+    reply.header('set-cookie', clearFileSessionCookie());
     return reply.send({ success: true });
   });
 
@@ -344,7 +376,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
   });
 
   // Change own password. Not available to provider (Microsoft) sessions, accounts without a password, or demo accounts.
-  fastify.post('/me/password', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+  fastify.post('/me/password', { preHandler: [fastify.authenticate], ...AUTH_LIMIT(5) }, async (request, reply) => {
     const { id, provider } = request.user as SessionUser;
     if (provider) {
       return reply.status(403).send({ error: 'Your password is managed by your sign-in provider' });
@@ -365,13 +397,16 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(403).send({ error: 'Your password is managed by your sign-in provider' });
     }
     if (!(await bcrypt.compare(currentPassword, user.passwordHash))) {
+      audit(request, { action: 'auth.password_change', outcome: 'failure', actorId: id, targetType: 'user', targetId: id, metadata: { reason: 'wrong_current_password' } });
       return reply.status(400).send({ error: 'Current password is incorrect' });
     }
 
     await prisma.user.update({ where: { id }, data: { passwordHash: await bcrypt.hash(newPassword, 10) } });
+    audit(request, { action: 'auth.password_change', actorId: id, targetType: 'user', targetId: id });
     // Sign out every other device, then hand this one a fresh session.
     await revokeAllForUser(id);
     const fresh = await prisma.user.findUniqueOrThrow({ where: { id } });
+    reply.header('set-cookie', fileSessionCookie(fresh.id));
     return reply.send({ success: true, ...(await startSession(fresh)) });
   });
 };

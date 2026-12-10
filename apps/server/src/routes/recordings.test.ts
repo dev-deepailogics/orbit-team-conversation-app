@@ -53,7 +53,8 @@ before(async () => {
   app.decorate('authenticate', async (req: any) => {
     req.user = { id: req.headers['x-test-user'], username: 'tester' };
   });
-  app.decorate('io', { to: () => ({ emit: () => {} }), emit: () => {} } as any);
+  const room = { emit: () => {}, except: () => room };
+  app.decorate('io', { to: () => room, emit: () => {} } as any);
   await app.register(multipart, { limits: { fileSize: 50 * 1024 * 1024 } }); // same global cap as index.ts
   await app.register(recordingRoutes, { prefix: '/api/recordings' });
 
