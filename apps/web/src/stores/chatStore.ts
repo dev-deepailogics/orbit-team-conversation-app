@@ -11,11 +11,42 @@ export interface TypingUser {
   username: string;
 }
 
+/** Where the open channel's loaded messages continue from (older messages load as the user scrolls up). */
+export interface MessagesPage {
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+/**
+ * A message this user sent that the server hasn't confirmed yet. Shown at the end of its conversation straight away,
+ * as "sending", then swapped for the real message (matched by clientId, which the server echoes back) or marked
+ * "failed" with a retry. Kept per conversation, so switching away and back still shows it.
+ */
+export interface PendingMessage {
+  clientId: string;
+  channelId: string;
+  /** Set for a thread reply. */
+  parentMessageId: string | null;
+  content: string;
+  /** Already uploaded (staged), so a retry sends the same files. */
+  attachments: NonNullable<Message['attachments']>;
+  quotedMessage: Message | null;
+  createdAt: string;
+  status: 'sending' | 'failed';
+  error?: string;
+}
+
 interface ChatState {
   currentWorkspace: Workspace | null;
   channels: Channel[];
   currentChannel: Channel | null;
+  /** The open channel's loaded messages, oldest first. Always the open channel's: see setCurrentChannel. */
   messages: Message[];
+  messagesHasMore: boolean;
+  messagesCursor: string | null;
+  /** The open channel's first page hasn't arrived and there was nothing cached to show meanwhile. */
+  messagesLoading: boolean;
+  pendingMessages: PendingMessage[];
   activeThread: Message | null;
   threadReplies: Message[];
   threadHasMore: boolean;
@@ -33,7 +64,16 @@ interface ChatState {
   updateChannel: (channel: Channel) => void;
   setCurrentChannel: (channel: Channel | null) => void;
   setMessages: (messages: Message[]) => void;
-  prependMessages: (olderMessages: Message[]) => void;
+  /**
+   * The latest page of `channelId`'s messages from the server. Ignored if another channel is open by now. Replaces what
+   * is shown (e.g. the cached copy, which may hold edits or deletions since), keeping messages that arrived live while it
+   * was on its way.
+   */
+  setMessagesPage: (channelId: string, latest: Message[], page: MessagesPage) => void;
+  /** Loading `channelId`'s messages failed: stop showing the loading state (keeps whatever is shown). */
+  endMessagesLoading: (channelId: string) => void;
+  /** An older page of `channelId`'s messages; ignored if another channel is open by now. */
+  prependMessages: (channelId: string, olderMessages: Message[], page: MessagesPage) => void;
   addMessage: (message: Message) => void;
   updateMessage: (message: Message) => void;
   /** New poll results (from a vote response or a poll:updated broadcast). */
@@ -55,17 +95,48 @@ interface ChatState {
   /** Record a new message's time; never moves a conversation's time backwards (messages arrive twice, out of order). */
   bumpActivity: (channelId: string, at: number) => void;
   removeAttachment: (fileId: string) => void;
+  addPending: (pending: PendingMessage) => void;
+  updatePending: (clientId: string, patch: Partial<Pick<PendingMessage, 'status' | 'error'>>) => void;
+  removePending: (clientId: string) => void;
   reset: () => void;
 }
 
 // Thread replies already counted, so a reply delivered twice doesn't bump a reply count twice (bounded, oldest dropped)
 const countedReplyIds = new Set<string>();
 
+// The newest messages of recently open channels, so switching back shows them at once while the latest page loads,
+// instead of a blank (or the previous channel's) list. Only the newest page is kept: the latest page then replaces all
+// of it, so nothing stale (an edit or deletion made while away) outlives the refresh. Bounded; least recent dropped.
+interface CachedChannel extends MessagesPage {
+  messages: Message[];
+}
+const CHANNEL_CACHE_SIZE = 30;
+const CACHED_MESSAGES = 30;
+const channelCache = new Map<string, CachedChannel>();
+const cacheChannel = (channelId: string, messages: Message[], page: MessagesPage) => {
+  const trimmed = messages.length > CACHED_MESSAGES;
+  const kept = trimmed ? messages.slice(-CACHED_MESSAGES) : messages;
+  channelCache.delete(channelId); // re-insert so it becomes the most recent
+  channelCache.set(channelId, {
+    messages: kept,
+    hasMore: trimmed || page.hasMore,
+    nextCursor: trimmed ? kept[0].id : page.nextCursor,
+  });
+  if (channelCache.size > CHANNEL_CACHE_SIZE) channelCache.delete(channelCache.keys().next().value as string);
+};
+
+const withoutPending = (pending: PendingMessage[], clientId?: string) =>
+  clientId && pending.some((p) => p.clientId === clientId) ? pending.filter((p) => p.clientId !== clientId) : pending;
+
 export const useChatStore = create<ChatState>((set) => ({
   currentWorkspace: null,
   channels: [],
   currentChannel: null,
   messages: [],
+  messagesHasMore: false,
+  messagesCursor: null,
+  messagesLoading: false,
+  pendingMessages: [],
   activeThread: null,
   threadReplies: [],
   threadHasMore: false,
@@ -75,12 +146,17 @@ export const useChatStore = create<ChatState>((set) => ({
   unreadCounts: {},
   lastActivity: {},
 
-  reset: () =>
+  reset: () => {
+    channelCache.clear(); // another account may sign in next: nothing of this one's may show
     set({
       currentWorkspace: null,
       channels: [],
       currentChannel: null,
       messages: [],
+      messagesHasMore: false,
+      messagesCursor: null,
+      messagesLoading: false,
+      pendingMessages: [],
       activeThread: null,
       threadReplies: [],
       threadHasMore: false,
@@ -89,7 +165,8 @@ export const useChatStore = create<ChatState>((set) => ({
       typingUsers: {},
       unreadCounts: {},
       lastActivity: {},
-    }),
+    });
+  },
 
   setCurrentWorkspace: (workspace) => set({ currentWorkspace: workspace }),
   setChannels: (channels) => set({ channels }),
@@ -99,14 +176,32 @@ export const useChatStore = create<ChatState>((set) => ({
       currentChannel: state.currentChannel?.id === channel.id ? channel : state.currentChannel,
     })),
   setCurrentChannel: (channel) =>
-    set((state) => ({
-      currentChannel: channel,
-      activeThread: null,
-      threadLoading: false,
-      unreadCounts: channel
-        ? { ...state.unreadCounts, [channel.id]: 0 }
-        : state.unreadCounts,
-    })),
+    set((state) => {
+      const base = {
+        currentChannel: channel,
+        activeThread: null,
+        threadLoading: false,
+        unreadCounts: channel ? { ...state.unreadCounts, [channel.id]: 0 } : state.unreadCounts,
+      };
+      if (state.currentChannel?.id === channel?.id) return base;
+
+      // Switching: keep what the previous channel showed, and show the new one's last known messages (if any) while its
+      // latest page loads. Never the previous channel's messages under the new channel's name.
+      if (state.currentChannel && !state.messagesLoading) {
+        cacheChannel(state.currentChannel.id, state.messages, {
+          hasMore: state.messagesHasMore,
+          nextCursor: state.messagesCursor,
+        });
+      }
+      const cached = channel ? channelCache.get(channel.id) : undefined;
+      return {
+        ...base,
+        messages: cached?.messages ?? [],
+        messagesHasMore: cached?.hasMore ?? false,
+        messagesCursor: cached?.nextCursor ?? null,
+        messagesLoading: !!channel && !cached,
+      };
+    }),
   setUnreadCounts: (counts) =>
     set((state) => ({
       unreadCounts: state.currentChannel ? { ...counts, [state.currentChannel.id]: 0 } : counts,
@@ -117,21 +212,51 @@ export const useChatStore = create<ChatState>((set) => ({
       (state.lastActivity[channelId] ?? 0) >= at ? state : { lastActivity: { ...state.lastActivity, [channelId]: at } },
     ),
   setMessages: (messages) => set({ messages }),
-  
-  prependMessages: (olderMessages) =>
+
+  setMessagesPage: (channelId, latest, page) =>
     set((state) => {
+      if (state.currentChannel?.id !== channelId) return state;
+      const latestIds = new Set(latest.map((m) => m.id));
+      // Messages that arrived live while the page was on its way are newer than it, so they aren't in it. (Without a
+      // newest message to compare with, only what arrived since the switch, i.e. nothing from a cached copy, counts.)
+      const newestAt = latest.length > 0 ? latest[latest.length - 1].createdAt : null;
+      const arrived = newestAt
+        ? state.messages.filter((m) => !latestIds.has(m.id) && m.createdAt > newestAt)
+        : state.messagesLoading
+          ? state.messages
+          : [];
+      return {
+        messages: [...latest, ...arrived],
+        messagesHasMore: page.hasMore,
+        messagesCursor: page.nextCursor,
+        messagesLoading: false,
+      };
+    }),
+
+  endMessagesLoading: (channelId) =>
+    set((state) => (state.currentChannel?.id === channelId && state.messagesLoading ? { messagesLoading: false } : state)),
+
+  prependMessages: (channelId, olderMessages, page) =>
+    set((state) => {
+      if (state.currentChannel?.id !== channelId) return state;
       const existingIds = new Set(state.messages.map((m) => m.id));
       const uniqueOlder = olderMessages.filter((m) => !existingIds.has(m.id));
-      return { messages: [...uniqueOlder, ...state.messages] };
+      return {
+        messages: [...uniqueOlder, ...state.messages],
+        messagesHasMore: page.hasMore,
+        messagesCursor: page.nextCursor,
+      };
     }),
 
   addMessage: (message) =>
     set((state) => {
-      // Don't duplicate
-      if (state.messages.some((m) => m.id === message.id)) {
-        return state;
+      // The sender's own copy replaces its "sending" placeholder, wherever that is shown
+      const pendingMessages = withoutPending(state.pendingMessages, message.clientId);
+      const belongsHere = !message.channelId || message.channelId === state.currentChannel?.id;
+      if (!belongsHere || state.messages.some((m) => m.id === message.id)) {
+        return pendingMessages === state.pendingMessages ? state : { pendingMessages };
       }
-      return { messages: [...state.messages, message] };
+      return { messages: [...state.messages, message], pendingMessages };
     }),
 
   updateMessage: (message) =>
@@ -217,8 +342,11 @@ export const useChatStore = create<ChatState>((set) => ({
 
   addThreadReply: (reply) =>
     set((state) => {
+      const pendingMessages = withoutPending(state.pendingMessages, reply.clientId);
       // A reply can arrive more than once (the HTTP response plus the socket echo, anonymous channels send two copies)
-      if (countedReplyIds.has(reply.id)) return state;
+      if (countedReplyIds.has(reply.id)) {
+        return pendingMessages === state.pendingMessages ? state : { pendingMessages };
+      }
       countedReplyIds.add(reply.id);
       if (countedReplyIds.size > 1000) countedReplyIds.delete(countedReplyIds.values().next().value as string);
 
@@ -227,6 +355,7 @@ export const useChatStore = create<ChatState>((set) => ({
       const inOpenThread =
         state.activeThread?.id === reply.parentMessageId && !state.threadReplies.some((r) => r.id === reply.id);
       return {
+        pendingMessages,
         threadReplies: inOpenThread ? [...state.threadReplies, reply] : state.threadReplies,
         messages: state.messages.map((m) =>
           m.id === reply.parentMessageId ? { ...m, replyCount: (m.replyCount || 0) + 1 } : m
@@ -265,6 +394,21 @@ export const useChatStore = create<ChatState>((set) => ({
           [channelId]: (state.unreadCounts[channelId] || 0) + 1,
         },
       };
+    }),
+
+  addPending: (pending) => set((state) => ({ pendingMessages: [...state.pendingMessages, pending] })),
+
+  updatePending: (clientId, patch) =>
+    set((state) =>
+      state.pendingMessages.some((p) => p.clientId === clientId)
+        ? { pendingMessages: state.pendingMessages.map((p) => (p.clientId === clientId ? { ...p, ...patch } : p)) }
+        : state,
+    ),
+
+  removePending: (clientId) =>
+    set((state) => {
+      const pendingMessages = withoutPending(state.pendingMessages, clientId);
+      return pendingMessages === state.pendingMessages ? state : { pendingMessages };
     }),
 
   clearUnread: (channelId) =>

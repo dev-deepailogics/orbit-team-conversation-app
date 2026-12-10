@@ -1,0 +1,131 @@
+import type { Message } from '@orbit/types';
+import { api } from './api';
+import { discardStagedUpload } from './stagedUploads';
+import { loadOutbox, saveOutbox } from './drafts';
+import { useChatStore, type PendingMessage } from '../stores/chatStore';
+
+/**
+ * Sending messages and thread replies. A message shows in its conversation the moment it is sent, as "sending"; when the
+ * server confirms it, the real message takes its place (matched by clientId, echoed back in both the response and the
+ * live broadcast, whichever comes first). If it can't be sent it stays, marked "failed", with retry and discard.
+ */
+
+// Past this a send counts as failed (it can still be retried). Without it a hung request would show "sending" forever.
+const SEND_TIMEOUT_MS = 30_000;
+
+export interface OutgoingMessage {
+  channelId: string;
+  /** Set for a thread reply. */
+  parentMessageId?: string | null;
+  content: string;
+  attachments?: PendingMessage['attachments'];
+  quotedMessage?: Message | null;
+}
+
+// One queue per conversation (channel, or thread), so messages sent in quick succession arrive in the order written.
+const queues = new Map<string, Promise<void>>();
+
+const newClientId = () =>
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+
+const findPending = (clientId: string) => useChatStore.getState().pendingMessages.find((p) => p.clientId === clientId);
+
+async function deliver(pending: PendingMessage) {
+  // Discarded while it waited its turn
+  if (!findPending(pending.clientId)) return;
+  const url = pending.parentMessageId
+    ? `/api/messages/${pending.parentMessageId}/replies`
+    : `/api/channels/${pending.channelId}/messages`;
+  try {
+    const res = await api.post<Message>(
+      url,
+      {
+        content: pending.content,
+        attachments: pending.attachments,
+        quotedMessageId: pending.quotedMessage?.id,
+        clientId: pending.clientId,
+      },
+      { timeout: SEND_TIMEOUT_MS },
+    );
+    const message: Message = { ...res.data, clientId: pending.clientId };
+    const store = useChatStore.getState();
+    if (pending.parentMessageId) store.addThreadReply(message);
+    else store.addMessage(message);
+    // Also when the message wasn't added here (its conversation isn't open): it is no longer pending either way
+    store.removePending(pending.clientId);
+  } catch (err: any) {
+    const error =
+      err?.response?.data?.error || (err?.code === 'ECONNABORTED' ? 'Timed out' : !err?.response ? 'No connection' : 'Not sent');
+    useChatStore.getState().updatePending(pending.clientId, { status: 'failed', error });
+  }
+}
+
+function enqueue(pending: PendingMessage) {
+  const key = pending.parentMessageId ?? pending.channelId;
+  const next = (queues.get(key) ?? Promise.resolve()).then(() => deliver(pending));
+  queues.set(key, next);
+  next.finally(() => {
+    if (queues.get(key) === next) queues.delete(key);
+  });
+}
+
+// Unsent messages are saved on this device for the signed-in user, so a reload or closed tab doesn't lose them
+let outboxUserId: string | null = null;
+if (typeof window !== 'undefined') {
+  useChatStore.subscribe((state, prev) => {
+    if (outboxUserId && state.pendingMessages !== prev.pendingMessages) saveOutbox(outboxUserId, state.pendingMessages);
+  });
+}
+
+/**
+ * Bring back this user's messages that were never confirmed (the page was reloaded or closed meanwhile), as failed: the
+ * user decides whether to send them again (a resend the server already has is not posted twice; see sendOnce).
+ */
+export function restoreOutbox(userId: string) {
+  outboxUserId = userId;
+  const store = useChatStore.getState();
+  const known = new Set(store.pendingMessages.map((p) => p.clientId));
+  for (const saved of loadOutbox<PendingMessage>(userId)) {
+    if (!saved?.clientId || !saved.channelId || known.has(saved.clientId)) continue;
+    store.addPending({
+      ...saved,
+      attachments: saved.attachments ?? [],
+      status: 'failed',
+      error: saved.status === 'sending' ? 'Interrupted' : saved.error,
+    });
+  }
+}
+
+/** Show the message at once and send it. */
+export function sendMessage(outgoing: OutgoingMessage) {
+  const pending: PendingMessage = {
+    clientId: newClientId(),
+    channelId: outgoing.channelId,
+    parentMessageId: outgoing.parentMessageId ?? null,
+    content: outgoing.content,
+    attachments: outgoing.attachments ?? [],
+    quotedMessage: outgoing.quotedMessage ?? null,
+    createdAt: new Date().toISOString(),
+    status: 'sending',
+  };
+  useChatStore.getState().addPending(pending);
+  enqueue(pending);
+}
+
+/** Send a failed message again. */
+export function retryMessage(clientId: string) {
+  const pending = findPending(clientId);
+  if (!pending || pending.status !== 'failed') return;
+  useChatStore.getState().updatePending(clientId, { status: 'sending', error: undefined });
+  enqueue(pending);
+}
+
+/** Drop a failed message, and the files uploaded for it. */
+export function discardMessage(clientId: string) {
+  const pending = findPending(clientId);
+  if (!pending || pending.status !== 'failed') return;
+  useChatStore.getState().removePending(clientId);
+  pending.attachments.forEach(discardStagedUpload);
+}

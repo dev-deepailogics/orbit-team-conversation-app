@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import { NoMatches, matchesSearch } from "@/components/ui/DropdownSearch";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 
 import { TicketTypeIcon } from "./TicketTypeIcon";
 import { TICKET_TYPES } from "../../lib/ticketTypes";
@@ -174,12 +175,26 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
   const [editAssignedEmployees, setEditAssignedEmployees] = useState<
     Array<{ name: string; uid?: string }>
   >([]);
+  const [editEmployeeQuery, setEditEmployeeQuery] = useState("");
+  const editEmployeeInputRef = useRef<HTMLInputElement>(null);
   const [editEmployeeDropdownOpen, setEditEmployeeDropdownOpen] =
     useState(false);
   const editEmployeeFieldRef = useRef<HTMLDivElement>(null);
   useClickOutside(editEmployeeFieldRef, editEmployeeDropdownOpen, () =>
     setEditEmployeeDropdownOpen(false),
   );
+  useEffect(() => {
+    if (!editEmployeeDropdownOpen) setEditEmployeeQuery("");
+  }, [editEmployeeDropdownOpen]);
+  const memberName = (member: any): string =>
+    member.user?.displayName || member.user?.name || member.displayName || member.name || "Member";
+  const memberUid = (member: any): string | undefined => member.userId || member.user?.id || member.id;
+  // Picking a person clears the typed search and keeps the cursor in the box for the next one.
+  const pickEmployee = (member: any) => {
+    handleToggleEditEmployee(memberName(member), memberUid(member));
+    setEditEmployeeQuery("");
+    editEmployeeInputRef.current?.focus();
+  };
   const [isUpdatingProject, setIsUpdatingProject] = useState(false);
 
   const handleOpenEditProject = () => {
@@ -265,6 +280,91 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
   const [draggedTicketId, setDraggedTicketId] = useState<string | null>(null);
   const [draggedColId, setDraggedColId] = useState<string | null>(null);
   const [dragOverColId, setDragOverColId] = useState<string | null>(null);
+
+  // Auto-scroll board horizontally when dragging a ticket or column near the edge
+  const boardScrollRef = useRef<HTMLDivElement | null>(null);
+  const autoScrollSpeedRef = useRef<number>(0);
+  const scrollAnimFrameRef = useRef<number | null>(null);
+
+  const stopAutoScroll = useCallback(() => {
+    if (scrollAnimFrameRef.current !== null) {
+      cancelAnimationFrame(scrollAnimFrameRef.current);
+      scrollAnimFrameRef.current = null;
+    }
+    autoScrollSpeedRef.current = 0;
+  }, []);
+
+  const startAutoScroll = useCallback(() => {
+    if (scrollAnimFrameRef.current !== null) return;
+    const step = () => {
+      if (boardScrollRef.current && autoScrollSpeedRef.current !== 0) {
+        boardScrollRef.current.scrollLeft += autoScrollSpeedRef.current;
+        scrollAnimFrameRef.current = requestAnimationFrame(step);
+      } else {
+        scrollAnimFrameRef.current = null;
+      }
+    };
+    scrollAnimFrameRef.current = requestAnimationFrame(step);
+  }, []);
+
+  const handleDragEdgeScroll = useCallback((clientX: number, clientY: number) => {
+    const el = boardScrollRef.current;
+    if (!el) return;
+
+    const rect = el.getBoundingClientRect();
+    // Allow vertical margin beyond container so dragging slightly above/below still scrolls
+    if (clientY < rect.top - 80 || clientY > rect.bottom + 80) {
+      stopAutoScroll();
+      return;
+    }
+
+    const EDGE_ZONE = 140; // distance from edge in px to trigger auto-scroll
+    const MAX_SPEED = 24;  // max pixels per frame
+
+    if (clientX >= rect.right - EDGE_ZONE) {
+      // Near right edge -> scroll right
+      const distanceIntoEdge = clientX - (rect.right - EDGE_ZONE);
+      const intensity = Math.min(2.0, Math.max(0.1, distanceIntoEdge / EDGE_ZONE));
+      autoScrollSpeedRef.current = Math.max(4, Math.round(intensity * MAX_SPEED));
+      startAutoScroll();
+    } else if (clientX <= rect.left + EDGE_ZONE) {
+      // Near left edge -> scroll left
+      const distanceIntoEdge = (rect.left + EDGE_ZONE) - clientX;
+      const intensity = Math.min(2.0, Math.max(0.1, distanceIntoEdge / EDGE_ZONE));
+      autoScrollSpeedRef.current = -Math.max(4, Math.round(intensity * MAX_SPEED));
+      startAutoScroll();
+    } else {
+      stopAutoScroll();
+    }
+  }, [startAutoScroll, stopAutoScroll]);
+
+  // Window drag listeners when actively dragging
+  useEffect(() => {
+    const isDragging = !!(draggedTicketId || draggedColId);
+    if (!isDragging) {
+      stopAutoScroll();
+      return;
+    }
+
+    const onWindowDragOver = (e: DragEvent) => {
+      handleDragEdgeScroll(e.clientX, e.clientY);
+    };
+
+    const onWindowDragEnd = () => {
+      stopAutoScroll();
+    };
+
+    window.addEventListener("dragover", onWindowDragOver);
+    window.addEventListener("dragend", onWindowDragEnd);
+    window.addEventListener("drop", onWindowDragEnd);
+
+    return () => {
+      window.removeEventListener("dragover", onWindowDragOver);
+      window.removeEventListener("dragend", onWindowDragEnd);
+      window.removeEventListener("drop", onWindowDragEnd);
+      stopAutoScroll();
+    };
+  }, [draggedTicketId, draggedColId, handleDragEdgeScroll, stopAutoScroll]);
 
   // Column reordering helper (button click: left/right)
   const handleMoveColumn = async (
@@ -551,6 +651,7 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
 
   const handleDrop = async (e: React.DragEvent, toColumnId: string) => {
     e.preventDefault();
+    stopAutoScroll();
     setDragOverColId(null);
     setDraggedTicketId(null);
     setDraggedColId(null);
@@ -1025,6 +1126,8 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                   label="Assignee"
                   value={filterAssignee}
                   onChange={setFilterAssignee}
+                  searchable
+                  searchPlaceholder="Search people…"
                   options={[
                     { value: "ALL", label: "Anyone" },
                     { value: "ME", label: "Assigned to me" },
@@ -1057,6 +1160,8 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                   label="Label"
                   value={filterLabel}
                   onChange={setFilterLabel}
+                  searchable
+                  searchPlaceholder="Search labels…"
                   options={[{ value: "ALL", label: "Any label" }, ...allLabels.map((l) => ({ value: l, label: l }))]}
                 />
               </>
@@ -1092,7 +1197,14 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
             }
           />
         ) : (
-          <div className="flex-1 min-h-0 overflow-x-auto px-3 sm:px-6 py-4 flex items-stretch gap-4">
+          <div
+            ref={boardScrollRef}
+            onDragOver={(e) => {
+              e.preventDefault();
+              handleDragEdgeScroll(e.clientX, e.clientY);
+            }}
+            className="flex-1 min-h-0 overflow-x-auto px-3 sm:px-6 py-4 flex items-stretch gap-4"
+          >
             {columns.map((column, colIndex) => {
               const colTickets = (column.tickets || []).filter(filterTicket);
               const isDragTarget = dragOverColId === column.id;
@@ -1126,7 +1238,10 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                       e.dataTransfer.setData("text/plain", JSON.stringify({ type: "column", columnId: column.id }));
                       e.dataTransfer.effectAllowed = "move";
                     }}
-                    onDragEnd={() => setDraggedColId(null)}
+                    onDragEnd={() => {
+                      setDraggedColId(null);
+                      stopAutoScroll();
+                    }}
                     className="h-8 px-2 flex items-center justify-between gap-2 shrink-0 cursor-grab active:cursor-grabbing"
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -1266,6 +1381,7 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                           onDragEnd={() => {
                             setDraggedTicketId(null);
                             setDragOverColId(null);
+                            stopAutoScroll();
                           }}
                           onClick={() => {
                             setEditingTicket(ticket);
@@ -1655,15 +1771,13 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                   Assign Employees
                 </label>
                 <div
-                  onClick={() => setEditEmployeeDropdownOpen((prev) => !prev)}
-                  className="min-h-[46px] w-full px-2.5 py-2 rounded-xl bg-[var(--theme-bg-app)] border border-[var(--theme-border)] flex flex-wrap items-center gap-1.5 cursor-pointer hover:border-[var(--theme-border)] transition pr-8 relative"
+                  onClick={() => {
+                    setEditEmployeeDropdownOpen(true);
+                    editEmployeeInputRef.current?.focus();
+                  }}
+                  className="min-h-[46px] w-full px-2.5 py-2 rounded-xl bg-[var(--theme-bg-app)] border border-[var(--theme-border)] flex flex-wrap items-center gap-1.5 cursor-text transition pr-8 relative focus-within:border-[var(--theme-primary)]"
                 >
-                  {editAssignedEmployees.length === 0 ? (
-                    <span className="text-[var(--theme-text-muted)] text-xs px-1 select-none">
-                      Select employees to assign...
-                    </span>
-                  ) : (
-                    editAssignedEmployees.map((emp) => (
+                  {editAssignedEmployees.map((emp) => (
                       <span
                         key={emp.name}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--theme-bg-surface)] text-[var(--theme-text)] border border-[var(--theme-border)] shadow-xs"
@@ -1682,12 +1796,43 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                           <X size={12} />
                         </button>
                       </span>
-                    ))
-                  )}
-                  <ChevronDown
-                    size={16}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--theme-text-muted)]"
+                    ))}
+                  <input
+                    ref={editEmployeeInputRef}
+                    value={editEmployeeQuery}
+                    onChange={(e) => {
+                      setEditEmployeeQuery(e.target.value);
+                      setEditEmployeeDropdownOpen(true);
+                    }}
+                    onFocus={() => setEditEmployeeDropdownOpen(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const first = (members || []).find((m: any) => matchesSearch(memberName(m), editEmployeeQuery));
+                        if (first) pickEmployee(first);
+                      } else if (e.key === "Escape" && editEmployeeDropdownOpen) {
+                        e.stopPropagation();
+                        setEditEmployeeDropdownOpen(false);
+                      } else if (e.key === "Backspace" && !editEmployeeQuery && editAssignedEmployees.length > 0) {
+                        setEditAssignedEmployees((prev) => prev.filter((e) => e.name !== editAssignedEmployees[editAssignedEmployees.length - 1].name));
+                      }
+                    }}
+                    placeholder={editAssignedEmployees.length === 0 ? "Search and select employees..." : ""}
+                    aria-label="Search employees"
+                    className="flex-1 min-w-[80px] bg-transparent outline-none text-xs px-1 py-0.5 text-[var(--theme-text)] placeholder:text-[var(--theme-text-muted)]"
                   />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={editEmployeeDropdownOpen ? "Close list" : "Open list"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditEmployeeDropdownOpen((prev) => !prev);
+                    }}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--theme-text-muted)]"
+                  >
+                    <ChevronDown size={16} />
+                  </button>
                 </div>
 
                 {editEmployeeDropdownOpen && (
@@ -1699,7 +1844,11 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                     }}
                   >
                     {members && members.length > 0 ? (
-                      members.map((member: any) => {
+                      members
+                        .filter((member: any) =>
+                          matchesSearch(memberName(member), editEmployeeQuery),
+                        )
+                        .map((member: any) => {
                         const mName =
                           member.user?.displayName ||
                           member.user?.name ||
@@ -1714,9 +1863,7 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                         return (
                           <div
                             key={mUid || mName}
-                            onClick={() =>
-                              handleToggleEditEmployee(mName, mUid)
-                            }
+                            onClick={() => pickEmployee(member)}
                             className={`flex items-center justify-between px-3 py-1.5 rounded-lg cursor-pointer text-xs transition ${
                               isAssigned
                                 ? "bg-blue-600/20 text-blue-700 dark:text-blue-300 font-semibold"
@@ -1738,6 +1885,8 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                         No team members found in workspace
                       </div>
                     )}
+                    {members?.length > 0 &&
+                      members.every((m: any) => !matchesSearch(memberName(m), editEmployeeQuery)) && <NoMatches />}
                   </div>
                 )}
               </div>

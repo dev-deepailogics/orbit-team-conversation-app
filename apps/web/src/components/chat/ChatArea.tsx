@@ -70,7 +70,8 @@ import {
 import { ChannelStorageModal } from "./ChannelStorageModal";
 import { ChannelDetailsModal } from "../channel/ChannelDetailsModal";
 import { CompressFileConfirmModal } from "./CompressFileConfirmModal";
-import { compressFile } from "../../lib/compression";
+import { compressFile, shouldCompress } from "../../lib/compression";
+import { isUploadCancelled, partitionUploadable, uploadErrorMessage, uploadFile } from "../../lib/fileUpload";
 import { PinnedMessagesModal } from "./PinnedMessagesModal";
 import { AnonymousPersonaModal } from "../channel/AnonymousPersonaModal";
 import { UserHoverCard } from "./UserHoverCard";
@@ -80,6 +81,9 @@ import { ForwardMessageDialog } from "./ForwardMessageDialog";
 import { PollCard } from "./PollCard";
 import { CreatePollModal } from "./CreatePollModal";
 import { MessageChangeNote } from "./MessageChangeNote";
+import { PendingMessageRow } from "./PendingMessageRow";
+import { MessageRowsSkeleton } from "./MessageRowsSkeleton";
+import { sendMessage } from "../../lib/outbox";
 // Anonymous-feed warm accent (Figma amber/600); text uses a darker mix so it stays readable on any theme.
 const ANON_WARM = "#D97706";
 const ANON_WARM_TEXT = "color-mix(in srgb, #D97706 70%, var(--theme-text))";
@@ -195,6 +199,8 @@ interface ChatAreaProps {
   currentUser: UserProfile | null;
   typingUsers: string[];
   hasMoreMessages?: boolean;
+  /** The first page of this channel's messages is still loading (and nothing was cached to show meanwhile). */
+  isLoadingMessages?: boolean;
   isLoadingOlder?: boolean;
   onLoadOlderMessages?: () => void;
   onOpenThread: (message: Message) => void;
@@ -229,6 +235,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   currentUser,
   typingUsers,
   hasMoreMessages = false,
+  isLoadingMessages = false,
   isLoadingOlder = false,
   onLoadOlderMessages,
   onOpenThread,
@@ -256,7 +263,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   useEffect(() => {
     setContent(initialDraft ?? "");
   }, [initialDraft, channel.id]);
-  const sendingRef = useRef(false);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(
     null,
   );
@@ -304,6 +310,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [pendingCompressFiles, setPendingCompressFiles] = useState<File[]>([]);
   const [showCompressModal, setShowCompressModal] = useState(false);
   const [isCompressing, setIsCompressing] = useState(false);
+  // Which file is uploading and how far along it is (null when idle); the controller cancels it.
+  const [uploadProgress, setUploadProgress] = useState<{ name: string; percent: number; index: number; total: number } | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   const currentWorkspace = useChatStore((state) => state.currentWorkspace);
   const notificationPreference =
@@ -394,6 +403,30 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         status: u.status,
       }));
   }, [members, channel.isAnonymous]);
+
+  // Messages sent here that the server hasn't confirmed yet (shown after the list as "sending" / "not sent")
+  const pendingMessages = useChatStore((s) => s.pendingMessages);
+  const pendingHere = useMemo(
+    () => pendingMessages.filter((p) => p.channelId === channel.id && !p.parentMessageId),
+    [pendingMessages, channel.id],
+  );
+  const pendingAuthor = useMemo(
+    () =>
+      channel.isAnonymous
+        ? { name: anonProfile?.anonName || "Anonymous", anonEmoji: anonProfile?.anonEmoji || "🎭" }
+        : { name: currentUser?.displayName || "You", avatarUrl: currentUser?.avatarUrl },
+    [channel.isAnonymous, anonProfile, currentUser?.displayName, currentUser?.avatarUrl],
+  );
+
+  const pendingRows = pendingHere.map((pending) => (
+    <PendingMessageRow
+      key={pending.clientId}
+      pending={pending}
+      author={pendingAuthor}
+      mentionMembers={mentionUsers}
+      currentUsername={currentUser?.username}
+    />
+  ));
 
   const handleMentionClick = (username: string) => {
     if (channel.isAnonymous) return;
@@ -622,55 +655,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       }
     }
 
-    if (sendingRef.current) return;
-    sendingRef.current = true;
+    if (isUploading) return; // the files still uploading would be left out
     const sentAttachments = attachments;
     const sentReplyTo = replyingToMessage;
-    // Clear input immediately so a second Enter can't resend
+    // The message shows in the conversation at once, as "sending" (with a retry if it fails), so the composer is free
+    // for the next one straight away
+    sendMessage({
+      channelId: channel.id,
+      content: trimmed,
+      attachments: sentAttachments,
+      quotedMessage: sentReplyTo,
+    });
     editorRef.current?.clear();
     setContent("");
-    clearDraft(currentUser.id, channel.id); // cleared now, not after the request, so text typed while it sends isn't wiped
+    clearDraft(currentUser.id, channel.id);
     // Stop the typing indicator for everyone now, not after the request finishes
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     getSocket().emit("typing:stop", { channelId: channel.id });
     setAttachments([]);
     setReplyingToMessage(null);
-
-    try {
-      const res = await api.post(`/api/channels/${channel.id}/messages`, {
-        content: trimmed,
-        attachments: sentAttachments,
-        quotedMessageId: sentReplyTo?.id,
-      });
-
-      // Optimistically append sent message immediately to avoid channel reload delay
-      useChatStore.getState().addMessage(res.data);
-
-      setShowEmoji(false);
-      const socket = getSocket();
-      socket.emit("typing:stop", { channelId: channel.id });
-    } catch (err) {
-      console.error("Failed to send message", err);
-      setAttachments(sentAttachments);
-      setReplyingToMessage(sentReplyTo);
-      // Put the unsent text back (unless the user already started a new one) so a failed send isn't lost
-      if (!editorRef.current?.getText()) {
-        editorRef.current?.setMarkdown(trimmed);
-        setContent(trimmed);
-        saveDraft(currentUser.id, channel.id, trimmed);
-      }
-    } finally {
-      sendingRef.current = false;
-    }
+    setShowEmoji(false);
+    // Your own message always scrolls into view
+    requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }));
   };
 
-  // Core file uploading logic with optional compression
+  // Core file uploading logic with optional compression. Large files go up in chunks (lib/fileUpload).
   const processUploadFiles = async (
     filesToUpload: File[],
-    shouldCompress: boolean,
+    shouldCompressFiles: boolean,
   ) => {
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setIsUploading(true);
-    if (shouldCompress) {
+    if (shouldCompressFiles) {
       setIsCompressing(true);
     }
 
@@ -678,28 +695,32 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       for (let i = 0; i < filesToUpload.length; i++) {
         let file = filesToUpload[i];
 
-        if (shouldCompress) {
+        if (shouldCompressFiles && shouldCompress(file)) {
+          setUploadProgress(null); // the chip shows "Compressing..." meanwhile
           try {
             file = await compressFile(file);
           } catch (compErr) {
             console.error("Compression failed for file", file.name, compErr);
           }
         }
+        if (controller.signal.aborted) break;
+        setShowCompressModal(false);
+        setUploadProgress({ name: file.name, percent: 0, index: i, total: filesToUpload.length });
 
-        const formData = new FormData();
-        formData.append("workspaceId", channel.workspaceId);
-        formData.append("channelId", channel.id);
-        formData.append("file", file);
-
-        const url = `/api/files/upload?workspaceId=${encodeURIComponent(channel.workspaceId)}&channelId=${encodeURIComponent(channel.id)}`;
-        const res = await api.post(url, formData, {
-          headers: { "Content-Type": "multipart/form-data" },
+        const uploaded = await uploadFile(file, {
+          workspaceId: channel.workspaceId,
+          channelId: channel.id,
+          signal: controller.signal,
+          onProgress: (percent) =>
+            setUploadProgress((p) => (p ? { ...p, percent } : p)),
         });
-        setAttachments((prev) => [...prev, res.data]);
+        setAttachments((prev) => [...prev, uploaded]);
       }
     } catch (err: any) {
-      alert(err.response?.data?.error || "File upload failed");
+      if (!isUploadCancelled(err)) alert(uploadErrorMessage(err));
     } finally {
+      uploadAbortRef.current = null;
+      setUploadProgress(null);
       setIsUploading(false);
       setIsCompressing(false);
       setShowCompressModal(false);
@@ -713,34 +734,46 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
-  // Multiple File Upload Handler (triggers confirmation prompt)
+  const cancelUpload = () => uploadAbortRef.current?.abort();
+
+  // Every way of adding files ends here: blocked or too-large files are refused right away, and the
+  // "compress?" prompt only appears when at least one file can actually be compressed.
+  const handleIncomingFiles = (files: File[], appendToPending = false) => {
+    const { accepted, rejected } = partitionUploadable(files);
+    if (rejected.length > 0) alert(`These files can't be uploaded:\n\n${rejected.join("\n")}`);
+    if (accepted.length === 0) return;
+    if (appendToPending) {
+      setPendingCompressFiles((prev) => [...prev, ...accepted]);
+      return;
+    }
+    if (accepted.some(shouldCompress)) {
+      setPendingCompressFiles(accepted);
+      setShowCompressModal(true);
+    } else {
+      processUploadFiles(accepted, false);
+    }
+  };
+
+  // Multiple File Upload Handler
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
-
-    const files = Array.from(fileList);
-    setPendingCompressFiles(files);
-    setShowCompressModal(true);
+    handleIncomingFiles(Array.from(fileList));
+    e.target.value = "";
   };
 
-  // Pasted images/files (Ctrl+V) go through the same confirmation and upload as the file picker
+  // Pasted images/files (Ctrl+V) go through the same checks and prompt as the file picker
   const handlePasteFiles = (files: File[]) => {
-    setPendingCompressFiles((prev) =>
-      showCompressModal ? [...prev, ...files] : files,
-    );
-    setShowCompressModal(true);
+    handleIncomingFiles(files, showCompressModal);
   };
 
-  // Drag & Drop File Upload Handler (triggers confirmation prompt)
+  // Drag & Drop File Upload Handler
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
     const fileList = e.dataTransfer.files;
     if (!fileList || fileList.length === 0) return;
-
-    const files = Array.from(fileList);
-    setPendingCompressFiles(files);
-    setShowCompressModal(true);
+    handleIncomingFiles(Array.from(fileList));
   };
 
   // Socket listener for real-time file deletions
@@ -1057,7 +1090,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     ? channel.description ||
                       channel.topic ||
                       "Post without revealing your identity"
-                    : messages.length === 0 && !hasMoreMessages
+                    : !isLoadingMessages && messages.length === 0 && !hasMoreMessages
                       ? `New channel · ${channelPeople.length} ${channelPeople.length === 1 ? "member" : "members"}`
                       : channel.description ||
                         channel.topic ||
@@ -1420,7 +1453,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onScroll={handleScroll}
                 className="flex-1 overflow-y-auto px-3 sm:px-6 py-6 space-y-2.5"
               >
-                {messages.length === 0 ? (
+                {isLoadingMessages && messages.length === 0 ? (
+                  <>
+                    <div aria-busy="true" aria-label="Loading messages">
+                      <MessageRowsSkeleton rows={6} />
+                    </div>
+                    {pendingRows}
+                  </>
+                ) : messages.length === 0 && pendingHere.length === 0 ? (
                   dmIntro || (
                     <div className="min-h-full flex flex-col">
                       <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-center">
@@ -2362,6 +2402,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         </React.Fragment>
                       );
                     })}
+                    {pendingRows}
                   </>
                 )}
                 <div ref={messagesEndRef} />
@@ -2561,9 +2602,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       })}
 
                       {isUploading && (
-                        <div className="flex items-center gap-1.5 bg-[var(--theme-bg-surface-hover)] px-2.5 py-1 rounded-lg text-xs text-[var(--theme-primary)] border border-[var(--theme-border)] animate-pulse">
-                          <Loader2 size={13} className="animate-spin" />
-                          <span>Uploading file...</span>
+                        <div className="flex items-center gap-1.5 bg-[var(--theme-bg-surface-hover)] px-2.5 py-1 rounded-lg text-xs text-[var(--theme-primary)] border border-[var(--theme-border)] max-w-full">
+                          <Loader2 size={13} className="animate-spin shrink-0" />
+                          {uploadProgress ? (
+                            <>
+                              <span className="truncate max-w-[180px]" title={uploadProgress.name}>
+                                {uploadProgress.total > 1 && `${uploadProgress.index + 1}/${uploadProgress.total} · `}
+                                {uploadProgress.name}
+                              </span>
+                              <span className="font-semibold tabular-nums shrink-0">{uploadProgress.percent}%</span>
+                            </>
+                          ) : (
+                            <span>{isCompressing ? "Compressing..." : "Uploading file..."}</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={cancelUpload}
+                            title="Cancel upload"
+                            aria-label="Cancel upload"
+                            className="shrink-0 ml-0.5 text-[var(--theme-text-muted)] hover:text-rose-500 transition"
+                          >
+                            <X size={13} />
+                          </button>
                         </div>
                       )}
                     </div>

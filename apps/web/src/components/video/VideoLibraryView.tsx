@@ -2,8 +2,10 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Recording, RecordingViewedEvent, SOCKET_EVENTS, UserProfile } from '@orbit/types';
-import { ArrowLeft, Search, Play, ChevronDown, Film, Loader2, Plus, Video as VideoIcon } from 'lucide-react';
+import { ArrowLeft, Search, Play, ChevronDown, Columns3, Film, LayoutGrid, Loader2, Plus, Video as VideoIcon, X } from 'lucide-react';
 import { api } from '../../lib/api';
+import { formatBytes } from '../../lib/compression';
+import { STORAGE_NAMES, StorageBoard, StorageConnections, StorageTarget, isStorageConnected, storageTargetOfKey } from '../media/StorageBoard';
 import { getSocket } from '../../lib/socket';
 import { formatDuration } from '../recording/recordingUtils';
 import { RecordingPlayer } from '../recording/RecordingPlayer';
@@ -28,6 +30,7 @@ interface VideoLibraryViewProps {
 type SortOption = 'newest' | 'oldest' | 'most_viewed';
 type OwnerFilter = 'all' | 'mine';
 type LibraryPage = { recordings: Recording[]; hasMore: boolean };
+type Layout = 'grid' | 'storage';
 
 const PAGE_SIZE = 48;
 
@@ -48,6 +51,11 @@ export const VideoLibraryView: React.FC<VideoLibraryViewProps> = ({ workspaceId,
   const [activeRecording, setActiveRecording] = useState<Recording | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  // Storage columns: owners/admins only (anyone else gets 403 here and never sees them).
+  const [connections, setConnections] = useState<StorageConnections | null>(null);
+  const [layout, setLayout] = useState<Layout>('grid');
+  const [movingId, setMovingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   // Each query gets an id; responses from superseded queries (fast typing, filter changes) are dropped
   // so an older, slower response can never overwrite newer results.
   const queryIdRef = useRef(0);
@@ -83,6 +91,38 @@ export const VideoLibraryView: React.FC<VideoLibraryViewProps> = ({ workspaceId,
     return () => clearTimeout(timeout);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, sort, owner, search]);
+
+  useEffect(() => {
+    let alive = true;
+    setConnections(null);
+    setLayout('grid');
+    api
+      .get<StorageConnections>('/api/storage/connections', { params: { workspaceId } })
+      .then((res) => alive && setConnections(res.data))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [workspaceId]);
+
+  /** Moves a video (and its thumbnail) into that storage; the server keeps it there only. */
+  const moveVideo = async (recordingId: string, target: StorageTarget) => {
+    if (!connections || movingId) return;
+    if (!isStorageConnected(connections, target)) {
+      setNotice(`Connect ${STORAGE_NAMES[target]} in Media Management first, then move videos into it.`);
+      return;
+    }
+    setMovingId(recordingId);
+    setNotice(null);
+    try {
+      const { data } = await api.put<Recording>(`/api/recordings/${recordingId}/storage`, { target });
+      setRecordings((prev) => prev.map((r) => (r.id === data.id ? data : r)));
+    } catch (err: any) {
+      setNotice(err.response?.data?.error || 'Could not move the video. It is still stored where it was.');
+    } finally {
+      setMovingId(null);
+    }
+  };
 
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
@@ -121,6 +161,8 @@ export const VideoLibraryView: React.FC<VideoLibraryViewProps> = ({ workspaceId,
     const onUpdate = (recording: Recording) => {
       if (recording.workspaceId !== workspaceId) return;
       setRecordings((prev) => prev.map((r) => (r.id === recording.id ? { ...r, ...recording } : r)));
+      // An open player follows a moved video to its new address.
+      setActiveRecording((a) => (a?.id === recording.id ? { ...a, ...recording } : a));
     };
     const onDelete = (payload: { recordingId: string; workspaceId?: string }) => {
       if (payload.workspaceId !== workspaceId) return;
@@ -258,6 +300,31 @@ export const VideoLibraryView: React.FC<VideoLibraryViewProps> = ({ workspaceId,
             </div>
           )}
         </div>
+
+        {connections && (
+          <div className="ml-auto flex items-center rounded-lg border border-[var(--theme-border)] p-0.5" role="group" aria-label="Layout">
+            {(
+              [
+                { id: 'grid', label: 'Grid', icon: LayoutGrid },
+                { id: 'storage', label: 'Storage', icon: Columns3 },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                onClick={() => setLayout(id)}
+                aria-pressed={layout === id}
+                title={id === 'storage' ? 'Choose where each video is stored' : 'Show videos as a grid'}
+                className={`flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-md transition ${
+                  layout === id
+                    ? 'bg-[var(--theme-bg-surface-hover)] text-[var(--theme-text)] font-semibold'
+                    : 'text-[var(--theme-text-muted)] hover:text-[var(--theme-text)]'
+                }`}
+              >
+                <Icon size={13} /> {label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Grid */}
@@ -271,6 +338,56 @@ export const VideoLibraryView: React.FC<VideoLibraryViewProps> = ({ workspaceId,
             <Film size={32} />
             <p className="text-sm">{search.trim() ? 'No recordings match your search.' : 'No recordings yet.'}</p>
             {!search.trim() && <NewVideoButton onClick={startNewVideo} />}
+          </div>
+        ) : layout === 'storage' && connections ? (
+          <div className="flex flex-col gap-4 text-[var(--theme-text)]">
+            <p className="text-xs text-[var(--theme-text-muted)]">
+              Drag a video to choose where it is stored. It is moved there completely; sharing it only posts a link, so it is never
+              stored twice.
+            </p>
+            {notice && (
+              <div
+                role="status"
+                className="rounded-xl border px-4 py-2.5 text-[13px] font-medium flex items-center justify-between gap-3"
+                style={{ borderColor: 'var(--theme-border)', backgroundColor: 'var(--theme-bg-surface)', color: 'var(--theme-text)' }}
+              >
+                <span>{notice}</span>
+                <button onClick={() => setNotice(null)} aria-label="Dismiss" className="text-[var(--theme-text-muted)]">
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+            <StorageBoard
+              connections={connections}
+              items={recordings.map((r) => ({ ...r, target: storageTargetOfKey(r.attachment?.fileKey) }))}
+              noun="videos"
+              itemName={(rec) => rec.title}
+              renderItem={(rec) => (
+                <>
+                  <span className="relative w-16 aspect-video rounded-md overflow-hidden bg-black shrink-0 flex items-center justify-center">
+                    {rec.thumbnailUrl ? (
+                      <img src={rec.thumbnailUrl} alt="" className="w-full h-full object-cover" draggable={false} />
+                    ) : (
+                      <Play size={14} className="text-white/60" />
+                    )}
+                  </span>
+                  <span className="flex flex-col min-w-0 flex-1">
+                    <span className="text-[13px] font-medium truncate" title={rec.title}>
+                      {rec.title}
+                    </span>
+                    <span className="text-[11px] text-[var(--theme-text-muted)] truncate">
+                      {formatDuration(rec.durationSec)}
+                      {rec.attachment?.fileSize ? ` · ${formatBytes(rec.attachment.fileSize)}` : ''}
+                      {movingId === rec.id ? ' · Moving…' : ''}
+                    </span>
+                  </span>
+                </>
+              )}
+              onMove={moveVideo}
+              busyId={movingId}
+              emptyText={search.trim() ? 'No matching videos' : 'Drop videos here'}
+              disconnectedNote={(title) => `${title} isn't connected, so these videos won't play until it is connected again.`}
+            />
           </div>
         ) : (
           <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))' }}>
