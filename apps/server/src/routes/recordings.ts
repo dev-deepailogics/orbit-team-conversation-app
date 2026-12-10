@@ -1,22 +1,19 @@
 import { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { audit } from '../services/audit.js';
-import { emitToPublicChannel } from '../services/permissions.js';
 import { prisma, Prisma } from '@orbit/db';
 import { RECORDING_LIMITS, RecordingViewedEvent, RecordingViewers, SOCKET_EVENTS } from '@orbit/types';
 import { Readable } from 'stream';
-import { z } from 'zod';
-import { STORAGE_NAMES, isStorageConnected, storageDriver, StorageUnavailableError } from '../services/storage.js';
-import { RecordingMoveError, moveRecordingStorage } from '../services/recordingStorage.js';
-import { STORAGE_TARGETS } from '../services/workspaceStorage.js';
-import { getWorkspaceAccess } from '../services/permissions.js';
+import {
+  StorageUnavailableError,
+  VIDEOS_FOLDER,
+  isStorageConnected,
+  storageDriver,
+  uploadTo,
+  videoLibraryTarget,
+} from '../services/storage.js';
+import { RECORDING_INCLUDE, RecordingWithChannel, broadcastRecording } from '../services/recordingEvents.js';
 import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
 import { verifyWorkspaceMember, verifyChannelAccess, canUserAccessChannel, visibleChannelsWhere } from '../utils/security.js';
-
-const RECORDING_INCLUDE = {
-  attachment: true,
-  creator: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-  channel: { select: { id: true, name: true, type: true } },
-} satisfies Prisma.RecordingInclude;
 
 // Public link view: only what a player needs. No storage internals (fileKey, provider), no channel.
 const PUBLIC_RECORDING_SELECT = {
@@ -34,7 +31,6 @@ const PUBLIC_RECORDING_SELECT = {
   creator: { select: { id: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.RecordingSelect;
 
-type RecordingWithChannel = Prisma.RecordingGetPayload<{ include: typeof RECORDING_INCLUDE }>;
 
 const LIBRARY_PAGE_DEFAULT = 48;
 const LIBRARY_PAGE_MAX = 100;
@@ -61,26 +57,10 @@ const visibleTo = (userId: string): Prisma.RecordingWhereInput => ({
   OR: [{ channelId: null }, { channel: visibleChannelsWhere(userId) }],
 });
 
-const moveSchema = z.object({ target: z.enum(STORAGE_TARGETS) });
-
 const baseMimeType = (mime?: string | null) => (mime || '').split(';')[0].trim().toLowerCase();
 
 export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  /**
-   * Realtime fan-out. Private/DM recordings go only to their channel room; only workspace-wide and
-   * public-channel recordings are announced to the whole workspace (the Video Library listens there).
-   */
-  const broadcast = (event: string, recording: RecordingWithChannel) => {
-    if (!fastify.io) return;
-    if (recording.channelId) fastify.io.to(`channel:${recording.channelId}`).emit(event, recording);
-    if (!recording.channelId) {
-      fastify.io.to(`workspace:${recording.workspaceId}`).emit(event, recording);
-    } else if (recording.channel?.type === 'PUBLIC') {
-      emitToPublicChannel(fastify.io, { id: recording.channelId, workspaceId: recording.workspaceId }, event, recording).catch(
-        (err) => fastify.log.error(err, 'recording broadcast failed'),
-      );
-    }
-  };
+  const broadcast = (event: string, recording: RecordingWithChannel) => broadcastRecording(fastify.io, event, recording);
 
   // 1. Upload a recording (screen/webcam capture, recorded client-side via MediaRecorder)
   fastify.post('/upload', { preHandler: [fastify.authenticate] }, async (request, reply) => {
@@ -148,9 +128,19 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       if (buffer.length <= MAX_THUMBNAIL_BYTES) thumbnail = { buffer, ext: thumbMatch[1] === 'jpg' ? 'jpeg' : thumbMatch[1] };
     }
 
+    // Every recording is kept where the Video Library is (its card on the Media Management board), so all videos are in
+    // one place: on the server while that storage isn't connected, like a channel's files; refused if it is but fails.
+    // A library clip goes in the "videos" folder, a clip posted in a channel in that channel's folder.
+    const libraryTarget = await videoLibraryTarget(workspaceId);
+    const toLibrary = libraryTarget !== 'server' && (await isStorageConnected(workspaceId, libraryTarget));
+    const store = (params: Parameters<typeof storageDriver.uploadFile>[0]) =>
+      toLibrary
+        ? uploadTo(libraryTarget, params.channelId ? params : { ...params, folder: VIDEOS_FOLDER })
+        : storageDriver.uploadFile({ ...params, channelId: undefined });
+
     const storedKeys: string[] = [];
     try {
-      const video = await storageDriver.uploadFile({
+      const video = await store({
         stream: data.file,
         fileName: `recording.${mimeType === 'video/mp4' ? 'mp4' : 'webm'}`,
         mimeType,
@@ -164,7 +154,7 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
 
       let thumbnailUrl: string | null = null;
       if (thumbnail) {
-        const thumb = await storageDriver.uploadFile({
+        const thumb = await store({
           stream: Readable.from(thumbnail.buffer),
           fileName: `thumbnail.${thumbnail.ext}`,
           mimeType: `image/${thumbnail.ext}`,
@@ -470,49 +460,6 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
     });
     broadcast(SOCKET_EVENTS.RECORDING_UPDATE, updated);
     return reply.send(updated);
-  });
-
-  // 6b. Move a recording's video and thumbnail to the server, Google Drive or MEGA S4, so it is stored there only.
-  // Workspace owners/admins, like the Media Management board.
-  fastify.put('/:recordingId/storage', { preHandler: [fastify.authenticate] }, async (request, reply) => {
-    const { recordingId } = request.params as { recordingId: string };
-    const userId = (request.user as { id: string }).id;
-    const parsed = moveSchema.safeParse(request.body);
-    if (!parsed.success) return reply.status(400).send({ error: 'Choose where the video is stored' });
-    const { target } = parsed.data;
-
-    const recording = await prisma.recording.findUnique({ where: { id: recordingId }, select: { workspaceId: true, isDeleted: true } });
-    if (!recording || recording.isDeleted) return reply.status(404).send({ error: 'Recording not found' });
-    const access = await getWorkspaceAccess(userId, recording.workspaceId);
-    if (!access.can('manageMembers')) {
-      return reply.status(403).send({ error: 'Only workspace owners and admins can change where videos are stored' });
-    }
-    if (!(await isStorageConnected(recording.workspaceId, target))) {
-      return reply.status(409).send({ error: `Connect ${STORAGE_NAMES[target]} first`, code: 'STORAGE_NOT_CONNECTED' });
-    }
-
-    try {
-      const moved = await moveRecordingStorage(recordingId, target);
-      const updated = await prisma.recording.findUnique({ where: { id: recordingId }, include: RECORDING_INCLUDE });
-      if (!updated) return reply.status(404).send({ error: 'Recording not found' });
-      if (moved) {
-        audit(request, {
-          action: 'recording.storage_move',
-          actorId: userId,
-          workspaceId: recording.workspaceId,
-          targetType: 'recording',
-          targetId: recordingId,
-          metadata: { target },
-        });
-        broadcast(SOCKET_EVENTS.RECORDING_UPDATE, updated);
-      }
-      return reply.send(updated);
-    } catch (err) {
-      if (err instanceof RecordingMoveError) return reply.status(err.status).send({ error: err.message });
-      if (err instanceof StorageUnavailableError) return reply.status(503).send({ error: err.message, code: err.code });
-      fastify.log.error(err, 'Failed to move recording');
-      return reply.status(500).send({ error: 'Could not move the video. It is still stored where it was.' });
-    }
   });
 
   // 7. Delete a recording (creator, workspace owner/admin, or super admin). Removes video + thumbnail files.

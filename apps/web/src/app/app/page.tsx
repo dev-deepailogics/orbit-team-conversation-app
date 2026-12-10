@@ -17,6 +17,7 @@ import { useChatStore } from "@/stores/chatStore";
 import { useHuddleStore } from "@/stores/huddleStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { api } from "@/lib/api";
+import { isOrbitBotMessage, type ChatView } from "@/lib/orbitBot";
 import { getSocket } from "@/lib/socket";
 
 import { sounds } from "@/lib/sound";
@@ -162,9 +163,13 @@ export default function AppDashboard() {
     setActiveSection,
     setCurrentDocument,
   } = useProjectStore.getState();
-  const [chatView, setChatView] = useState<"messages" | "whiteboard">(
-    "messages",
-  );
+  const [chatView, setChatView] = useState<ChatView>("messages");
+  // The tab to open with the next conversation (an Orbit Bot message opens the Orbit Bot tab).
+  const pendingChatViewRef = useRef<ChatView | null>(null);
+  const showChatViewFor = (channelId: string, view: ChatView) => {
+    if (currentChannelRef.current?.id === channelId) setChatView(view);
+    else pendingChatViewRef.current = view;
+  };
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [members, setMembers] = useState<any[]>([]);
@@ -230,9 +235,10 @@ export default function AppDashboard() {
     currentChannelRef.current = currentChannel;
   }, [currentChannel]);
 
-  // Switch back to messages when channel changes
+  // A newly opened conversation starts on Messages (or the tab asked for by showChatViewFor)
   useEffect(() => {
-    setChatView("messages");
+    setChatView(pendingChatViewRef.current ?? "messages");
+    pendingChatViewRef.current = null;
   }, [currentChannel?.id]);
 
   // Every way of opening a conversation (sidebar, search, notification, link, back/forward) ends here, so record it once
@@ -773,6 +779,9 @@ export default function AppDashboard() {
   // 4c. Handle selection of searched message
   const handleSelectSearchedMessage = async (searchedMsg: any) => {
     try {
+      if (!searchedMsg.parentMessageId) {
+        showChatViewFor(searchedMsg.channelId, isOrbitBotMessage(searchedMsg) ? "bot" : "messages");
+      }
       // 1. If message belongs to a channel that is not currently selected, switch to that channel
       if (!currentChannel || currentChannel.id !== searchedMsg.channelId) {
         let targetChannel = channels.find(
@@ -868,6 +877,7 @@ export default function AppDashboard() {
           const allChannels = useChatStore.getState().channels;
           const targetChannel = allChannels.find((c) => c.id === msg.channelId);
           if (!targetChannel) return;
+          if (isOrbitBotMessage(msg)) showChatViewFor(targetChannel.id, "bot");
           await handleSelectChannel(targetChannel);
           if (msg.parentMessageId) openThreadById(msg.parentMessageId);
         },

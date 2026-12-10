@@ -3,7 +3,7 @@ import fs from 'fs';
 import { pipeline } from 'stream/promises';
 import { S3StorageDriver, StorageUnavailableError, isS3Key, s3Config } from './s3Storage.js';
 import { DriveStorageDriver, getWorkspaceDriveInfo, isDriveKey } from './driveStorage.js';
-import { StorageTarget, getWorkspaceStorageInfo, uploadTarget } from './workspaceStorage.js';
+import { StorageTarget, VIDEO_LIBRARY, getChannelTargets, getWorkspaceStorageInfo, uploadTarget } from './workspaceStorage.js';
 export { StorageUnavailableError } from './s3Storage.js';
 
 export interface StorageDriver {
@@ -14,6 +14,8 @@ export interface StorageDriver {
     mimeType: string;
     workspaceId: string;
     channelId?: string;
+    /** Folder in MEGA S4 / Google Drive; the channel's by default (s3Storage.ts uploadFolderName). */
+    folder?: string;
   }): Promise<{
     fileKey: string;
     fileUrl: string;
@@ -192,6 +194,14 @@ export async function isStorageConnected(workspaceId: string, target: StorageTar
     return !!drive && !drive.requiresReconnect;
   }
   return true;
+}
+
+/** MEGA S4 / Google Drive folder of the Video Library's recordings. */
+export const VIDEOS_FOLDER = 'videos';
+
+/** Where the Video Library's recordings are kept (its card on the Media Management board); the server by default. */
+export async function videoLibraryTarget(workspaceId: string): Promise<StorageTarget> {
+  return (await getChannelTargets(workspaceId))[VIDEO_LIBRARY] ?? 'server';
 }
 
 /** Stores a file in exactly that storage, never somewhere else: throws StorageUnavailableError when it isn't connected. */

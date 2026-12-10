@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(grep -rln \"'Pinned'\\\\|>Pinned<\\\\|Files</\\\\|'files'\" apps/web/src/components)",
+      "Bash(awk 'NR>=2440 && NR<=2840 && /^ {10,16}\\(\\\\\\)\\\\}|<\\\\/>|\\\\{\\\\/\\\\*\\)/ {print NR\": \"$0}' ChatArea.tsx)",
+      "Bash(awk -F: '$1<380')",
+      "Bash(grep -n \"fastify.post\\(\\\\\"/\\\\|fastify.post\\('/'\" -A3 routes/projects.ts)",
+      "Bash(grep -n '^    \"/\\\\|^    `/' routes/projects.ts)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://127.0.0.1:4200/api/health)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://localhost:3200/login)",
+      "Bash(timeout 400 node e2e.mjs)"
+    ]
+  }
+}

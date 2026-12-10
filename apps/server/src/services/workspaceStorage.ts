@@ -155,6 +155,8 @@ export const STORAGE_TARGETS = ['server', 'drive', 'mega'] as const;
 export type StorageTarget = (typeof STORAGE_TARGETS)[number];
 /** Direct and group messages move together, as one card. */
 export const DIRECT_MESSAGES = 'direct-messages';
+/** All Video Library recordings move together too, as one card (they belong to no channel). */
+export const VIDEO_LIBRARY = 'video-library';
 
 /** Channel id (or DIRECT_MESSAGES) -> 'drive' | 'mega'. A channel that isn't listed uses the server. */
 export async function getChannelTargets(workspaceId: string): Promise<Record<string, StorageTarget>> {
