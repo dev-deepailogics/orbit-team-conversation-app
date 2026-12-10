@@ -3,12 +3,14 @@ import { extractMentionTokens, matchMentionedUserIds, mentionsChannel } from './
 
 /**
  * Members of `channelId` who are alerted about a new message:
- *  - anyone the message @mentions, always, even if they muted the channel or are outside `among`;
- *  - on `@channel`, every member, even those who muted the channel;
+ *  - in a 1:1 DM, the other person unless they muted it (a DM is all addressed to them, so an @mention changes
+ *    nothing, and muting it silences it completely);
+ *  - anyone the message @mentions by name, always, even if they muted the channel or are outside `among`;
+ *  - on `@channel`, every member set to ALL or MENTIONS (muting a channel silences @channel too);
  *  - otherwise members set to ALL, limited to `among` when given (e.g. the people in a thread). With `followers`,
  *    members of `among` set to MENTIONS are alerted too: a thread someone is part of is addressed to them, so only
  *    MUTED silences it.
- * `excludeUserId` is the author (null for bots). Shared by the in-app socket alert and push, so both always agree.
+ * `excludeUserId` is the author (null for bots). Push and the in-app alert (pushService.ts) both use this list.
  */
 export async function getAlertRecipientIds(
   channelId: string,
@@ -18,7 +20,8 @@ export async function getAlertRecipientIds(
   followers = false,
 ): Promise<string[]> {
   const scope = among?.filter((id) => id !== excludeUserId);
-  const hasMentions = extractMentionTokens(content).length > 0;
+  const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { type: true } });
+  const hasMentions = channel?.type !== 'DIRECT' && extractMentionTokens(content).length > 0;
   if (scope?.length === 0 && !hasMentions) return [];
 
   const inScopePreferences = followers ? (['ALL', 'MENTIONS'] as const) : (['ALL'] as const);
@@ -47,8 +50,8 @@ export async function getAlertRecipientIds(
   return members
     .filter(
       (m) =>
-        channelWide ||
         mentioned.has(m.user.id) ||
+        (channelWide && m.notificationPreference !== 'MUTED') ||
         (wantsAlert(m.notificationPreference) && (!inScope || inScope.has(m.user.id))),
     )
     .map((m) => m.user.id);

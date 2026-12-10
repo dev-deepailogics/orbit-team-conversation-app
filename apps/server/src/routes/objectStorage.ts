@@ -4,6 +4,7 @@ import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getWorkspaceAccess } from '../services/permissions.js';
 import { audit } from '../services/audit.js';
 import { s3Config } from '../services/s3Storage.js';
+import { STORAGE_NAMES, isStorageConnected } from '../services/storage.js';
 import { prisma } from '@orbit/db';
 import {
   DIRECT_MESSAGES,
@@ -32,6 +33,7 @@ import {
 //   POST   /api/storage/connect                  owners/admins: connect (or replace) the workspace's own MEGA S4 account
 //   DELETE /api/storage/disconnect?workspaceId=  owners/admins: disconnect it (back to the shared bucket / server)
 //   GET    /api/storage/board?workspaceId=       owners/admins: the Media Management board (channels and where each stores files)
+//   GET    /api/storage/connections?workspaceId= owners/admins: whether MEGA S4 and Google Drive are connected
 //   PUT    /api/storage/channels                 owners/admins: move a channel to the server, Google Drive or MEGA S4
 //   POST   /api/storage/drive/connect            owners/admins: a Google consent link for the workspace's own Drive
 //   DELETE /api/storage/drive/disconnect?workspaceId=
@@ -58,6 +60,22 @@ const reachable = (config: { client: any; bucket: string }) =>
     .send(new HeadBucketCommand({ Bucket: config.bucket }))
     .then(() => true)
     .catch(() => false);
+
+/** MEGA S4 and Google Drive as the storage columns show them: connected or not, and to which account. */
+async function storageConnections(workspaceId: string) {
+  const [own, drive] = await Promise.all([getWorkspaceStorageInfo(workspaceId), getWorkspaceDriveInfo(workspaceId)]);
+  const shared = s3Config();
+  return {
+    mega: own
+      ? { connected: true, label: `Bucket "${own.bucket}" · ${own.regionLabel}`, connectedAt: own.updatedAt }
+      : shared
+        ? { connected: true, label: `Orbit's shared bucket "${shared.bucket}"`, connectedAt: null }
+        : { connected: false },
+    drive: drive
+      ? { available: true, connected: !drive.requiresReconnect, email: drive.email, requiresReconnect: drive.requiresReconnect, connectedAt: drive.updatedAt }
+      : { available: driveConfigured(), connected: false },
+  };
+}
 
 const moveSchema = z.object({
   workspaceId: z.string().trim().min(1),
@@ -137,7 +155,7 @@ export const objectStorageRoutes: FastifyPluginAsync = async (fastify: FastifyIn
     const access = await checkAccess(userIdOf(request), workspaceId, true);
     if ('error' in access) return reply.status(access.status).send({ error: access.error });
 
-    const [channels, hasDirectMessages, targets, own, drive] = await Promise.all([
+    const [channels, hasDirectMessages, targets, connections] = await Promise.all([
       prisma.channel.findMany({
         where: { workspaceId, type: { in: ['PUBLIC', 'PRIVATE'] } },
         select: { id: true, name: true, type: true },
@@ -145,24 +163,20 @@ export const objectStorageRoutes: FastifyPluginAsync = async (fastify: FastifyIn
       }),
       prisma.channel.count({ where: { workspaceId, type: { in: ['DIRECT', 'GROUP_DIRECT'] } } }),
       getChannelTargets(workspaceId),
-      getWorkspaceStorageInfo(workspaceId),
-      getWorkspaceDriveInfo(workspaceId),
+      storageConnections(workspaceId),
     ]);
-    const shared = s3Config();
     const cards = channels.map((c) => ({ id: c.id, name: c.name, kind: c.type === 'PRIVATE' ? 'private' : 'public', target: targets[c.id] ?? 'server' }));
     if (hasDirectMessages) cards.push({ id: DIRECT_MESSAGES, name: 'Direct messages', kind: 'direct', target: targets[DIRECT_MESSAGES] ?? 'server' });
 
-    return reply.send({
-      channels: cards,
-      mega: own
-        ? { connected: true, label: `Bucket "${own.bucket}" · ${own.regionLabel}`, connectedAt: own.updatedAt }
-        : shared
-          ? { connected: true, label: `Orbit's shared bucket "${shared.bucket}"`, connectedAt: null }
-          : { connected: false },
-      drive: drive
-        ? { available: true, connected: !drive.requiresReconnect, email: drive.email, requiresReconnect: drive.requiresReconnect, connectedAt: drive.updatedAt }
-        : { available: driveConfigured(), connected: false },
-    });
+    return reply.send({ channels: cards, ...connections });
+  });
+
+  // Which storage is connected, for the Video Library's storage columns (owners/admins).
+  fastify.get('/connections', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const workspaceId = String((request.query as any)?.workspaceId || '').trim();
+    const access = await checkAccess(userIdOf(request), workspaceId, true);
+    if ('error' in access) return reply.status(access.status).send({ error: access.error });
+    return reply.send(await storageConnections(workspaceId));
   });
 
   fastify.put('/channels', { preHandler: [fastify.authenticate] }, async (request, reply) => {
@@ -178,12 +192,8 @@ export const objectStorageRoutes: FastifyPluginAsync = async (fastify: FastifyIn
       if (!found) return reply.status(404).send({ error: 'Channel not found' });
     }
     // A channel can only be moved to storage that is connected.
-    if (target === 'mega' && !s3Config() && !(await getWorkspaceStorageInfo(workspaceId))) {
-      return reply.status(409).send({ error: 'Connect MEGA S4 first', code: 'STORAGE_NOT_CONNECTED' });
-    }
-    if (target === 'drive') {
-      const drive = await getWorkspaceDriveInfo(workspaceId);
-      if (!drive || drive.requiresReconnect) return reply.status(409).send({ error: 'Connect Google Drive first', code: 'STORAGE_NOT_CONNECTED' });
+    if (!(await isStorageConnected(workspaceId, target))) {
+      return reply.status(409).send({ error: `Connect ${STORAGE_NAMES[target]} first`, code: 'STORAGE_NOT_CONNECTED' });
     }
     await setChannelTarget(workspaceId, channel, target);
     audit(request, { action: 'storage.channel_move', actorId: userId, workspaceId, targetType: 'channel', targetId: channel, metadata: { target } });

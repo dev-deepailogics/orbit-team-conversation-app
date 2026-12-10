@@ -4,7 +4,11 @@ import { emitToPublicChannel } from '../services/permissions.js';
 import { prisma, Prisma } from '@orbit/db';
 import { RECORDING_LIMITS, RecordingViewedEvent, RecordingViewers, SOCKET_EVENTS } from '@orbit/types';
 import { Readable } from 'stream';
-import { storageDriver, StorageUnavailableError } from '../services/storage.js';
+import { z } from 'zod';
+import { STORAGE_NAMES, isStorageConnected, storageDriver, StorageUnavailableError } from '../services/storage.js';
+import { RecordingMoveError, moveRecordingStorage } from '../services/recordingStorage.js';
+import { STORAGE_TARGETS } from '../services/workspaceStorage.js';
+import { getWorkspaceAccess } from '../services/permissions.js';
 import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
 import { verifyWorkspaceMember, verifyChannelAccess, canUserAccessChannel, visibleChannelsWhere } from '../utils/security.js';
 
@@ -56,6 +60,8 @@ async function optionalUserId(request: FastifyRequest): Promise<string | null> {
 const visibleTo = (userId: string): Prisma.RecordingWhereInput => ({
   OR: [{ channelId: null }, { channel: visibleChannelsWhere(userId) }],
 });
+
+const moveSchema = z.object({ target: z.enum(STORAGE_TARGETS) });
 
 const baseMimeType = (mime?: string | null) => (mime || '').split(';')[0].trim().toLowerCase();
 
@@ -464,6 +470,49 @@ export const recordingRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
     });
     broadcast(SOCKET_EVENTS.RECORDING_UPDATE, updated);
     return reply.send(updated);
+  });
+
+  // 6b. Move a recording's video and thumbnail to the server, Google Drive or MEGA S4, so it is stored there only.
+  // Workspace owners/admins, like the Media Management board.
+  fastify.put('/:recordingId/storage', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const { recordingId } = request.params as { recordingId: string };
+    const userId = (request.user as { id: string }).id;
+    const parsed = moveSchema.safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: 'Choose where the video is stored' });
+    const { target } = parsed.data;
+
+    const recording = await prisma.recording.findUnique({ where: { id: recordingId }, select: { workspaceId: true, isDeleted: true } });
+    if (!recording || recording.isDeleted) return reply.status(404).send({ error: 'Recording not found' });
+    const access = await getWorkspaceAccess(userId, recording.workspaceId);
+    if (!access.can('manageMembers')) {
+      return reply.status(403).send({ error: 'Only workspace owners and admins can change where videos are stored' });
+    }
+    if (!(await isStorageConnected(recording.workspaceId, target))) {
+      return reply.status(409).send({ error: `Connect ${STORAGE_NAMES[target]} first`, code: 'STORAGE_NOT_CONNECTED' });
+    }
+
+    try {
+      const moved = await moveRecordingStorage(recordingId, target);
+      const updated = await prisma.recording.findUnique({ where: { id: recordingId }, include: RECORDING_INCLUDE });
+      if (!updated) return reply.status(404).send({ error: 'Recording not found' });
+      if (moved) {
+        audit(request, {
+          action: 'recording.storage_move',
+          actorId: userId,
+          workspaceId: recording.workspaceId,
+          targetType: 'recording',
+          targetId: recordingId,
+          metadata: { target },
+        });
+        broadcast(SOCKET_EVENTS.RECORDING_UPDATE, updated);
+      }
+      return reply.send(updated);
+    } catch (err) {
+      if (err instanceof RecordingMoveError) return reply.status(err.status).send({ error: err.message });
+      if (err instanceof StorageUnavailableError) return reply.status(503).send({ error: err.message, code: err.code });
+      fastify.log.error(err, 'Failed to move recording');
+      return reply.status(500).send({ error: 'Could not move the video. It is still stored where it was.' });
+    }
   });
 
   // 7. Delete a recording (creator, workspace owner/admin, or super admin). Removes video + thumbnail files.

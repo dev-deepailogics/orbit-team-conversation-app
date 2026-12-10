@@ -1,9 +1,9 @@
 import path from 'path';
 import fs from 'fs';
 import { pipeline } from 'stream/promises';
-import { S3StorageDriver, isS3Key } from './s3Storage.js';
-import { DriveStorageDriver, isDriveKey } from './driveStorage.js';
-import { uploadTarget } from './workspaceStorage.js';
+import { S3StorageDriver, StorageUnavailableError, isS3Key, s3Config } from './s3Storage.js';
+import { DriveStorageDriver, getWorkspaceDriveInfo, isDriveKey } from './driveStorage.js';
+import { StorageTarget, getWorkspaceStorageInfo, uploadTarget } from './workspaceStorage.js';
 export { StorageUnavailableError } from './s3Storage.js';
 
 export interface StorageDriver {
@@ -175,6 +175,29 @@ export const storageDriver: StorageDriver = {
 };
 
 const driverOf = (fileKey: string) => (isS3Key(fileKey) ? objectStorage : isDriveKey(fileKey) ? driveStorage : local);
+
+/** Where a stored file is, from its key. */
+export const storageTargetOf = (fileKey: string): StorageTarget => (isS3Key(fileKey) ? 'mega' : isDriveKey(fileKey) ? 'drive' : 'server');
+
+export const STORAGE_NAMES: Record<StorageTarget, string> = { server: 'the Orbit server', drive: 'Google Drive', mega: 'MEGA S4' };
+
+/** Whether the workspace can store files there now: MEGA S4 (its own bucket or Orbit's shared one) or a usable Drive. */
+export async function isStorageConnected(workspaceId: string, target: StorageTarget): Promise<boolean> {
+  if (target === 'mega') return !!s3Config() || !!(await getWorkspaceStorageInfo(workspaceId));
+  if (target === 'drive') {
+    const drive = await getWorkspaceDriveInfo(workspaceId);
+    return !!drive && !drive.requiresReconnect;
+  }
+  return true;
+}
+
+/** Stores a file in exactly that storage, never somewhere else: throws StorageUnavailableError when it isn't connected. */
+export async function uploadTo(target: StorageTarget, params: Parameters<StorageDriver['uploadFile']>[0]) {
+  const stored =
+    target === 'mega' ? await objectStorage.uploadFile(params) : target === 'drive' ? await driveStorage.uploadFile(params) : await local.uploadFile(params);
+  if (!stored) throw new StorageUnavailableError(`Connect ${STORAGE_NAMES[target]} first.`);
+  return stored;
+}
 
 /**
  * Classify file types into readable storage categories

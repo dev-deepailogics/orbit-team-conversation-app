@@ -878,19 +878,6 @@ export default function AppDashboard() {
       const activeChannel = currentChannelRef.current;
       const isFromOther = !msg.userId || msg.userId !== user.id;
 
-      // Alert for channel messages from another user or bot. Thread replies reach everyone in the channel (to keep
-      // reply counts and open threads current), but only the people in the thread are alerted, via thread:reply_notify.
-      // Same rule as push: only conversations set to "All messages". Muted ones stay silent, and "Mentions" ones hear
-      // about mentions through Orbit Bot's note instead.
-      const myPreference =
-        useChatStore
-          .getState()
-          .channels.find((c) => c.id === msg.channelId)
-          ?.members?.find((m) => m.userId === user.id)?.notificationPreference ?? "ALL";
-      if (isFromOther && !msg.parentMessageId && myPreference === "ALL") {
-        alertForMessage(msg);
-      }
-
       // Their message arrived, so they are no longer typing it
       if (msg.userId && !msg.parentMessageId) clearTyping(msg.channelId, msg.userId);
 
@@ -910,6 +897,10 @@ export default function AppDashboard() {
         incrementUnread(msg.id, msg.channelId);
       }
     };
+
+    // A new message this user's notification settings say to alert about. The server decides, with the same list as
+    // push, so a muted conversation stays silent and "Mentions only" rings only for mentions, in every open tab.
+    const onMessageNotify = (msg: any) => alertForMessage(msg);
 
     // A reply in a thread this user is part of: alert, and count it as unread on its conversation like a normal
     // message so the sidebar shows where it came from (the open channel shows the new reply count instead).
@@ -1102,6 +1093,7 @@ export default function AppDashboard() {
     socket.on("account:deactivated", onAccountDeactivated);
     socket.on("message:new", onNewMessage);
     socket.on("thread:reply_notify", onThreadReplyNotify);
+    socket.on("message:notify", onMessageNotify);
     socket.on("message:reaction", onReaction);
     socket.on(SOCKET_EVENTS.POLL_UPDATED, onPollUpdated);
     socket.on("message:updated", onMessageUpdated);
@@ -1137,6 +1129,7 @@ export default function AppDashboard() {
       socket.off("account:deactivated", onAccountDeactivated);
       socket.off("message:new", onNewMessage);
       socket.off("thread:reply_notify", onThreadReplyNotify);
+      socket.off("message:notify", onMessageNotify);
       socket.off("message:reaction", onReaction);
       socket.off(SOCKET_EVENTS.POLL_UPDATED, onPollUpdated);
       socket.off("message:updated", onMessageUpdated);
