@@ -13,9 +13,10 @@ import { onSwatch, useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import type { ScreenProps } from '@/navigation/types';
 import { MarkdownText } from '@/features/chat/components/MarkdownText';
+import { AssigneeAvatar } from '../components/AssigneeAvatar';
 import { MoveSheet } from '../components/MoveSheet';
 import { TicketFormSheet } from '../components/TicketFormSheet';
-import { addComment, deleteTicket, getComments, moveTicket, toggleWatch, updateTicket } from '../services/projectApi';
+import { addComment, deleteTicket, getComments, toggleWatch, updateTicket } from '../services/projectApi';
 import { useProjectStore } from '../store';
 import type { ChecklistItem, TicketComment, TicketInput } from '../types';
 import {
@@ -200,7 +201,11 @@ export function TicketDetailScreen({ route, navigation }: ScreenProps<'TicketDet
                 <View className="flex-1 gap-2">
                   {assignees.map(a => (
                     <View key={a.uid} className="flex-row items-center gap-2">
-                      <Avatar name={a.name} className="h-6 w-6 rounded-md" />
+                      <AssigneeAvatar
+                        person={a}
+                        url={ticket.assignee?.id === a.uid ? ticket.assignee.avatarUrl : null}
+                        className="h-6 w-6 rounded-md"
+                      />
                       <Text className="flex-1 font-bold">{a.name}</Text>
                     </View>
                   ))}
@@ -375,17 +380,7 @@ export function TicketDetailScreen({ route, navigation }: ScreenProps<'TicketDet
         onClose={() => setShowMove(false)}
         onPick={columnId => {
           setShowMove(false);
-          const store = useProjectStore.getState();
-          const index = store.current?.columns?.find(c => c.id === columnId)?.tickets?.length ?? 0;
-          store.moveTicket(ticket, columnId, index);
-          safe(async () => {
-            try {
-              await moveTicket(projectId, ticketId, columnId, index);
-            } catch (e) {
-              store.openProject(projectId);
-              throw e;
-            }
-          }, 'Move failed');
+          safe(() => useProjectStore.getState().moveTicketTo(ticket, columnId), 'Move failed');
         }}
       />
     </SafeAreaView>

@@ -8,6 +8,9 @@ export const TOKEN_REFRESHED_EVENT = 'orbit:token-refreshed';
 
 export const api = axios.create({
   baseURL: SERVER_URL,
+  // Lets the browser keep the HttpOnly file-session cookie the API sets at sign-in (needed when the API is on another
+  // port in development). Files and images are only served to signed-in users with access.
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -39,7 +42,14 @@ export function refreshAccessToken(): Promise<string> {
     const currentAccess = localStorage.getItem(TOKEN_KEY);
     if (current && current !== usedRefreshToken && currentAccess) return currentAccess;
 
-    const res = await axios.post(`${SERVER_URL}/api/auth/refresh`, { refreshToken: usedRefreshToken });
+    // withCredentials: the response re-issues the HttpOnly file-session cookie that <img>/<video>/download links rely
+    // on. Without it the browser discards that Set-Cookie on this cross-origin call (web :3000 -> API :4000), so the
+    // cookie from sign-in expires after 8h and every file request then fails with 401 "Authentication required".
+    const res = await axios.post(
+      `${SERVER_URL}/api/auth/refresh`,
+      { refreshToken: usedRefreshToken },
+      { withCredentials: true },
+    );
     localStorage.setItem(TOKEN_KEY, res.data.accessToken);
     localStorage.setItem(REFRESH_TOKEN_KEY, res.data.refreshToken);
     window.dispatchEvent(new CustomEvent(TOKEN_REFRESHED_EVENT, { detail: res.data.accessToken }));

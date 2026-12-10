@@ -4,6 +4,8 @@ import { SOCKET_EVENTS } from '@orbit/types';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { verifyWorkspaceMember } from '../utils/security.js';
+import { audit } from '../services/audit.js';
+import { emitToPublicChannel } from '../services/permissions.js';
 
 // Our own uploads only (same rule as profile pictures). No avatar = the client shows the Orbit logo.
 const botAvatarUrlSchema = z
@@ -84,6 +86,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
       },
     });
 
+    audit(request, { action: 'bot.create', actorId: userId, workspaceId, targetType: 'bot', targetId: bot.id, metadata: { name: bot.name } });
     return reply.status(201).send(bot);
   });
 
@@ -123,6 +126,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
         ...(avatarUrl !== undefined && { avatarUrl }),
       },
     });
+    audit(request, { action: 'bot.update', actorId: userId, workspaceId, targetType: 'bot', targetId: bot.id });
     return reply.send(bot);
   });
 
@@ -142,7 +146,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
   });
 
   // Bot API: chat.postMessage (Slack-compatible Bearer Token authentication)
-  fastify.post('/chat.postMessage', async (request, reply) => {
+  fastify.post('/chat.postMessage', { config: { rateLimit: { max: 300, timeWindow: '1 minute' } } }, async (request, reply) => {
     const authHeader = request.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return reply.status(401).send({ ok: false, error: 'invalid_auth' });
@@ -175,6 +179,12 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
       return reply.status(404).send({ ok: false, error: 'channel_not_found' });
     }
 
+    // Bots attach links to external files only. Files stored by Orbit belong to the people who uploaded them, and a bot
+    // token must not be able to pull one into a channel (or into the workspace at large).
+    if (attachments?.some((att) => att.fileKey || !/^https?:\/\//i.test(att.fileUrl))) {
+      return reply.status(400).send({ ok: false, error: 'invalid_attachment' });
+    }
+
     const message = await prisma.message.create({
       data: {
         channelId,
@@ -186,8 +196,9 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
             fileName: att.fileName,
             fileType: att.fileType,
             fileSize: att.fileSize || 0,
-            fileKey: att.fileKey || att.fileUrl,
+            fileKey: att.fileUrl,
             workspaceId: channel.workspaceId,
+            channelId,
           })),
         } : undefined,
       },
@@ -207,7 +218,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
 
     if (fastify.io) {
       if (channel.type === 'PUBLIC') {
-        fastify.io.to(`workspace:${channel.workspaceId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
+        await emitToPublicChannel(fastify.io, channel, SOCKET_EVENTS.MESSAGE_NEW, payload);
       } else {
         for (const m of channel.members) {
           fastify.io.to(`user:${m.userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
@@ -230,6 +241,23 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
     const userId = (request.user as { id: string }).id;
     const body = request.body as { name?: string };
 
+    // Same rule as bot apps: only workspace Owners/Admins (or a Super Admin) mint credentials that can post as the workspace.
+    const access = await verifyWorkspaceMember(userId, workspaceId, reply);
+    if (!access) return;
+    const isWsAdmin =
+      access.isSuperAdmin ||
+      access.workspaceMember?.role === 'OWNER' ||
+      access.workspaceMember?.role === 'ADMIN';
+    if (!isWsAdmin) {
+      return reply.status(403).send({ error: 'Only workspace administrators can create incoming webhooks' });
+    }
+
+    // The channel must exist in this workspace (the URL's workspace and channel were never cross-checked before).
+    const channel = await prisma.channel.findFirst({ where: { id: channelId, workspaceId }, select: { id: true } });
+    if (!channel) {
+      return reply.status(404).send({ error: 'Channel not found in this workspace' });
+    }
+
     const webhook = await prisma.webhook.create({
       data: {
         workspaceId,
@@ -239,6 +267,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
       },
     });
 
+    audit(request, { action: 'webhook.create', actorId: userId, workspaceId, targetType: 'webhook', targetId: webhook.id, metadata: { channelId } });
     return reply.status(201).send({
       id: webhook.id,
       name: webhook.name,
@@ -249,7 +278,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
   });
 
   // Trigger Incoming Webhook (Public POST)
-  fastify.post('/webhooks/:token', async (request, reply) => {
+  fastify.post('/webhooks/:token', { config: { rateLimit: { max: 300, timeWindow: '1 minute' } } }, async (request, reply) => {
     const { token } = request.params as { token: string };
     const parseResult = incomingWebhookSchema.safeParse(request.body);
 
@@ -292,7 +321,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
 
     if (fastify.io) {
       if (webhook.channel.type === 'PUBLIC') {
-        fastify.io.to(`workspace:${webhook.channel.workspaceId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
+        await emitToPublicChannel(fastify.io, webhook.channel, SOCKET_EVENTS.MESSAGE_NEW, payload);
       } else {
         for (const m of webhook.channel.members) {
           fastify.io.to(`user:${m.userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
@@ -344,7 +373,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
 
       if (fastify.io) {
         if (channel.type === 'PUBLIC') {
-          fastify.io.to(`workspace:${channel.workspaceId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
+          await emitToPublicChannel(fastify.io, channel, SOCKET_EVENTS.MESSAGE_NEW, payload);
         } else {
           for (const m of channel.members) {
             fastify.io.to(`user:${m.userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
@@ -373,7 +402,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
 
       if (fastify.io) {
         if (channel.type === 'PUBLIC') {
-          fastify.io.to(`workspace:${channel.workspaceId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
+          await emitToPublicChannel(fastify.io, channel, SOCKET_EVENTS.MESSAGE_NEW, payload);
         } else {
           for (const m of channel.members) {
             fastify.io.to(`user:${m.userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
@@ -444,7 +473,7 @@ export const botRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =>
 
       if (fastify.io) {
         if (channel.type === 'PUBLIC') {
-          fastify.io.to(`workspace:${channel.workspaceId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);
+          await emitToPublicChannel(fastify.io, channel, SOCKET_EVENTS.MESSAGE_NEW, payload);
         } else {
           for (const m of channel.members) {
             fastify.io.to(`user:${m.userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, payload);

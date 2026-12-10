@@ -9,9 +9,10 @@ export interface MessagePage {
 
 export const PAGE_SIZE = 30;
 
-export async function getMessages(channelId: string, cursor?: string | null): Promise<MessagePage> {
+// `until`: first page only; reaches back to that message so the screen can jump to it.
+export async function getMessages(channelId: string, cursor?: string | null, until?: string): Promise<MessagePage> {
   const res = await api.get<MessagePage>(`/api/channels/${channelId}/messages`, {
-    params: { limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) },
+    params: { limit: PAGE_SIZE, ...(cursor ? { cursor } : {}), ...(until && !cursor ? { until } : {}) },
   });
   return res.data;
 }

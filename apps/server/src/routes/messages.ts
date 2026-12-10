@@ -1,13 +1,17 @@
 import { getThreadAlertRecipientIds } from '../services/alertRecipients.js';
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
-import { prisma } from '@orbit/db';
+import { prisma, Prisma } from '@orbit/db';
 import { POLL_LIMITS, SOCKET_EVENTS } from '@orbit/types';
 import { z } from 'zod';
-import { quotedMessageInclude, verifyMessageAccess, verifyQuotable, verifyWorkspaceMember } from '../utils/security.js';
+import { audit } from '../services/audit.js';
+import { applyAttachments, prepareAttachments } from '../services/attachments.js';
+import { quotedMessageInclude, verifyMessageAccess, verifyQuotable, verifyWorkspaceMember, visibleChannelsWhere } from '../utils/security.js';
 import { handleMessageMentions } from '../services/mentionService.js';
 import { emitPerViewer, getOrCreateAnonProfile, sanitizeMessageForViewer } from '../services/anonymousService.js';
 import { ACTIVITY_CHANNEL, postActivity } from '../services/systemBot.js';
 import { castPollVote, pollInclude, PollVoteError, toPollView } from '../services/pollService.js';
+import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
+import { sendOnce } from '../services/sendOnce.js';
 
 export const MIN_SEARCH_LENGTH = 3;
 
@@ -17,9 +21,33 @@ const searchQuerySchema = z.object({
   channelId: z.string().optional(),
   userId: z.string().optional(),
   hasAttachment: z.enum(['true', 'false']).optional(),
+  // Only messages with an attachment of this kind (implies hasAttachment).
+  fileType: z.enum(['images', 'pdfs', 'documents', 'spreadsheets', 'presentations', 'audio', 'video']).optional(),
+  after: z.coerce.date().optional(),
+  before: z.coerce.date().optional(),
+  sort: z.enum(['newest', 'oldest']).optional().default('newest'),
+  // Only channels the caller is a member of (leaves out public channels they never joined).
+  onlyMine: z.enum(['true', 'false']).optional(),
   limit: z.string().optional().default('20'),
   page: z.string().optional().default('1'),
 });
+
+// Attachment MIME types per searchable file kind.
+const FILE_TYPE_WHERE: Record<string, Prisma.AttachmentWhereInput[]> = {
+  images: [{ fileType: { startsWith: 'image/' } }],
+  pdfs: [{ fileType: 'application/pdf' }],
+  documents: [
+    { fileType: { contains: 'word' } },
+    { fileType: { contains: 'opendocument.text' } },
+    { fileType: { contains: 'rtf' } },
+    { fileType: 'text/plain' },
+    { fileType: 'text/markdown' },
+  ],
+  spreadsheets: [{ fileType: { contains: 'sheet' } }, { fileType: { contains: 'excel' } }, { fileType: 'text/csv' }],
+  presentations: [{ fileType: { contains: 'presentation' } }, { fileType: { contains: 'powerpoint' } }],
+  audio: [{ fileType: { startsWith: 'audio/' } }],
+  video: [{ fileType: { startsWith: 'video/' } }],
+};
 
 const threadReplySchema = z.object({
   content: z.string().optional().default(''),
@@ -33,6 +61,8 @@ const threadReplySchema = z.object({
     fileKey: z.string().optional(),
     storageProvider: z.string().optional(),
   })).optional(),
+  // Echoed back so the sender can swap its "sending" placeholder for the reply (see the channel message route)
+  clientId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
 }).refine((data) => (data.content && data.content.trim().length > 0) || (data.attachments && data.attachments.length > 0), {
   message: 'Reply must contain text or at least one attachment',
 });
@@ -59,7 +89,8 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: parseResult.error.errors[0].message });
     }
 
-    const { workspaceId, q, channelId, userId: filterUserId, hasAttachment, limit, page } = parseResult.data;
+    const { workspaceId, q, channelId, userId: filterUserId, hasAttachment, fileType, after, before, sort, onlyMine, limit, page } =
+      parseResult.data;
     const queryTerm = q.trim();
 
     // Verify workspace membership (or SUPER_ADMIN)
@@ -72,15 +103,9 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       where: {
         workspaceId,
         isArchived: false,
-        ...(isSuperAdmin
-          ? {}
-          : {
-              OR: [
-                { type: 'PUBLIC' },
-                { members: { some: { userId: currentUserId } } },
-              ],
-            }),
+        ...(isSuperAdmin ? {} : visibleChannelsWhere(currentUserId)),
         ...(channelId ? { id: channelId } : {}),
+        ...(onlyMine === 'true' ? { members: { some: { userId: currentUserId } } } : {}),
       },
       select: { id: true },
     });
@@ -102,7 +127,7 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     }
 
     // If query is empty and no specific filters are applied, return empty
-    if (!queryTerm && !filterUserId && hasAttachment !== 'true') {
+    if (!queryTerm && !filterUserId && hasAttachment !== 'true' && !fileType) {
       return reply.send({
         messages: [],
         total: 0,
@@ -126,20 +151,28 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     }
 
     if (queryTerm) {
-      whereClause.content = {
-        contains: queryTerm,
-        mode: 'insensitive',
-      };
+      const contentMatch = { content: { contains: queryTerm, mode: 'insensitive' } };
+      // A file search also finds files by name, not only by the text of the message they were posted with.
+      whereClause.OR =
+        hasAttachment === 'true' || fileType
+          ? [contentMatch, { attachments: { some: { isDeleted: false, fileName: { contains: queryTerm, mode: 'insensitive' } } } }]
+          : [contentMatch];
     }
 
     if (filterUserId) {
       whereClause.userId = filterUserId;
     }
 
-    if (hasAttachment === 'true') {
+    if (fileType) {
+      whereClause.attachments = { some: { isDeleted: false, OR: FILE_TYPE_WHERE[fileType] } };
+    } else if (hasAttachment === 'true') {
       whereClause.attachments = {
         some: { isDeleted: false },
       };
+    }
+
+    if (after || before) {
+      whereClause.createdAt = { ...(after ? { gte: after } : {}), ...(before ? { lt: before } : {}) };
     }
 
     // Fetch one extra row to know whether another page exists, and only count the total on the first page
@@ -147,7 +180,7 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     const [fetched, total] = await Promise.all([
       prisma.message.findMany({
         where: whereClause,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: sort === 'oldest' ? [{ createdAt: 'asc' }, { id: 'asc' }] : [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limitNum + 1,
         skip: offsetNum,
         include: {
@@ -306,120 +339,108 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: parseResult.error.errors[0].message });
     }
 
-    const { content, attachments, quotedMessageId } = parseResult.data;
+    const { content, attachments, quotedMessageId, clientId } = parseResult.data;
     if (quotedMessageId && !(await verifyQuotable(userId, quotedMessageId, parent.channelId, reply))) return;
 
-    let anonName: string | undefined;
-    let anonEmoji: string | undefined;
-    if (access.channel.isAnonymous) {
-      const anonProfile = await getOrCreateAnonProfile(parent.channelId, userId);
-      anonName = anonProfile.anonName;
-      anonEmoji = anonProfile.anonEmoji;
-    }
+    // Files the client names must be its own uploads. Checked now, before anything is created.
+    const preparedAttachments = await prepareAttachments(userId, access.channel.workspaceId, attachments);
+    if (!preparedAttachments.ok) return reply.status(400).send({ error: preparedAttachments.error });
 
-    const replyMessage = await prisma.message.create({
-      data: {
-        channelId: parent.channelId,
-        parentMessageId: parent.id,
-        userId,
-        content: content || '',
-        quotedMessageId: quotedMessageId || undefined,
-        anonName,
-        anonEmoji,
-      },
-    });
+    // A resend of a reply the server already has (same clientId) gets that reply back instead of a second copy
+    const selfReply = await sendOnce(userId, clientId, async (): Promise<unknown> => {
+      let anonName: string | undefined;
+      let anonEmoji: string | undefined;
+      if (access.channel.isAnonymous) {
+        const anonProfile = await getOrCreateAnonProfile(parent.channelId, userId);
+        anonName = anonProfile.anonName;
+        anonEmoji = anonProfile.anonEmoji;
+      }
 
-    // Link or create attachments
-    if (attachments && attachments.length > 0) {
-      for (const att of attachments) {
-        if (att.id) {
-          await prisma.attachment.update({
-            where: { id: att.id },
-            data: {
-              messageId: replyMessage.id,
-              channelId: parent.channelId,
-            },
+      const replyMessage = await prisma.message.create({
+        data: {
+          channelId: parent.channelId,
+          parentMessageId: parent.id,
+          userId,
+          content: content || '',
+          quotedMessageId: quotedMessageId || undefined,
+          anonName,
+          anonEmoji,
+        },
+      });
+
+      // Link or create attachments (already verified to be the caller's own uploads)
+      if (preparedAttachments.ok && preparedAttachments.items.length > 0) {
+        await applyAttachments(preparedAttachments.items, {
+          messageId: replyMessage.id,
+          channelId: parent.channelId,
+          workspaceId: access.channel.workspaceId,
+          uploaderId: userId,
+        });
+      }
+
+      const storedReply = await prisma.message.findUnique({
+        where: { id: replyMessage.id },
+        include: {
+          user: {
+            select: { id: true, username: true, displayName: true, avatarUrl: true, status: true },
+          },
+          quotedMessage: quotedMessageInclude,
+          attachments: true,
+          reactions: true,
+        },
+      });
+
+      if (!storedReply) throw new Error('Failed to retrieve reply message');
+      const fullReplyMessage: typeof storedReply & { clientId?: string } = clientId ? { ...storedReply, clientId } : storedReply;
+
+      const selfReply = sanitizeMessageForViewer(fullReplyMessage, userId, access.channel.isAnonymous);
+      const publicReply = sanitizeMessageForViewer(fullReplyMessage, 'public', access.channel.isAnonymous);
+
+      // Realtime notification to channel & thread
+      if (fastify.io) {
+        if (access.channel.isAnonymous) {
+          fastify.io.to(`channel:${parent.channelId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
+            ...publicReply,
+            isThreadReply: true,
+          });
+          fastify.io.to(`user:${userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
+            ...selfReply,
+            isThreadReply: true,
           });
         } else {
-          await prisma.attachment.create({
-            data: {
-              workspaceId: access.channel.workspaceId,
-              channelId: parent.channelId,
-              messageId: replyMessage.id,
-              uploaderId: userId,
-              fileName: att.fileName || 'attachment',
-              fileKey: att.fileKey || att.fileUrl,
-              fileUrl: att.fileUrl,
-              fileType: att.fileType || 'application/octet-stream',
-              fileSize: att.fileSize || 0,
-              storageProvider: att.storageProvider || 'LOCAL',
-            },
+          fastify.io.to(`channel:${parent.channelId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
+            ...fullReplyMessage,
+            isThreadReply: true,
           });
         }
       }
-    }
 
-    const fullReplyMessage = await prisma.message.findUnique({
-      where: { id: replyMessage.id },
-      include: {
-        user: {
-          select: { id: true, username: true, displayName: true, avatarUrl: true, status: true },
-        },
-        quotedMessage: quotedMessageInclude,
-        attachments: true,
-        reactions: true,
-      },
+      // Alert the people in the thread (the parent's author and earlier repliers) set to notify on everything, plus anyone
+      // the reply @mentions (always, even if muted), not the whole channel. Everyone in the channel still gets the
+      // message:new above, so reply counts and an open thread stay current silently.
+      if (fastify.io) {
+        const threadPeople = await getThreadAlertRecipientIds(parent.id, parent.channelId, userId, content || '');
+        const alert = access.channel.isAnonymous ? publicReply : fullReplyMessage;
+        for (const id of threadPeople) {
+          fastify.io.to(`user:${id}`).emit(SOCKET_EVENTS.THREAD_REPLY_NOTIFY, { ...alert, isThreadReply: true });
+        }
+      }
+
+      // Process mentions in thread reply & trigger DM notifications (skip if anonymous channel)
+      if (!access.channel.isAnonymous) {
+        handleMessageMentions({
+          workspaceId: access.channel.workspaceId,
+          channelId: parent.channelId,
+          authorId: userId,
+          content: content || '',
+          messageId: replyMessage.id,
+          parentMessageId: parent.id,
+          io: fastify.io,
+        }).catch((err) => fastify.log.error(err, 'Failed to process thread reply mentions'));
+      }
+
+      return selfReply;
     });
-
-    if (!fullReplyMessage) {
-      return reply.status(500).send({ error: 'Failed to retrieve reply message' });
-    }
-
-    const selfReply = sanitizeMessageForViewer(fullReplyMessage, userId, access.channel.isAnonymous);
-    const publicReply = sanitizeMessageForViewer(fullReplyMessage, 'public', access.channel.isAnonymous);
-
-    // Realtime notification to channel & thread
-    if (fastify.io) {
-      if (access.channel.isAnonymous) {
-        fastify.io.to(`channel:${parent.channelId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
-          ...publicReply,
-          isThreadReply: true,
-        });
-        fastify.io.to(`user:${userId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
-          ...selfReply,
-          isThreadReply: true,
-        });
-      } else {
-        fastify.io.to(`channel:${parent.channelId}`).emit(SOCKET_EVENTS.MESSAGE_NEW, {
-          ...fullReplyMessage,
-          isThreadReply: true,
-        });
-      }
-    }
-
-    // Alert the people in the thread (the parent's author and earlier repliers) set to notify on everything, plus anyone
-    // the reply @mentions (always, even if muted), not the whole channel. Everyone in the channel still gets the
-    // message:new above, so reply counts and an open thread stay current silently.
-    if (fastify.io) {
-      const threadPeople = await getThreadAlertRecipientIds(parent.id, parent.channelId, userId, content || '');
-      const alert = access.channel.isAnonymous ? publicReply : fullReplyMessage;
-      for (const id of threadPeople) {
-        fastify.io.to(`user:${id}`).emit(SOCKET_EVENTS.THREAD_REPLY_NOTIFY, { ...alert, isThreadReply: true });
-      }
-    }
-
-    // Process mentions in thread reply & trigger DM notifications (skip if anonymous channel)
-    if (!access.channel.isAnonymous) {
-      handleMessageMentions({
-        workspaceId: access.channel.workspaceId,
-        channelId: parent.channelId,
-        authorId: userId,
-        content: content || '',
-        messageId: replyMessage.id,
-        parentMessageId: parent.id,
-        io: fastify.io,
-      }).catch((err) => fastify.log.error(err, 'Failed to process thread reply mentions'));
-    }
 
     return reply.status(201).send(selfReply);
   });
@@ -675,6 +696,8 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       deletedBy = { deletedById: userId, deletedByName: admin?.displayName || admin?.username || 'an admin' };
     }
 
+    audit(request, { action: 'message.delete', actorId: userId, workspaceId: access.channel.workspaceId, targetType: 'message', targetId: messageId, metadata: { channelId: access.channel.id, byAuthor: isAuthor } });
+
     // Soft delete: set isDeleted to true, clear content, and unpin
     const updated = await prisma.message.update({
       where: { id: messageId },
@@ -701,11 +724,20 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       },
     });
 
-    // Also mark attachments as deleted
-    await prisma.attachment.updateMany({
-      where: { messageId },
-      data: { isDeleted: true },
+    // Its attachments (and any recording posted with it) go too, then the stored files nothing else uses.
+    const attachmentIds = updated.attachments.map((a) => a.id);
+    const recordings = await prisma.recording.findMany({
+      where: { attachmentId: { in: attachmentIds }, isDeleted: false },
+      select: { thumbnailUrl: true },
     });
+    await prisma.$transaction([
+      prisma.attachment.updateMany({ where: { messageId }, data: { isDeleted: true } }),
+      prisma.recording.updateMany({ where: { attachmentId: { in: attachmentIds } }, data: { isDeleted: true } }),
+    ]);
+    deleteUnusedFiles([
+      ...updated.attachments.map((a) => a.fileKey),
+      ...recordings.map((r) => fileKeyFromUrl(r.thumbnailUrl)),
+    ]).catch((err) => fastify.log.error(err, 'Could not delete the files of a deleted message'));
 
     const isAnon = access.channel.isAnonymous;
     const sanitizedUpdated = sanitizeMessageForViewer(updated, userId, isAnon);

@@ -1,4 +1,4 @@
-import type { WorkspaceMember } from '@orbit/types';
+import type { TicketType, WorkspaceMember } from '@orbit/types';
 import { priorityColors, swatches } from '@/lib/theme';
 import type { ChecklistItem, PersonRef, Project, ProjectColumn, StatusFilter, Ticket, TicketEvent, TicketPriority } from './types';
 
@@ -70,15 +70,47 @@ export function ticketRef(t: Ticket): string {
   return t.customId || (t.issueNumber ? `#${t.issueNumber}` : '');
 }
 
-export function filterTickets(tickets: Ticket[], query: string): Ticket[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return tickets;
-  return tickets.filter(
-    t =>
-      t.title.toLowerCase().includes(q) ||
-      ticketRef(t).toLowerCase().includes(q) ||
-      (t.assignee?.displayName ?? '').toLowerCase().includes(q),
-  );
+// Same filters as the web board. 'ALL' = no filter; assignee also takes 'ME' / 'UNASSIGNED' / a user id.
+export interface TicketFilters {
+  query: string;
+  priority: string;
+  type: string;
+  assignee: string;
+  label: string;
+}
+
+export const NO_FILTERS: TicketFilters = { query: '', priority: 'ALL', type: 'ALL', assignee: 'ALL', label: 'ALL' };
+
+// Mirrors TicketType from @orbit/types (type-only there, so the values live here).
+export const TICKET_TYPES: { value: TicketType; label: string }[] = [
+  { value: 'TASK', label: 'Task' },
+  { value: 'BUG', label: 'Bug' },
+  { value: 'STORY', label: 'Story' },
+  { value: 'EPIC', label: 'Epic' },
+];
+
+// Dropdown filters set (search query not counted).
+export const activeFilterCount = (f: TicketFilters) =>
+  [f.priority, f.type, f.assignee, f.label].filter(v => v !== 'ALL').length;
+
+export function filterTickets(tickets: Ticket[], f: TicketFilters, myId?: string): Ticket[] {
+  const q = f.query.trim().toLowerCase();
+  return tickets.filter(t => {
+    const assignees = getAssignees(t);
+    if (
+      q &&
+      !t.title.toLowerCase().includes(q) &&
+      !ticketRef(t).toLowerCase().includes(q) &&
+      !assignees.some(a => a.name.toLowerCase().includes(q))
+    )
+      return false;
+    if (f.priority !== 'ALL' && t.priority !== f.priority) return false;
+    if (f.type !== 'ALL' && (t.type || 'TASK') !== f.type) return false;
+    if (f.label !== 'ALL' && !getLabels(t).includes(f.label)) return false;
+    if (f.assignee === 'UNASSIGNED') return assignees.length === 0;
+    if (f.assignee !== 'ALL') return assignees.some(a => a.uid === (f.assignee === 'ME' ? myId : f.assignee));
+    return true;
+  });
 }
 
 export function findTicket(project: Project | null, ticketId: string): Ticket | undefined {
@@ -88,19 +120,39 @@ export function findTicket(project: Project | null, ticketId: string): Ticket | 
   }
 }
 
-// Same semantics as the web store: remove from source, insert at the clamped index of the target.
-export function moveTicketInColumns(
-  columns: ProjectColumn[],
-  ticket: Ticket,
-  toColumnId: string,
-  index: number,
-): ProjectColumn[] {
+// Board pages are newest first, i.e. orderIndex descending (server's recentTicketOrder).
+export const TICKET_PAGE = 20;
+
+// Same as the web store's insertByRecency: place by orderIndex so live inserts land where the server would list them.
+export function insertByRecency(tickets: Ticket[], ticket: Ticket): Ticket[] {
+  const rest = tickets.filter(t => t.id !== ticket.id);
+  const i = rest.findIndex(t => t.orderIndex < ticket.orderIndex);
+  return i === -1 ? [...rest, ticket] : [...rest.slice(0, i), ticket, ...rest.slice(i)];
+}
+
+// orderIndex that puts a ticket on top of a column. The max is always in the first (loaded) page.
+export const topOrderIndex = (tickets: Ticket[], ticketId?: string) =>
+  Math.max(-1, ...tickets.filter(t => t.id !== ticketId).map(t => t.orderIndex ?? -1)) + 1;
+
+// Removes the ticket from its column and inserts it into the target by its orderIndex.
+export function moveTicketInColumns(columns: ProjectColumn[], ticket: Ticket, toColumnId: string): ProjectColumn[] {
+  const moved = { ...ticket, columnId: toColumnId };
   return columns.map(col => {
     const rest = (col.tickets ?? []).filter(t => t.id !== ticket.id);
-    if (col.id !== toColumnId) return { ...col, tickets: rest };
-    rest.splice(Math.max(0, Math.min(index, rest.length)), 0, { ...ticket, columnId: toColumnId });
-    return { ...col, tickets: rest };
+    return { ...col, tickets: col.id === toColumnId ? insertByRecency(rest, moved) : rest };
   });
+}
+
+// Board swipe: a light swipe steps through columns; a hard flick to the right, or a swipe right on the first column, is "back".
+// ponytail: tuning knobs, from feel on device. vx is PanResponder's px/ms.
+export const SWIPE = { commitRatio: 0.25, commitVx: 0.3, backVx: 1.5 };
+export type SwipeAction = 'next' | 'prev' | 'back' | 'none';
+
+export function swipeAction(dx: number, vx: number, width: number, hasPrev: boolean, hasNext: boolean): SwipeAction {
+  if (dx > 0 && vx > SWIPE.backVx) return 'back';
+  if (Math.abs(dx) < width * SWIPE.commitRatio && Math.abs(vx) < SWIPE.commitVx) return 'none';
+  if (dx < 0) return hasNext ? 'next' : 'none';
+  return hasPrev ? 'prev' : 'back';
 }
 
 export function moveItem<T>(list: T[], from: number, to: number): T[] {

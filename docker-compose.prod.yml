@@ -5,8 +5,13 @@ services:
       dockerfile: apps/web/Dockerfile
       args:
         NEXT_PUBLIC_SERVER_URL: https://${DOMAIN}
+        NEXT_PUBLIC_LIVEKIT_URL: wss://${DOMAIN}/livekit
     container_name: orbit-web${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       NEXT_PUBLIC_SERVER_URL: https://${DOMAIN}
       NEXT_PUBLIC_LIVEKIT_URL: wss://${DOMAIN}/livekit
@@ -28,6 +33,15 @@ services:
       dockerfile: apps/server/Dockerfile
     container_name: orbit-server${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # The entrypoint needs these three only to fix upload-volume ownership and drop to the unprivileged user.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
     labels:
       - traefik.enable=true
       - traefik.http.routers.orbit-api${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}.rule=Host(`${DOMAIN:?DOMAIN must be set}`) && (PathPrefix(`/api`) || PathPrefix(`/socket.io`))
@@ -43,7 +57,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-orbit_admin}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-orbit_db}?schema=public
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (openssl rand -hex 48)}
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-API_KEY_ORBIT}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set}
       LIVEKIT_URL: http://livekit:7880
       NEXT_PUBLIC_LIVEKIT_URL: wss://${DOMAIN}/livekit
@@ -52,6 +66,15 @@ services:
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.com}
       FIREBASE_SERVICE_ACCOUNT: ${FIREBASE_SERVICE_ACCOUNT:-}
+      DISABLE_LOCAL_AUTH: ${DISABLE_LOCAL_AUTH:-false}
+      AUDIT_LOG_FORMAT: ${AUDIT_LOG_FORMAT:-json}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-}
+      STAGED_UPLOAD_RETENTION_DAYS: ${STAGED_UPLOAD_RETENTION_DAYS:-7}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
       MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
       MICROSOFT_TENANT_ID: ${MICROSOFT_TENANT_ID:-common}
@@ -59,6 +82,9 @@ services:
       UPLOAD_DIR: /data/uploads
     volumes:
       - orbit_uploads:/data/uploads
+    networks:
+      - default
+      - backend
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,12 +95,26 @@ services:
     image: postgres:16-alpine
     container_name: orbit-postgres${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}
     restart: unless-stopped
+    # Database-level audit trail for the SIEM: every connection/disconnection and all schema (DDL) changes go to the
+    # container log. On Cloud SQL, enable the pgaudit flag instead (see docs/audit-logging.md).
+    command:
+      [
+        "postgres",
+        "-c",
+        "log_connections=on",
+        "-c",
+        "log_disconnections=on",
+        "-c",
+        "log_statement=ddl",
+      ]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-orbit_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: ${POSTGRES_DB:-orbit_db}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend
     healthcheck:
       test:
         [
@@ -92,15 +132,10 @@ services:
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     volumes:
       - redis_data:/data
+    networks:
+      - backend
     healthcheck:
-      test:
-        [
-          "CMD",
-          "redis-cli",
-          "-a",
-          "${REDIS_PASSWORD:-orbit_redis_password}",
-          "ping",
-        ]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -131,6 +166,14 @@ services:
       - traefik.http.middlewares.orbit-livekit-strip${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}.stripprefix.prefixes=/livekit
       - traefik.http.routers.orbit-livekit${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}.middlewares=orbit-livekit-strip${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}
       - traefik.http.services.orbit-livekit${ENV_SUFFIX:?ENV_SUFFIX must be set (-prod or -dev)}.loadbalancer.server.port=7880
+
+# Network segmentation:
+#   default  - the proxy-facing network: web, server and livekit (the only services reachable from outside).
+#   backend  - internal data network with no outside route: postgres and redis live here only, so the web
+#              container has no path to the database or cache. Only server and livekit are attached to both.
+networks:
+  backend:
+    internal: true
 
 volumes:
   postgres_data:

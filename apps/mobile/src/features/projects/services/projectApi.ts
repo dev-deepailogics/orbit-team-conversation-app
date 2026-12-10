@@ -1,5 +1,6 @@
 import { api } from '@/lib/api';
 import type { Project, ProjectColumn, ProjectInput, StatusFilter, Ticket, TicketComment, TicketInput } from '../types';
+import { TICKET_PAGE } from '../utils';
 
 const base = '/api/projects';
 
@@ -10,9 +11,16 @@ export async function getProjects(workspaceId: string, status: StatusFilter = 'a
   return res.data;
 }
 
-// Includes columns with their tickets, ordered.
+// Includes columns with only their newest TICKET_PAGE tickets each; page the rest with getColumnTickets.
 export async function getProject(projectId: string): Promise<Project> {
-  const res = await api.get<Project>(`${base}/${projectId}`);
+  const res = await api.get<Project>(`${base}/${projectId}`, { params: { ticketLimit: TICKET_PAGE } });
+  return res.data;
+}
+
+export async function getColumnTickets(projectId: string, columnId: string, skip: number): Promise<Ticket[]> {
+  const res = await api.get<Ticket[]>(`${base}/${projectId}/columns/${columnId}/tickets`, {
+    params: { skip, take: TICKET_PAGE },
+  });
   return res.data;
 }
 

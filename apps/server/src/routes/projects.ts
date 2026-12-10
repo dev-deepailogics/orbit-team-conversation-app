@@ -5,39 +5,9 @@ import { SOCKET_EVENTS } from "@orbit/types";
 import { z } from "zod";
 import { sendTicketBotNotification } from "../services/systemBot.js";
 
-// Freshly uploaded ticket attachments carry a `fileKey` (from /api/files/upload) and have
-// no Attachment DB row yet, so the download route can't resolve their real MIME type.
-// Attachments carried over from an existing message already have one and are skipped.
-async function createMissingTicketAttachments(
-  images: unknown,
-  workspaceId: string,
-  uploaderId: string
-) {
-  if (!Array.isArray(images)) return;
-
-  for (const image of images as Array<Record<string, any>>) {
-    const fileKey = image?.fileKey;
-    if (!fileKey || !image?.fileUrl) continue;
-
-    const existing = await prisma.attachment.findFirst({
-      where: { fileKey, isDeleted: false },
-    });
-    if (existing) continue;
-
-    await prisma.attachment.create({
-      data: {
-        workspaceId,
-        uploaderId,
-        fileName: image.fileName || "attachment",
-        fileKey,
-        fileUrl: image.fileUrl,
-        fileType: image.fileType || "application/octet-stream",
-        fileSize: image.fileSize || 0,
-        storageProvider: image.storageProvider || "LOCAL",
-      },
-    });
-  }
-}
+// Ticket images are files the user uploaded with /api/files/upload, which records each upload when it happens, so
+// there is nothing to create here. (This used to create records for any storage path a client named, which let someone
+// claim another user's file.)
 
 // User ids are UUIDs for new users but Firebase UIDs for migrated ones — accept both.
 const userIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -187,7 +157,7 @@ const recentTicketOrder: Array<
 > = [{ orderIndex: "desc" }, { createdAt: "desc" }, { id: "desc" }];
 
 // Returns the error to send, or null when the user may view the project.
-async function projectAccessError(
+export async function projectAccessError(
   project: {
     workspaceId: string;
     createdById: string;
@@ -216,8 +186,7 @@ async function projectAccessError(
   }
 
   const isAdmin =
-    hasWorkspacePermission(membership.role, "manageAllProjects", membership.user.systemRole) ||
-    membership.user.systemRole === "WORKSPACE_ADMIN";
+    hasWorkspacePermission(membership.role, "manageAllProjects", membership.user.systemRole);
   if (isAdmin || project.createdById === userId) return null;
 
   const userName = (
@@ -292,8 +261,7 @@ export const projectRoutes: FastifyPluginAsync = async (
       }
 
       const isAdmin =
-        hasWorkspacePermission(membership.role, "manageAllProjects", membership.user.systemRole) ||
-        membership.user.systemRole === "WORKSPACE_ADMIN";
+        hasWorkspacePermission(membership.role, "manageAllProjects", membership.user.systemRole);
 
       const projects = await prisma.project.findMany({
         where: whereClause,
@@ -499,7 +467,7 @@ export const projectRoutes: FastifyPluginAsync = async (
   // 3. Get project details with columns & tickets.
   // ?ticketLimit=N returns only the N most recent tickets per column (newest
   // first); page further with GET /:projectId/columns/:columnId/tickets.
-  // Without it, every ticket is returned in board order (mobile relies on this).
+  // Without it, every ticket is returned in board order (older mobile builds rely on this).
   fastify.get(
     "/:projectId",
     { preHandler: [fastify.authenticate] },
@@ -1018,7 +986,6 @@ export const projectRoutes: FastifyPluginAsync = async (
         });
       });
 
-      await createMissingTicketAttachments(images, project.workspaceId, userId);
 
       const targetUserIds = [
         ...new Set([
@@ -1211,10 +1178,6 @@ export const projectRoutes: FastifyPluginAsync = async (
           column: true,
         },
       });
-
-      if (images !== undefined) {
-        await createMissingTicketAttachments(images, project.workspaceId, userId);
-      }
 
       // Names for the messages: the actor, plus the new assignees (the shared channel message names them).
       // One query for all of them, and none when there's nothing to announce.
