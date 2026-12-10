@@ -1,6 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Channel, Message, UserProfile } from "@orbit/types";
-import { isOrbitBotMessage, type ChatView } from "@/lib/orbitBot";
+import {
+  isOrbitBotMessage,
+  setOrbitBotPlacement,
+  useOrbitBotPlacement,
+  type ChatView,
+} from "@/lib/orbitBot";
 import {
   Hash,
   Lock,
@@ -41,6 +46,7 @@ import {
   Video,
 } from "@/components/ui/icons";
 import { EyeOff, ListChecks } from "lucide-react";
+import { Bot as BotIcon } from "@/components/ui/icons";
 import { addTodoFromMessage } from "../../lib/todos";
 import { useAnonStore } from "../../stores/anonStore";
 import { Avatar, tint, relativeTime } from "../project/projectViewUtils";
@@ -255,9 +261,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onOpenQuickCanvas,
 }) => {
   const timeFormat = useTimeFormat();
-  // Orbit Bot's posts are kept out of the conversation and shown in their own "Orbit Bot" tab.
-  const showingBot = activeView === "bot";
-  const botMessages = useMemo(() => allMessages.filter(isOrbitBotMessage), [allMessages]);
+  // By default Orbit Bot's posts are kept out of the conversation, in their own "Orbit Bot" tab;
+  // anyone can choose to see them in Messages instead, as before (lib/orbitBot.ts).
+  const botInOwnTab = useOrbitBotPlacement() === "tab";
+  const showingBot = botInOwnTab && activeView === "bot";
+  const botMessages = useMemo(
+    () => (botInOwnTab ? allMessages.filter(isOrbitBotMessage) : []),
+    [botInOwnTab, allMessages],
+  );
   const messages = useMemo(
     () =>
       showingBot
@@ -502,6 +513,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }, 100);
     return () => clearTimeout(timer);
   }, [channel.id]);
+
+  // Orbit Bot's posts moved back into Messages: there is no Orbit Bot tab to stay on
+  useEffect(() => {
+    if (!botInOwnTab && activeView === "bot") setActiveView("messages");
+  }, [botInOwnTab, activeView, setActiveView]);
 
   // Switching between Messages and Orbit Bot shows a different list: open it at its newest message
   useEffect(() => {
@@ -943,7 +959,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   // Opens the tab a message lives in (Messages or Orbit Bot), then scrolls to it and outlines it briefly
   const jumpToMessage = (msg: Message, highlightMs = 2500) => {
-    const tab: ChatView = isOrbitBotMessage(msg) ? "bot" : "messages";
+    const tab: ChatView = botInOwnTab && isOrbitBotMessage(msg) ? "bot" : "messages";
     const switching = tab !== activeView;
     if (switching) setActiveView(tab);
     setTimeout(() => {
@@ -1339,6 +1355,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       setShowStorageModal(true);
                     }}
                   />
+                  <MenuItem
+                    icon={<BotIcon size={14} />}
+                    label={
+                      botInOwnTab
+                        ? "Orbit Bot in Messages"
+                        : "Orbit Bot in own tab"
+                    }
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      setOrbitBotPlacement(botInOwnTab ? "messages" : "tab");
+                    }}
+                  />
                   <div
                     className="h-px my-1"
                     style={{ backgroundColor: "var(--theme-border)" }}
@@ -1482,6 +1510,69 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
           ) : (
             <>
+              {/* Orbit Bot tab: what it is, and a clear way to show these posts in Messages instead */}
+              {showingBot && (
+                <div
+                  className="shrink-0 px-3 sm:px-6 py-3 border-b flex flex-wrap items-center gap-x-4 gap-y-2"
+                  style={{
+                    borderColor: "var(--theme-border)",
+                    backgroundColor: "var(--theme-bg-surface)",
+                  }}
+                >
+                  <span
+                    className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+                    style={{
+                      backgroundColor: "var(--theme-bg-app)",
+                      color: "var(--theme-accent)",
+                    }}
+                  >
+                    <BotIcon size={18} />
+                  </span>
+                  <div className="flex-1 min-w-[220px]">
+                    <p
+                      className="text-sm font-semibold"
+                      style={{ color: "var(--theme-text)" }}
+                    >
+                      Orbit Bot updates
+                    </p>
+                    <p
+                      className="text-[13px]"
+                      style={{ color: "var(--theme-text-muted)" }}
+                    >
+                      Board activity, mention alerts and new members, kept apart
+                      from the conversation.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveView("messages")}
+                      className="h-9 px-3.5 rounded-[18px] border flex items-center gap-1.5 text-[13px] font-medium transition hover:bg-[var(--theme-fill-hover)]"
+                      style={{
+                        borderColor: "var(--theme-border)",
+                        color: "var(--theme-text)",
+                        backgroundColor: "var(--theme-bg-app)",
+                      }}
+                    >
+                      <MessageSquare size={15} />
+                      Back to conversation
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOrbitBotPlacement("messages")}
+                      className="h-9 px-4 rounded-[18px] flex items-center gap-1.5 text-[13px] font-semibold transition hover:brightness-95"
+                      style={{
+                        backgroundColor: "var(--theme-primary)",
+                        color: "var(--theme-primary-text)",
+                      }}
+                      title="Show Orbit Bot's posts mixed in with the conversation, as before. You can switch back from the ⋯ menu or Profile → Preferences."
+                    >
+                      Show in Messages instead
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Message List */}
               <div
                 ref={scrollContainerRef}
@@ -2450,27 +2541,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 )}
                 <div ref={messagesEndRef} />
               </div>
-
-              {showingBot && (
-                <p
-                  className="px-3 sm:px-6 py-3 border-t text-xs"
-                  style={{
-                    borderColor: "var(--theme-border)",
-                    color: "var(--theme-text-muted)",
-                  }}
-                >
-                  Orbit Bot's automatic updates (board activity, mention alerts, new members) are kept here. To reply, use{" "}
-                  <button
-                    type="button"
-                    onClick={() => setActiveView("messages")}
-                    className="font-semibold hover:underline"
-                    style={{ color: "var(--theme-accent)" }}
-                  >
-                    Messages
-                  </button>
-                  .
-                </p>
-              )}
 
               {/* Typing Indicator */}
               {!showingBot && typingUsers.length > 0 && (
