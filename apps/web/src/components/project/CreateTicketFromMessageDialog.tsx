@@ -241,6 +241,8 @@ export const CreateTicketFromMessageDialog: React.FC<CreateTicketFromMessageDial
         attachmentsField={<TicketAttachmentsField upload={upload} />}
         projectField={
           <SelectField
+            searchable
+            searchPlaceholder="Search projects…"
             value={selectedProjectId}
             placeholder="Choose a project board"
             options={projects.map((p) => ({ value: p.id, label: p.name, leading: <ProjectTile /> }))}

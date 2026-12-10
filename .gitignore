@@ -51,6 +51,13 @@ upload/
 # TypeScript build info
 *.tsbuildinfo
 
+# Desktop build output & release binaries
+release/
+**/release/
+*.app/
+*.dmg
+*.exe
+*.zip
 # Raw security-scan output (may contain partial secret matches). Archive as evidence; do not commit.
 security/sast/reports/raw/
 security/dast/reports/raw/
