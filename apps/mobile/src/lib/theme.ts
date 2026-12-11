@@ -28,6 +28,8 @@ const light = {
   warning: '#E8912D',
   codeBg: '#F6FAF9',
   overlay: '#000000',
+  // Icons/text on the overlay (media viewer). White in both schemes: primaryForeground is dark in dark mode.
+  overlayForeground: '#FFFFFF',
 };
 
 export type Palette = typeof light;
@@ -58,6 +60,7 @@ const dark: Palette = {
   warning: '#E8912D',
   codeBg: '#111615',
   overlay: '#000000',
+  overlayForeground: '#FFFFFF',
 };
 
 export const palettes: Record<Scheme, Palette> = { light, dark };

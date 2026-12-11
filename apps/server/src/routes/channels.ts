@@ -1,6 +1,6 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { prisma } from "@orbit/db";
-import { SOCKET_EVENTS } from "@orbit/types";
+import { SOCKET_EVENTS, type MessageSource } from "@orbit/types";
 import { z } from "zod";
 import { audit } from "../services/audit.js";
 import { emitToPublicChannel, workspaceGuestsRoom } from "../services/permissions.js";
@@ -37,6 +37,10 @@ import {
 // Jumping to an old message loads everything newer than it in one page, up to this many messages.
 const MAX_JUMP_PAGE = 1000;
 const JUMP_CONTEXT = 10;
+
+// Conversations split people's messages from bots' into two tabs.
+const senderWhere = (from: MessageSource | undefined) =>
+  from === "bots" ? { botAppId: { not: null } } : from === "people" ? { botAppId: null } : {};
 
 const createChannelSchema = z.object({
   name: z
@@ -455,6 +459,21 @@ export const channelRoutes: FastifyPluginAsync = async (
     },
   );
 
+  // The Bots tab was looked at: clears its badge on every device
+  fastify.post(
+    "/:channelId/bots-read",
+    { preHandler: [fastify.authenticate] },
+    async (request) => {
+      const { channelId } = request.params as { channelId: string };
+      const userId = (request.user as { id: string }).id;
+      await prisma.channelMember.updateMany({
+        where: { channelId, userId },
+        data: { botsReadAt: new Date() },
+      });
+      return { success: true };
+    },
+  );
+
   fastify.post(
     "/:channelId/notifications",
     { preHandler: [fastify.authenticate] },
@@ -690,13 +709,17 @@ export const channelRoutes: FastifyPluginAsync = async (
     async (request, reply) => {
       const { channelId } = request.params as { channelId: string };
       const userId = (request.user as { id: string }).id;
-      const { cursor, limit = "30", until } = request.query as {
+      const { cursor, limit = "30", until, from: fromParam } = request.query as {
         cursor?: string;
         limit?: string;
         // Jump to a message (search result, link): the first page reaches back to it, plus a little context.
         until?: string;
+        // A conversation's Messages / Bots tab ("all": Messages with bots shown too). Left out (older clients): every message.
+        from?: string;
       };
       let take = Math.min(Math.max(parseInt(limit, 10) || 30, 5), 100);
+      let from: MessageSource | undefined =
+        fromParam === "people" || fromParam === "bots" || fromParam === "all" ? fromParam : undefined;
 
       const access = await verifyChannelAccess(userId, channelId, reply);
       if (!access) return;
@@ -704,11 +727,13 @@ export const channelRoutes: FastifyPluginAsync = async (
       if (until && !cursor) {
         const target = await prisma.message.findFirst({
           where: { id: until, channelId, parentMessageId: null },
-          select: { createdAt: true },
+          select: { createdAt: true, botAppId: true },
         });
         if (target) {
+          // Jumping lands on the tab the message is in (any message is in "all"); `from` in the response says which.
+          if (from && from !== "all") from = target.botAppId ? "bots" : "people";
           const newer = await prisma.message.count({
-            where: { channelId, parentMessageId: null, createdAt: { gte: target.createdAt } },
+            where: { channelId, parentMessageId: null, ...senderWhere(from), createdAt: { gte: target.createdAt } },
           });
           // Past the cap the target isn't in the page; the client says it couldn't jump there.
           take = Math.max(take, Math.min(newer + JUMP_CONTEXT, MAX_JUMP_PAGE));
@@ -720,6 +745,7 @@ export const channelRoutes: FastifyPluginAsync = async (
         where: {
           channelId,
           parentMessageId: null, // Root channel messages only
+          ...senderWhere(from),
         },
         take: take + 1,
         ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
@@ -770,10 +796,26 @@ export const channelRoutes: FastifyPluginAsync = async (
         })
         .reverse();
 
+      // The Messages tab's latest page also brings the Bots tab's badge: bot messages since this member last looked there
+      const member =
+        from === "people" && !cursor
+          ? await prisma.channelMember.findUnique({
+              where: { channelId_userId: { channelId, userId } },
+              select: { botsReadAt: true },
+            })
+          : null;
+      const botsUnread = member
+        ? await prisma.message.count({
+            where: { channelId, parentMessageId: null, ...senderWhere("bots"), createdAt: { gt: member.botsReadAt } },
+          })
+        : undefined;
+
       return reply.send({
         messages: formatted,
         hasMore,
         nextCursor,
+        from,
+        botsUnread,
       });
     },
   );

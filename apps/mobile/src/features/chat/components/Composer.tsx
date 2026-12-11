@@ -155,7 +155,7 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
               )}
               {/* Size as uploaded (after compression), so the saving is visible. */}
               {!!f.staged && (
-                <Text className="absolute bottom-0 left-0 right-0 bg-overlay/50 text-center text-2xs text-primary-foreground">
+                <Text className="absolute bottom-0 left-0 right-0 bg-overlay/50 text-center text-2xs text-overlay-foreground">
                   {formatBytes(f.staged.fileSize)}
                 </Text>
               )}

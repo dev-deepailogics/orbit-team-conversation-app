@@ -1,18 +1,31 @@
-import type { Attachment, Message, Reaction } from '@orbit/types';
+import type { Attachment, Message, MessageSource, Reaction } from '@orbit/types';
 import { api } from '@/lib/api';
 
 export interface MessagePage {
   messages: Message[]; // oldest → newest
   hasMore: boolean;
   nextCursor: string | null;
+  from?: MessageSource; // the tab served: differs from the one asked for when `until` is a message on the other tab
+  botsUnread?: number; // Messages tab's latest page: bot messages since the Bots tab was last looked at (its badge)
 }
 
 export const PAGE_SIZE = 30;
 
 // `until`: first page only; reaches back to that message so the screen can jump to it.
-export async function getMessages(channelId: string, cursor?: string | null, until?: string): Promise<MessagePage> {
+// `from`: the conversation's Messages / Bots tab; null for every message.
+export async function getMessages(
+  channelId: string,
+  cursor?: string | null,
+  until?: string,
+  from?: MessageSource | null,
+): Promise<MessagePage> {
   const res = await api.get<MessagePage>(`/api/channels/${channelId}/messages`, {
-    params: { limit: PAGE_SIZE, ...(cursor ? { cursor } : {}), ...(until && !cursor ? { until } : {}) },
+    params: {
+      limit: PAGE_SIZE,
+      ...(cursor ? { cursor } : {}),
+      ...(until && !cursor ? { until } : {}),
+      ...(from ? { from } : {}),
+    },
   });
   return res.data;
 }

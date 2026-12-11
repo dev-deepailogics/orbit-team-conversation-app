@@ -53,6 +53,30 @@ describe('jump to message', () => {
     assert.deepEqual(older.messages.map((m: any) => m.id), ids.slice(10, 40));
   });
 
+  it('splits people from bots, and a jump lands on the tab the message is in', async () => {
+    const bot = await prisma.botApp.create({ data: { name: 'Bot', botToken: `xoxb-${run}`, workspaceId, createdById: userId } });
+    const botMsg = (await prisma.message.create({ data: { channelId, botAppId: bot.id, content: 'beep' } })).id;
+    const people = await page('limit=30&from=people');
+    assert.equal(people.from, 'people');
+    assert.ok(!people.messages.some((m: any) => m.id === botMsg));
+    const bots = await page('limit=30&from=bots');
+    assert.deepEqual(bots.messages.map((m: any) => m.id), [botMsg]);
+    const jump = await page(`limit=30&from=people&until=${botMsg}`);
+    assert.equal(jump.from, 'bots');
+    assert.deepEqual(jump.messages.map((m: any) => m.id), [botMsg]);
+    // The Bots tab badge: bot messages since the member last looked at the tab, cleared by looking (on any device).
+    await prisma.channelMember.updateMany({ where: { channelId, userId }, data: { botsReadAt: new Date(Date.now() - 60_000) } });
+    assert.equal((await page('limit=30&from=people')).botsUnread, 1);
+    await app.inject({ method: 'POST', url: `/api/channels/${channelId}/bots-read`, headers: { 'x-test-user': userId } });
+    assert.equal((await page('limit=30&from=people')).botsUnread, 0);
+    // "all" (bots shown in Messages too): everything, and a jump to a bot message stays there.
+    assert.equal((await page(`limit=30&from=all&until=${botMsg}`)).from, 'all');
+    assert.equal((await page('limit=30&from=all')).messages.at(-1).id, botMsg);
+    // No `from` (older clients): everything, as before.
+    assert.equal((await page('limit=30')).messages.at(-1).id, botMsg);
+    await prisma.message.delete({ where: { id: botMsg } });
+  });
+
   it('is a normal first page when the target is unknown or recent', async () => {
     assert.equal((await page('limit=30&until=nope')).messages.length, 30);
     assert.equal((await page(`limit=30&until=${ids[118]}`)).messages.length, 30);

@@ -8,16 +8,18 @@ import {
   Workspace,
   Channel,
   Message,
+  MessageSource,
   Project,
   SOCKET_EVENTS,
   type PollUpdatedPayload,
 } from "@orbit/types";
 import { useAuthStore } from "@/stores/authStore";
-import { useChatStore } from "@/stores/chatStore";
+import { messagesTabSource, useChatStore } from "@/stores/chatStore";
+import { usePrefsStore } from "@/stores/prefsStore";
 import { useHuddleStore } from "@/stores/huddleStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { api } from "@/lib/api";
-import { isOrbitBotMessage, type ChatView } from "@/lib/orbitBot";
+import { botsSeenSettled } from "@/lib/botsSeen";
 import { getSocket } from "@/lib/socket";
 
 import { sounds } from "@/lib/sound";
@@ -83,6 +85,36 @@ const toMessagesPage = (data: any): { messages: Message[]; hasMore: boolean; nex
     ? { messages: data, hasMore: data.length >= MESSAGE_PAGE_SIZE, nextCursor: data[0]?.id ?? null }
     : { messages: data.messages || [], hasMore: !!data.hasMore, nextCursor: data.nextCursor || null };
 
+// The latest page of the open channel's current tab (Messages / Bots). `until` reaches back to that message: asked of
+// the Messages tab, the server answers with the tab it is in, which is switched to if the user hasn't picked another tab
+// meanwhile.
+const loadLatestMessages = async (channelId: string, until?: string) => {
+  const shown = useChatStore.getState().messagesFrom;
+  const from = until && shown ? messagesTabSource() : shown;
+  try {
+    // The Messages tab's page also brings the Bots tab's badge: count it after leaving that tab has been recorded
+    if (from === "people") await botsSeenSettled(channelId);
+    const res = await api.get(`/api/channels/${channelId}/messages`, {
+      params: {
+        limit: MESSAGE_PAGE_SIZE,
+        ...(from ? { from } : {}),
+        ...(until ? { until } : {}),
+      },
+    });
+    const page = toMessagesPage(res.data);
+    const served: MessageSource | null = from && res.data?.from ? res.data.from : from;
+    const store = useChatStore.getState();
+    if (served !== shown && store.currentChannel?.id === channelId && store.messagesFrom === shown && served) {
+      store.setMessagesFrom(served);
+    }
+    useChatStore.getState().setMessagesPage(channelId, served, page.messages, page);
+    if (typeof res.data?.botsUnread === "number") useChatStore.getState().setBotsUnread(channelId, res.data.botsUnread);
+  } catch (err) {
+    console.error("Failed to load channel messages", err);
+    useChatStore.getState().endMessagesLoading(channelId, shown);
+  }
+};
+
 export default function AppDashboard() {
   const router = useRouter();
   const { user, token, isLoading, fetchMe, logout } = useAuthStore();
@@ -93,6 +125,7 @@ export default function AppDashboard() {
     channels,
     currentChannel,
     messages,
+    messagesFrom,
     messagesHasMore,
     messagesLoading,
     activeThread,
@@ -105,6 +138,7 @@ export default function AppDashboard() {
       channels: s.channels,
       currentChannel: s.currentChannel,
       messages: s.messages,
+      messagesFrom: s.messagesFrom,
       messagesHasMore: s.messagesHasMore,
       messagesLoading: s.messagesLoading,
       activeThread: s.activeThread,
@@ -163,13 +197,7 @@ export default function AppDashboard() {
     setActiveSection,
     setCurrentDocument,
   } = useProjectStore.getState();
-  const [chatView, setChatView] = useState<ChatView>("messages");
-  // The tab to open with the next conversation (an Orbit Bot message opens the Orbit Bot tab).
-  const pendingChatViewRef = useRef<ChatView | null>(null);
-  const showChatViewFor = (channelId: string, view: ChatView) => {
-    if (currentChannelRef.current?.id === channelId) setChatView(view);
-    else pendingChatViewRef.current = view;
-  };
+  const [chatView, setChatView] = useState<"messages" | "whiteboard">("messages");
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [members, setMembers] = useState<any[]>([]);
@@ -235,10 +263,9 @@ export default function AppDashboard() {
     currentChannelRef.current = currentChannel;
   }, [currentChannel]);
 
-  // A newly opened conversation starts on Messages (or the tab asked for by showChatViewFor)
+  // A newly opened conversation starts on Messages
   useEffect(() => {
-    setChatView(pendingChatViewRef.current ?? "messages");
-    pendingChatViewRef.current = null;
+    setChatView("messages");
   }, [currentChannel?.id]);
 
   // Every way of opening a conversation (sidebar, search, notification, link, back/forward) ends here, so record it once
@@ -474,7 +501,9 @@ export default function AppDashboard() {
   // 4. Handle Channel Selection. The channel opens at once: its last loaded messages if it was open earlier (a skeleton
   // otherwise), refreshed with the latest page when that arrives. A response for a channel that is no longer open is
   // dropped by the store, so a slow one can never show under another channel.
-  const handleSelectChannel = async (channel: Channel) => {
+  const handleSelectChannel = (channel: Channel) => openChannel(channel);
+  // `until`: a message to jump to (see loadLatestMessages).
+  const openChannel = async (channel: Channel, until?: string) => {
     cancelThreadOpening();
     setShowOrgControl(false);
     setShowCanvasHub(false);
@@ -486,15 +515,28 @@ export default function AppDashboard() {
     markChannelRead(channel.id);
     // Join the live room before fetching, so nothing posted while the page loads is missed
     getSocket(user?.id, currentWorkspace?.id).emit("channel:join", channel.id);
-    try {
-      const res = await api.get(`/api/channels/${channel.id}/messages`, { params: { limit: MESSAGE_PAGE_SIZE } });
-      const page = toMessagesPage(res.data);
-      useChatStore.getState().setMessagesPage(channel.id, page.messages, page);
-    } catch (err) {
-      console.error("Failed to load channel messages", err);
-      useChatStore.getState().endMessagesLoading(channel.id);
-    }
+    await loadLatestMessages(channel.id, until);
   };
+
+  // A conversation's Messages / Bots tab
+  // `people` means the Messages tab, which also lists bot messages for someone who chose that
+  const handleChangeMessagesFrom = (tab: MessageSource) => {
+    const { currentChannel: channel, messagesFrom } = useChatStore.getState();
+    const from = tab === "bots" ? "bots" : messagesTabSource();
+    setChatView("messages");
+    if (!channel || from === messagesFrom) return;
+    useChatStore.getState().setMessagesFrom(from);
+    loadLatestMessages(channel.id);
+  };
+
+  // Bot messages switched into or out of the Messages tab: reload it if it's the tab showing
+  const botsInMessages = usePrefsStore((s) => s.botsInMessages);
+  useEffect(() => {
+    const { currentChannel: channel, messagesFrom } = useChatStore.getState();
+    if (!channel || messagesFrom === "bots" || messagesFrom === messagesTabSource()) return;
+    useChatStore.getState().setMessagesFrom(messagesTabSource());
+    loadLatestMessages(channel.id);
+  }, [botsInMessages]);
 
   // Back / forward through recent conversations: Alt+Left / Alt+Right (Cmd+[ / Cmd+] on Mac), like Slack. Taken over
   // from the browser on purpose, whose own back would leave the app. The ref keeps the listener registered once.
@@ -732,15 +774,15 @@ export default function AppDashboard() {
 
   // 4a. Load Older Messages (Cursor-based Pagination)
   const handleLoadOlderMessages = async () => {
-    const { currentChannel: channel, messagesCursor } = useChatStore.getState();
+    const { currentChannel: channel, messagesCursor, messagesFrom } = useChatStore.getState();
     if (!channel || !messagesCursor || isLoadingOlder) return;
     setIsLoadingOlder(true);
     try {
       const res = await api.get(`/api/channels/${channel.id}/messages`, {
-        params: { cursor: messagesCursor, limit: MESSAGE_PAGE_SIZE },
+        params: { cursor: messagesCursor, limit: MESSAGE_PAGE_SIZE, ...(messagesFrom ? { from: messagesFrom } : {}) },
       });
       const page = toMessagesPage(res.data);
-      useChatStore.getState().prependMessages(channel.id, page.messages, page);
+      useChatStore.getState().prependMessages(channel.id, messagesFrom, page.messages, page);
     } catch (err) {
       console.error("Failed to load older messages", err);
     } finally {
@@ -779,9 +821,6 @@ export default function AppDashboard() {
   // 4c. Handle selection of searched message
   const handleSelectSearchedMessage = async (searchedMsg: any) => {
     try {
-      if (!searchedMsg.parentMessageId) {
-        showChatViewFor(searchedMsg.channelId, isOrbitBotMessage(searchedMsg) ? "bot" : "messages");
-      }
       // 1. If message belongs to a channel that is not currently selected, switch to that channel
       if (!currentChannel || currentChannel.id !== searchedMsg.channelId) {
         let targetChannel = channels.find(
@@ -798,8 +837,15 @@ export default function AppDashboard() {
           );
         }
         if (targetChannel) {
-          await handleSelectChannel(targetChannel);
+          // A top-level message opens on the tab (Messages / Bots) it is in
+          await openChannel(targetChannel, searchedMsg.parentMessageId ? undefined : searchedMsg.id);
         }
+      } else if (
+        !searchedMsg.parentMessageId &&
+        !useChatStore.getState().messages.some((m) => m.id === searchedMsg.id)
+      ) {
+        // Same channel, but on the other tab or further back than what is loaded
+        await loadLatestMessages(currentChannel.id, searchedMsg.id);
       }
 
       // 2. If it's a thread reply, open the thread sidepanel
@@ -877,8 +923,8 @@ export default function AppDashboard() {
           const allChannels = useChatStore.getState().channels;
           const targetChannel = allChannels.find((c) => c.id === msg.channelId);
           if (!targetChannel) return;
-          if (isOrbitBotMessage(msg)) showChatViewFor(targetChannel.id, "bot");
-          await handleSelectChannel(targetChannel);
+          // A top-level message opens on its tab (a bot's on Bots)
+          await openChannel(targetChannel, msg.parentMessageId ? undefined : msg.id);
           if (msg.parentMessageId) openThreadById(msg.parentMessageId);
         },
       );
@@ -1785,6 +1831,8 @@ export default function AppDashboard() {
           }}
           activeView={chatView}
           onChangeView={setChatView}
+          messagesFrom={messagesFrom}
+          onChangeMessagesFrom={handleChangeMessagesFrom}
           onOpenQuickCanvas={() => handleOpenOrCreateScopedCanvas(currentChannel, null)}
         />
       ) : (

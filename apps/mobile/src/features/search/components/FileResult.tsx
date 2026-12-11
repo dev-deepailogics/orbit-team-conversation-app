@@ -1,32 +1,12 @@
 import { memo } from 'react';
-import { Image, Linking, Pressable, View } from 'react-native';
-import {
-  File,
-  FileHeadphone,
-  FilePlay,
-  FileSpreadsheet,
-  FileText,
-  Presentation,
-  type LucideIcon,
-} from '@/components/icons';
+import { Image, Pressable, View } from 'react-native';
 import type { Attachment } from '@orbit/types';
 import { Text } from '@/components/ui/text';
-import { fileUrl, formatBytes, isImage } from '@/features/chat/utils';
+import { openFilePreview } from '@/features/chat/filePreview';
+import { extension, fileIcon, fileUrl, formatBytes, isImage } from '@/features/chat/utils';
 import { useTheme } from '@/lib/theme';
 import { resultDate } from '../utils';
 import { Highlight } from './Highlight';
-
-function fileIcon(type: string): LucideIcon {
-  if (type.startsWith('audio/')) return FileHeadphone;
-  if (type.startsWith('video/')) return FilePlay;
-  if (/sheet|excel|csv/.test(type)) return FileSpreadsheet;
-  if (/presentation|powerpoint/.test(type)) return Presentation;
-  if (/pdf|word|text|rtf/.test(type)) return FileText;
-  return File;
-}
-
-// "PDF", "PNG"… from the file name, for the dimmed suffix after it (Slack: "design.pdf · PDF").
-const extension = (name: string) => (name.includes('.') ? name.split('.').pop()!.toUpperCase().slice(0, 5) : '');
 
 interface Props {
   file: Attachment;
@@ -35,7 +15,7 @@ interface Props {
   term: string;
 }
 
-// One file hit. Opens in the browser, which previews PDFs/images/video and downloads the rest (same as in chat).
+// One file hit. Tapping opens the file preview (same as in chat).
 export const FileResult = memo(function FileResultView({ file, where, createdAt, term }: Props) {
   const { colors } = useTheme();
   const Icon = fileIcon(file.fileType);
@@ -43,7 +23,7 @@ export const FileResult = memo(function FileResultView({ file, where, createdAt,
 
   return (
     <Pressable
-      onPress={() => Linking.openURL(fileUrl(file))}
+      onPress={() => openFilePreview(file)}
       className="min-h-[64px] flex-row items-center gap-4 px-4 py-2.5 active:bg-muted"
       accessibilityRole="link"
       accessibilityLabel={`Open ${file.fileName}`}
