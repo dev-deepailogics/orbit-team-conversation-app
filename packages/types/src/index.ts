@@ -327,6 +327,12 @@ export interface Reaction {
   user?: UserProfile;
 }
 
+/**
+ * Which messages a conversation's tab lists: people's (Messages tab), bots' (Bots tab), or both (the Messages tab
+ * for someone who chose to see bot messages there too).
+ */
+export type MessageSource = 'people' | 'bots' | 'all';
+
 export interface Message {
   id: string;
   channelId: string;

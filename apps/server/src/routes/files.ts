@@ -4,7 +4,7 @@ import { SOCKET_EVENTS, UPLOAD_LIMITS, uploadRejectionReason } from '@orbit/type
 import path from 'path';
 import { storageDriver, classifyFileType, formatBytes, StorageUnavailableError } from '../services/storage.js';
 import { deleteUnusedFiles } from '../services/storedFiles.js';
-import { verifyChannelAccess, visibleChannelsWhere } from '../utils/security.js';
+import { verifyChannelAccess } from '../utils/security.js';
 import { audit } from '../services/audit.js';
 import { canReadAttachment, canReadUntrackedFile, isSharedRecordingKey, resolveRequesterId } from '../services/fileAccess.js';
 import { setStoredFileHeaders, wantsDownload } from '../services/fileResponse.js';
@@ -435,9 +435,13 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       where: {
         workspaceId,
         isDeleted: false,
-        // Files sent in messages, in channels this member can see (not private channels they are not in, not unsent uploads)
+        // Files sent in messages, only in channels this user is a member of (public channels they have not
+        // joined are excluded too). A file whose channel was deleted is shown only to its uploader.
         messageId: { not: null },
-        OR: [{ channelId: null }, { channel: visibleChannelsWhere(userId) }],
+        OR: [
+          { channel: { members: { some: { userId } } } },
+          { channelId: null, uploaderId: userId },
+        ],
       },
       include: {
         uploader: {
@@ -498,11 +502,17 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     const access = await verifyChannelAccess(userId, channelId, reply);
     if (!access) return;
+    // Storage lists only files of channels the caller is a member of, whatever their role
+    // (public channels they have not joined included, workspace admins and owners included).
+    if (!access.channel.members.some((m: { userId: string }) => m.userId === userId)) {
+      return reply.status(403).send({ error: 'You are not a member of this channel' });
+    }
 
     const attachments = await prisma.attachment.findMany({
       where: {
         channelId,
         isDeleted: false,
+        messageId: { not: null },
       },
       include: {
         uploader: {

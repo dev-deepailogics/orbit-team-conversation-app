@@ -7,6 +7,7 @@ import {
   isImage,
   messageChangeLabel,
   messagePermissions,
+  previewKind,
   senderAvatarUrl,
   showHeader,
   typingLabel,
@@ -156,5 +157,27 @@ describe('deletedLabel', () => {
 
   test('names the admin who deleted it', () => {
     expect(deletedLabel({ deletedByName: 'Maria' })).toBe('This message was deleted by Maria.');
+  });
+});
+
+describe('previewKind', () => {
+  test.each([
+    ['image/png', 'a.png', 'image'],
+    ['image/svg+xml', 'logo.svg', 'text'],
+    ['video/mp4', 'clip.mp4', 'video'],
+    ['audio/mpeg', 'song.mp3', 'audio'],
+    ['application/pdf', 'doc.pdf', 'pdf'],
+    ['application/octet-stream', 'scan.PDF', 'pdf'],
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'cv.docx', 'document'],
+    ['application/vnd.ms-excel', 'q3.xls', 'document'],
+    ['application/octet-stream', 'deck.pptx', 'document'],
+    ['text/plain', 'notes.txt', 'text'],
+    ['text/csv', 'data.csv', 'text'],
+    ['application/json', 'data.json', 'text'],
+    ['application/octet-stream', 'main.py', 'text'],
+    ['application/zip', 'files.zip', 'other'],
+    ['application/octet-stream', 'noext', 'other'],
+  ])('%s %s → %s', (type, name, kind) => {
+    expect(previewKind(type, name)).toBe(kind);
   });
 });

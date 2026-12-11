@@ -243,6 +243,8 @@ model ChannelMember {
   anonEmoji              String?
   joinedAt               DateTime               @default(now())
   lastReadAt             DateTime               @default(now())
+  // When this member last looked at the conversation's Bots tab: bot messages since then badge that tab.
+  botsReadAt             DateTime               @default(now())
   notificationPreference NotificationPreference @default(ALL)
 
   channel    Channel   @relation(fields: [channelId], references: [id], onDelete: Cascade)

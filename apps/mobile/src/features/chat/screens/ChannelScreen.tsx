@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Switch, View } from 'react-native';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Headphones, Phone, UserPlus } from '@/components/icons';
+import { Bot, Headphones, Phone, UserPlus } from '@/components/icons';
 import type { Message } from '@orbit/types';
 import { ScreenHeader } from '@/components/ScreenHeader';
+import { TabButton } from '@/components/TabButton';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { useAuthStore } from '@/features/auth/store';
 import { useCallStore } from '@/features/calls/store';
+import { useSettingsStore } from '@/features/settings/store';
 import { markChannelRead } from '@/features/workspaces/services/workspaceApi';
 import { useWorkspaceStore } from '@/features/workspaces/store';
 import { channelLabel, channelPrefix, isDirect } from '@/features/workspaces/utils';
@@ -18,7 +20,6 @@ import { EVENTS, getSocket } from '@/lib/socket';
 import type { ScreenProps } from '@/navigation/types';
 import { AddChannelMembersSheet } from '@/features/workspaces/components/AddChannelMembersSheet';
 import { Composer } from '../components/Composer';
-import { ImageViewer, type Gallery } from '../components/ImageViewer';
 import { MessageActionsSheet } from '../components/MessageActionsSheet';
 import { MessageItem } from '../components/MessageItem';
 import { sendMessage, toggleReaction, type StagedAttachment } from '../services/chatApi';
@@ -32,6 +33,12 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const channel = useWorkspaceStore(s => s.current?.channels.find(c => c.id === channelId));
   const clearUnread = useWorkspaceStore(s => s.clearUnread);
   const messages = useChatStore(s => s.messages);
+  const from = useChatStore(s => s.from);
+  const botsUnread = useChatStore(s => s.botsUnread);
+  // Bot messages also listed in the Messages tab (a preference; also under More).
+  const botsInMessages = useSettingsStore(s => s.botsInMessages);
+  const setBotsInMessages = useSettingsStore(s => s.setBotsInMessages);
+  const messagesTab = botsInMessages ? 'all' : 'people';
   const hasMore = useChatStore(s => s.hasMore);
   const isLoading = useChatStore(s => s.isLoading);
   const isLoadingOlder = useChatStore(s => s.isLoadingOlder);
@@ -43,14 +50,14 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const receiveMessage = useChatStore(s => s.receiveMessage);
   const setReactions = useChatStore(s => s.setReactions);
   const [actionTarget, setActionTarget] = useState<Message | null>(null);
-  const [gallery, setGallery] = useState<Gallery | null>(null);
   const [showAddPeople, setShowAddPeople] = useState(false);
   const callLive = useCallStore(s => !!s.live[channelId]);
   const joiningCall = useCallStore(s => s.joining);
   const joinCall = useCallStore(s => s.join);
 
+  // People's messages (Messages tab) and bots' (Bots tab) are shown apart.
   useEffect(() => {
-    openChannel(channelId, messageId);
+    openChannel(channelId, messageId, useSettingsStore.getState().botsInMessages ? 'all' : 'people');
     clearUnread(channelId);
     markChannelRead(channelId).catch(() => {});
     // Typing, reactions and thread replies are broadcast to the channel room only.
@@ -62,6 +69,20 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
       markChannelRead(channelId).catch(() => {});
     };
   }, [channelId, messageId, openChannel, closeChannel, clearUnread]);
+
+  // 'people' means the Messages tab, which also lists bot messages for someone who chose that.
+  const showTab = (tab: 'people' | 'bots') => {
+    const next = tab === 'bots' ? 'bots' : messagesTab;
+    if (next !== from) openChannel(channelId, undefined, next);
+  };
+
+  // Bot messages switched into or out of the Messages tab: reload it if it's the tab showing.
+  useEffect(() => {
+    const s = useChatStore.getState();
+    if (s.channelId === channelId && s.from && s.from !== 'bots' && s.from !== messagesTab) {
+      openChannel(channelId, undefined, messagesTab);
+    }
+  }, [messagesTab, channelId, openChannel]);
 
   // Jump to `messageId` once its page is in, then tint it for a moment (Slack's search → message).
   const listRef = useRef<FlashListRef<Message>>(null);
@@ -102,7 +123,10 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
 
   const handleSend = async (text: string, attachments: StagedAttachment[]) => {
     try {
-      receiveMessage(await sendMessage(channelId, text, attachments));
+      const sent = await sendMessage(channelId, text, attachments);
+      // What people post shows under Messages, so go there to see it arrive.
+      if (useChatStore.getState().from === 'bots') showTab('people');
+      receiveMessage(sent);
       return true;
     } catch (err) {
       Alert.alert('Message not sent', getErrorMessage(err, 'Please try again.'));
@@ -146,6 +170,7 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const title = direct ? label : `${channelPrefix(channel)} ${label}`;
   const memberCount = channel.members?.length ?? 0;
   const typingText = typingLabel(Object.values(typing));
+  const where = direct ? `in your conversation with ${label}` : `in ${channelPrefix(channel)}${label}`;
 
   return (
     <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
@@ -177,6 +202,22 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
           </>
         }
       />
+      <View className="flex-row border-b border-border px-4" accessibilityRole="tablist">
+        <TabButton label="Messages" active={from !== 'bots'} onPress={() => showTab('people')} />
+        <TabButton label="Bots" active={from === 'bots'} onPress={() => showTab('bots')} unread={botsUnread} />
+      </View>
+      {from === 'bots' && (
+        <View className="flex-row items-center gap-3 border-b border-border bg-muted px-4 py-2">
+          <Bot size={18} color={colors.mutedForeground} />
+          <Text className="flex-1 text-sm">Also show bot messages in Messages</Text>
+          <Switch
+            value={botsInMessages}
+            onValueChange={setBotsInMessages}
+            trackColor={{ true: colors.primary, false: colors.border }}
+            accessibilityLabel="Also show bot messages in Messages"
+          />
+        </View>
+      )}
       {/* Android runs edge-to-edge (gradle.properties), where adjustResize no longer resizes the window. */}
       <KeyboardAvoidingView className="flex-1" behavior="padding">
         {isLoading && messages.length === 0 ? (
@@ -186,7 +227,7 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
         ) : error && messages.length === 0 ? (
           <View className="flex-1 items-center justify-center gap-4 p-6">
             <Text className="text-center text-muted-foreground">{error}</Text>
-            <Button variant="outline" onPress={() => openChannel(channelId, messageId)}>
+            <Button variant="outline" onPress={() => openChannel(channelId, messageId, from)}>
               <Text>Retry</Text>
             </Button>
           </View>
@@ -203,7 +244,6 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
                 myId={me?.id}
                 onLongPress={setActionTarget}
                 onToggleReaction={handleReaction}
-                onOpenImages={setGallery}
                 onOpenThread={openThread}
                 highlighted={item.id === highlightId}
               />
@@ -218,9 +258,13 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
                 <View className="gap-1.5 px-4 pb-3 pt-8">
                   <Text className="text-2xl font-black">{title}</Text>
                   <Text className="text-muted-foreground">
-                    {direct
-                      ? `This is the very beginning of your conversation with ${label}.`
-                      : `This is the very beginning of the ${channelPrefix(channel)}${label} channel.${channel.topic ? ` ${channel.topic}` : ''}`}
+                    {from === 'bots'
+                      ? messages.length
+                        ? `These are the messages bots and integrations posted ${where}.`
+                        : `No bot messages ${where} yet. What bots and integrations post here shows up in this tab.`
+                      : direct
+                        ? `This is the very beginning of your conversation with ${label}.`
+                        : `This is the very beginning of the ${channelPrefix(channel)}${label} channel.${channel.topic ? ` ${channel.topic}` : ''}`}
                   </Text>
                 </View>
               ) : null
@@ -236,7 +280,6 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
       {!direct && (
         <AddChannelMembersSheet visible={showAddPeople} channel={channel} onClose={() => setShowAddPeople(false)} />
       )}
-      <ImageViewer gallery={gallery} onClose={() => setGallery(null)} />
       <MessageActionsSheet
         message={actionTarget}
         onClose={() => setActionTarget(null)}

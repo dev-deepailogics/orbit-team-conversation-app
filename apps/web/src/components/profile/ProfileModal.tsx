@@ -9,7 +9,6 @@ import { useChatStore } from '../../stores/chatStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { Presence } from '../availability/useTeamPresence';
 import { TimeFormat, getTimeFormat, setTimeFormat } from '../../lib/timeFormat';
-import { OrbitBotPlacement, setOrbitBotPlacement, useOrbitBotPlacement } from '../../lib/orbitBot';
 import { Avatar, isUploadedAvatar } from '../project/projectViewUtils';
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
@@ -92,7 +91,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [isUploading, setIsUploading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [timeFormat, setTimeFormatState] = useState<TimeFormat>(getTimeFormat);
-  const botPlacement = useOrbitBotPlacement();
   const fileRef = useRef<HTMLInputElement>(null);
 
   // Password
@@ -465,40 +463,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         }}
                       >
                         {f === '12' ? '12-hour (AM/PM)' : '24-hour'}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section className="rounded-[14px] border p-5 flex flex-col gap-3" style={cardStyle}>
-                <CardHeading
-                  title="Orbit Bot messages"
-                  subtitle="Where board activity, mention alerts and other Orbit Bot posts appear in channels and DMs"
-                />
-                <div className="grid grid-cols-2 gap-2.5">
-                  {([
-                    ['tab', 'Separate Orbit Bot tab', 'Keeps the conversation to people only (default)'],
-                    ['messages', 'In Messages', 'Mixed in with the conversation, as before'],
-                  ] as [OrbitBotPlacement, string, string][]).map(([value, label, hint]) => {
-                    const active = botPlacement === value;
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        onClick={() => setOrbitBotPlacement(value)}
-                        aria-pressed={active}
-                        className={`rounded-xl p-[14px] text-left flex flex-col gap-1 ${active ? 'border-2' : 'border'}`}
-                        style={{
-                          borderColor: active ? 'var(--theme-primary)' : 'var(--theme-border)',
-                          backgroundColor: active ? 'var(--theme-bg-surface)' : 'var(--theme-bg-app)',
-                          color: 'var(--theme-text)',
-                        }}
-                      >
-                        <span className="text-sm font-bold">{label}</span>
-                        <span className="text-xs" style={{ color: 'var(--theme-text-muted)' }}>
-                          {hint}
-                        </span>
                       </button>
                     );
                   })}

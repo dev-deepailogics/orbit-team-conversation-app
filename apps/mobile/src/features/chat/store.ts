@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import type { Message, Reaction } from '@orbit/types';
+import type { Message, MessageSource, Reaction } from '@orbit/types';
 import { getErrorMessage } from '@/lib/api';
+import { botsSeenSettled, markBotsSeen, markBotsSeenSoon } from './botsSeen';
 import { getMessages, getThread } from './services/chatApi';
 
 interface ThreadState {
@@ -17,6 +18,9 @@ interface ThreadState {
 interface ChatState {
   // Only the open channel's messages are kept; reopening a channel refetches.
   channelId: string | null;
+  // The open conversation's tab: Messages ('people', or 'all' when bots are shown there too) or Bots ('bots').
+  from: MessageSource | null;
+  botsUnread: number; // bot messages not yet seen on the Bots tab (its badge)
   messages: Message[];
   hasMore: boolean;
   nextCursor: string | null;
@@ -26,8 +30,9 @@ interface ChatState {
   typing: Record<string, string>; // userId → display name, open channel only
   thread: ThreadState;
 
-  // focusId: a message to jump to; the first page is loaded back far enough to include it.
-  openChannel: (channelId: string, focusId?: string) => Promise<void>;
+  // focusId: a message to jump to; the first page is loaded back far enough to include it, on whichever tab it is in.
+  // Also how a tab is switched: the list is reloaded for it.
+  openChannel: (channelId: string, focusId?: string, from?: MessageSource | null) => Promise<void>;
   closeChannel: (channelId: string) => void;
   loadOlder: () => Promise<void>;
   receiveMessage: (m: Message) => void;
@@ -52,6 +57,8 @@ const emptyThread: ThreadState = {
 };
 const initial = {
   channelId: null,
+  from: null,
+  botsUnread: 0,
   messages: [],
   hasMore: false,
   nextCursor: null,
@@ -71,6 +78,17 @@ export function addUnique(list: Message[], m: Message): Message[] {
   return list;
 }
 
+const sourceOf = (m: Message): MessageSource => (m.bot ? 'bots' : 'people');
+const onTab = (from: MessageSource | null) => (m: Message) => !from || from === 'all' || sourceOf(m) === from;
+const showsBots = (from: MessageSource | null) => from === 'bots' || from === 'all';
+// Bot messages already counted for the badge: one can arrive twice (user room + channel room).
+// ponytail: grows for the session's lifetime, like useRealtime's `counted`; cap it if sessions run for days.
+const countedBots = new Set<string>();
+// Leaving a list with bot messages in it (switching tab or closing the conversation): they count as seen.
+const leaveTab = (s: { channelId: string | null; from: MessageSource | null }) => {
+  if (s.channelId && showsBots(s.from)) markBotsSeen(s.channelId);
+};
+
 const merge = (list: Message[], m: Message) =>
   list.map(x => (x.id === m.id ? { ...x, ...m, isSelf: x.isSelf || m.isSelf } : x));
 
@@ -80,36 +98,46 @@ const bumpReplies = (m: Message, parentId: string) =>
 export const useChatStore = create<ChatState>((set, get) => ({
   ...initial,
 
-  openChannel: async (channelId, focusId) => {
-    set({ ...initial, channelId, isLoading: true });
+  openChannel: async (channelId, focusId, from = null) => {
+    leaveTab(get());
+    if (showsBots(from)) markBotsSeen(channelId);
+    set({ ...initial, channelId, from, isLoading: true });
     try {
-      const page = await getMessages(channelId, null, focusId);
-      if (get().channelId !== channelId) return; // user already moved on
+      // The Messages tab's page also brings the Bots tab's badge: count it after leaving that tab has been recorded.
+      if (from === 'people') await botsSeenSettled(channelId);
+      const page = await getMessages(channelId, null, focusId, from);
+      if (get().channelId !== channelId || get().from !== from) return; // user already moved on
+      const served = from && page.from ? page.from : from;
+      if (showsBots(served) && !showsBots(from)) markBotsSeen(channelId);
       set(s => ({
+        from: served,
+        botsUnread: served === 'people' ? (page.botsUnread ?? s.botsUnread) : 0,
         // Keep anything the socket delivered while the first page was loading.
-        messages: s.messages.reduce(addUnique, page.messages),
+        messages: s.messages.filter(onTab(served)).reduce(addUnique, page.messages),
         hasMore: page.hasMore,
         nextCursor: page.nextCursor,
         isLoading: false,
       }));
     } catch (err) {
-      if (get().channelId !== channelId) return;
+      if (get().channelId !== channelId || get().from !== from) return;
       set({ isLoading: false, error: getErrorMessage(err, 'Failed to load messages') });
     }
   },
 
   // Guarded so a screen unmounting late can't wipe a channel opened after it.
   closeChannel: channelId => {
-    if (get().channelId === channelId) set(initial);
+    if (get().channelId !== channelId) return;
+    leaveTab(get());
+    set(initial);
   },
 
   loadOlder: async () => {
-    const { channelId, hasMore, nextCursor, isLoadingOlder, isLoading } = get();
+    const { channelId, from, hasMore, nextCursor, isLoadingOlder, isLoading } = get();
     if (!channelId || !hasMore || isLoadingOlder || isLoading) return;
     set({ isLoadingOlder: true });
     try {
-      const page = await getMessages(channelId, nextCursor);
-      if (get().channelId !== channelId) return;
+      const page = await getMessages(channelId, nextCursor, undefined, from);
+      if (get().channelId !== channelId || get().from !== from) return;
       set(s => ({
         messages: s.messages.reduce(addUnique, page.messages),
         hasMore: page.hasMore,
@@ -118,7 +146,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }));
     } catch {
       // Silent: the user can scroll up again to retry; the visible history is unaffected.
-      if (get().channelId === channelId) set({ isLoadingOlder: false });
+      if (get().channelId === channelId && get().from === from) set({ isLoadingOlder: false });
     }
   },
 
@@ -141,6 +169,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         };
       }
       if (m.channelId !== s.channelId) return s;
+      if (m.bot && s.from === 'people') {
+        // For the other tab: badge it, once per message.
+        if (countedBots.has(m.id)) return s;
+        countedBots.add(m.id);
+        return { botsUnread: s.botsUnread + 1 };
+      }
+      if (!onTab(s.from)(m)) return s;
+      if (m.bot && s.channelId) markBotsSeenSoon(s.channelId); // seen as it arrives (Bots tab, or Messages showing bots)
       return { messages: addUnique(s.messages, m) };
     }),
 

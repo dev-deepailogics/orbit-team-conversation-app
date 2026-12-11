@@ -174,7 +174,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             {currentUser && (
               <NavItem icon={<User size={18} />} label="Profile & status" active={section === 'profile'} onClick={() => setSection('profile')} />
             )}
-            <NavItem icon={<Keyboard size={18} />} label="Shortcuts & quick to-dos" active={section === 'general'} onClick={() => setSection('general')} />
+            <NavItem icon={<Keyboard size={18} />} label="General" active={section === 'general'} onClick={() => setSection('general')} />
             <NavItem icon={<Palette size={18} />} label="Theme & appearance" bold={inTheme} onClick={() => setSection('theme-presets')} />
             <SubItem label="Theme templates" active={section === 'theme-presets'} onClick={() => setSection('theme-presets')} />
             <SubItem label="Custom theme" active={section === 'theme-custom'} onClick={() => setSection('theme-custom')} />
@@ -204,7 +204,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             {(
               [
                 ...(currentUser ? ([['profile', 'Profile']] as const) : []),
-                ['general', 'Shortcuts'],
+                ['general', 'General'],
                 ['theme-presets', 'Templates'],
                 ['theme-custom', 'Custom'],
                 ...(workspace ? ([['sidebar', 'Sidebar'], ['bots', 'Bots'], ['storage', 'Storage'], ['invite', 'Add people']] as const) : []),

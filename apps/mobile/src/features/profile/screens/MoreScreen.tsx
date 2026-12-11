@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Linking, Pressable, ScrollView, View } from 'react-native';
+import { Linking, Pressable, ScrollView, Switch, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Bell, Building2, ChevronRight, LogOut, Palette, Plus, ShieldCheck, type LucideIcon } from '@/components/icons';
+import { Bell, Bot, Building2, ChevronRight, LogOut, Palette, Plus, ShieldCheck, type LucideIcon } from '@/components/icons';
 import { Text } from '@/components/ui/text';
 import { CreateWorkspaceSheet } from '@/features/admin/components/CreateWorkspaceSheet';
 import { ROLE_LABELS } from '@/features/admin/utils';
@@ -27,6 +27,8 @@ export function MoreScreen({ navigation }: TabScreenProps<'More'>) {
   const logout = useAuthStore(s => s.logout);
   const loadWorkspaces = useWorkspaceStore(s => s.load);
   const theme = useSettingsStore(s => s.theme);
+  const botsInMessages = useSettingsStore(s => s.botsInMessages);
+  const setBotsInMessages = useSettingsStore(s => s.setBotsInMessages);
   const availability = useAvailabilityStore(s => s.record);
   const now = useServerNow(useIsFocused());
   const [showCreate, setShowCreate] = useState(false);
@@ -76,6 +78,20 @@ export function MoreScreen({ navigation }: TabScreenProps<'More'>) {
             value={THEME_OPTIONS.find(o => o.value === theme)?.label}
             onPress={() => setShowTheme(true)}
           />
+          {/* Bot messages always have their own Bots tab; this also mixes them into Messages, as before. */}
+          <View className="min-h-[52px] flex-row items-center gap-4 px-4">
+            <Bot size={22} color={colors.foreground} strokeWidth={1.75} />
+            <View className="flex-1">
+              <Text className="text-lg">Bot messages in Messages</Text>
+              <Text className="text-sm text-muted-foreground">Also show them with the conversation, not only under Bots</Text>
+            </View>
+            <Switch
+              value={botsInMessages}
+              onValueChange={setBotsInMessages}
+              trackColor={{ true: colors.primary, false: colors.border }}
+              accessibilityLabel="Also show bot messages in Messages"
+            />
+          </View>
         </View>
 
         {canCreateWorkspace && (
