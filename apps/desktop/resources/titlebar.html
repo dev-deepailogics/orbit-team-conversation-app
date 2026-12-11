@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orbit</title>
+  <style>
+    :root {
+      --tb-bg: #eef4f3;
+      --tb-border: rgba(15, 23, 42, 0.09);
+      --tb-text: #1f2937;
+      --tb-muted: rgba(31, 41, 55, 0.62);
+      --tb-hover: rgba(15, 23, 42, 0.07);
+      --tb-active: rgba(15, 23, 42, 0.12);
+    }
+
+    html.dark {
+      --tb-bg: #111622;
+      --tb-border: rgba(255, 255, 255, 0.08);
+      --tb-text: #e5e7eb;
+      --tb-muted: rgba(229, 231, 235, 0.65);
+      --tb-hover: rgba(255, 255, 255, 0.08);
+      --tb-active: rgba(255, 255, 255, 0.14);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--tb-bg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .titlebar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 38px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-left: 80px;
+      padding-right: 14px;
+      background-color: var(--tb-bg);
+      border-bottom: 1px solid var(--tb-border);
+      color: var(--tb-text);
+      -webkit-app-region: drag;
+      transition: background-color 180ms ease, border-color 180ms ease, padding-left 180ms ease;
+    }
+
+    .titlebar.fullscreen {
+      padding-left: 14px;
+    }
+
+    .nav-group {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      -webkit-app-region: no-drag;
+      flex-shrink: 0;
+    }
+
+    .nav-btn {
+      width: 26px;
+      height: 26px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--tb-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+    }
+
+    .nav-btn:hover:not(:disabled) {
+      background-color: var(--tb-hover);
+      color: var(--tb-text);
+    }
+
+    .nav-btn:active:not(:disabled) {
+      background-color: var(--tb-active);
+    }
+
+    .nav-btn:disabled {
+      opacity: 0.3;
+      cursor: default;
+    }
+
+    .nav-btn svg {
+      width: 14px;
+      height: 14px;
+      stroke: currentColor;
+      stroke-width: 1.9;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .center-title {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: 48%;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--tb-muted);
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+    }
+
+    .right-spacer {
+      width: 82px;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <header id="titlebar" class="titlebar">
+    <div class="nav-group">
+      <button id="btn-back" class="nav-btn" title="Back" disabled aria-label="Back">
+        <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      </button>
+      <button id="btn-forward" class="nav-btn" title="Forward" disabled aria-label="Forward">
+        <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
+      </button>
+      <button id="btn-reload" class="nav-btn" title="Reload" aria-label="Reload">
+        <svg viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+          <polyline points="21 3 21 9 15 9"></polyline>
+        </svg>
+      </button>
+    </div>
+
+    <div id="title-text" class="center-title">Orbit</div>
+
+    <div class="right-spacer"></div>
+  </header>
+
+  <script>
+    const api = window.orbitTitlebar;
+    const titlebar = document.getElementById('titlebar');
+    const titleText = document.getElementById('title-text');
+    const btnBack = document.getElementById('btn-back');
+    const btnForward = document.getElementById('btn-forward');
+    const btnReload = document.getElementById('btn-reload');
+
+    btnBack.addEventListener('click', () => api && api.goBack());
+    btnForward.addEventListener('click', () => api && api.goForward());
+    btnReload.addEventListener('click', () => api && api.reload());
+
+    titlebar.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.nav-group')) return;
+      if (api) api.toggleMaximize();
+    });
+
+    if (api) {
+      api.onNavState((state) => {
+        if (state && typeof state.canGoBack === 'boolean') {
+          btnBack.disabled = !state.canGoBack;
+        }
+        if (state && typeof state.canGoForward === 'boolean') {
+          btnForward.disabled = !state.canGoForward;
+        }
+        if (state && state.title) {
+          titleText.textContent = state.title;
+        }
+      });
+
+      api.onFullscreen((isFullscreen) => {
+        titlebar.classList.toggle('fullscreen', !!isFullscreen);
+      });
+
+      api.onTheme((theme) => {
+        if (!theme) return;
+        document.documentElement.classList.toggle('dark', !!theme.isDark);
+        if (theme.bg) {
+          document.documentElement.style.setProperty('--tb-bg', theme.bg);
+        } else {
+          document.documentElement.style.removeProperty('--tb-bg');
+        }
+        if (theme.border) {
+          document.documentElement.style.setProperty('--tb-border', theme.border);
+        } else {
+          document.documentElement.style.removeProperty('--tb-border');
+        }
+      });
+    }
+  </script>
+</body>
+</html>

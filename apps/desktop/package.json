@@ -1,9 +1,10 @@
 {
   "name": "@orbit/desktop",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "main": "dist/main.js",
   "description": "Orbit Desktop application powered by Electron",
+  "homepage": "http://zerorbits.com",
   "author": "Orbit Team",
   "scripts": {
     "build:main": "tsc -p tsconfig.json",
@@ -33,10 +34,29 @@
       "resources/**/*",
       "package.json"
     ],
+    "afterPack": "scripts/after-sign.js",
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "resources/icon.icns",
-      "target": ["dmg", "zip"]
+      "identity": null,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64"]
+        }
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "Orbit",
+      "window": {
+        "width": 540,
+        "height": 360
+      },
+      "contents": [
+        { "x": 140, "y": 170 },
+        { "x": 400, "y": 170, "type": "link", "path": "/Applications" }
+      ]
     },
     "win": {
       "target": ["nsis"],
@@ -52,8 +72,11 @@
     },
     "linux": {
       "target": ["AppImage", "deb"],
+      "executableName": "orbit",
+      "maintainer": "Orbit Team <support@zerorbits.com>",
       "category": "Office",
-      "icon": "resources/icon.png"
+      "icon": "resources/icon.png",
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
     }
   }
 }

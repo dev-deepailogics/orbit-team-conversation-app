@@ -1,10 +1,14 @@
 import os
 import sys
+import json
 import tarfile
 import shutil
 
+with open(os.path.abspath('apps/desktop/package.json'), 'r') as pkg_f:
+    app_version = json.load(pkg_f).get('version', '0.0.1')
+
 release_dir = os.path.abspath('apps/desktop/release')
-deb_path = os.path.join(release_dir, 'orbit_0.1.0_amd64.deb')
+deb_path = os.path.join(release_dir, f'orbit_{app_version}_amd64.deb')
 staging_dir = os.path.join(release_dir, 'deb-py-staging')
 linux_build_dir = os.path.join(release_dir, 'Orbit-linux-x64')
 
@@ -66,7 +70,7 @@ installed_size_kb = int(installed_size / 1024)
 
 # Control file
 control_content = f"""Package: orbit
-Version: 0.1.0
+Version: {app_version}
 Section: net
 Priority: optional
 Architecture: amd64
