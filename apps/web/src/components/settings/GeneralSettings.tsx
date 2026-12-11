@@ -37,10 +37,12 @@ export const GeneralSettings: React.FC = () => {
   const setShowTodoButton = usePrefsStore((s) => s.setShowTodoButton);
   const todoPos = usePrefsStore((s) => s.todoPos);
   const setTodoPos = usePrefsStore((s) => s.setTodoPos);
+  const botsInMessages = usePrefsStore((s) => s.botsInMessages);
+  const setBotsInMessages = usePrefsStore((s) => s.setBotsInMessages);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <PageHeader title="Shortcuts & quick to-dos" subtitle="Keyboard shortcuts and the floating to-do button" />
+      <PageHeader title="General" subtitle="Bot messages, keyboard shortcuts and the floating to-do button" />
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 flex flex-col gap-4">
         <Card>
           <CardTitle title="Quick to-dos button" subtitle="A draggable button that opens your personal to-do list" />
@@ -78,6 +80,34 @@ export const GeneralSettings: React.FC = () => {
               Reset button position
             </button>
           )}
+        </Card>
+
+        <Card>
+          <CardTitle title="Bot messages" subtitle="Each conversation keeps bot messages in its own Bots tab" />
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-sm font-medium" style={{ color: 'var(--theme-text)' }}>
+                Also show in Messages
+              </span>
+              <span className="text-xs" style={{ color: 'var(--theme-text-muted)' }}>
+                Mix bot messages in with the conversation, as before. They stay in the Bots tab too.
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={botsInMessages}
+              aria-label="Also show bot messages in Messages"
+              onClick={() => setBotsInMessages(!botsInMessages)}
+              className="relative w-11 h-6 rounded-full shrink-0 transition-colors"
+              style={{ backgroundColor: botsInMessages ? 'var(--theme-primary)' : 'var(--theme-border)' }}
+            >
+              <span
+                className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform"
+                style={{ transform: botsInMessages ? 'translateX(20px)' : 'translateX(0)' }}
+              />
+            </button>
+          </div>
         </Card>
 
         <Card>

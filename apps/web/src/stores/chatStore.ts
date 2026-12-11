@@ -1,5 +1,7 @@
 import { create } from 'zustand';
-import { Workspace, Channel, Message, MessagePoll } from '@orbit/types';
+import { Workspace, Channel, Message, MessagePoll, MessageSource } from '@orbit/types';
+import { markBotsSeen, markBotsSeenSoon } from '@/lib/botsSeen';
+import { usePrefsStore } from './prefsStore';
 
 export interface ThreadPage {
   hasMore: boolean;
@@ -42,6 +44,13 @@ interface ChatState {
   currentChannel: Channel | null;
   /** The open channel's loaded messages, oldest first. Always the open channel's: see setCurrentChannel. */
   messages: Message[];
+  /**
+   * Which tab of the open conversation `messages` holds: Messages ("people", or "all" when bots are shown there too) or
+   * Bots ("bots"). Null when nothing is open.
+   */
+  messagesFrom: MessageSource | null;
+  /** Bot messages in the open conversation not yet seen on its Bots tab (the tab's badge). */
+  botsUnread: number;
   messagesHasMore: boolean;
   messagesCursor: string | null;
   /** The open channel's first page hasn't arrived and there was nothing cached to show meanwhile. */
@@ -64,16 +73,20 @@ interface ChatState {
   updateChannel: (channel: Channel) => void;
   setCurrentChannel: (channel: Channel | null) => void;
   setMessages: (messages: Message[]) => void;
+  /** The server's count for the Bots tab badge, from the Messages tab's latest page. */
+  setBotsUnread: (channelId: string, count: number) => void;
+  /** Switch the open conversation's tab: shows that tab's last known messages (if any) until its latest page loads. */
+  setMessagesFrom: (from: MessageSource) => void;
   /**
-   * The latest page of `channelId`'s messages from the server. Ignored if another channel is open by now. Replaces what
-   * is shown (e.g. the cached copy, which may hold edits or deletions since), keeping messages that arrived live while it
-   * was on its way.
+   * The latest page of `channelId`'s messages (tab `from`) from the server. Ignored if another channel or tab is open by
+   * now. Replaces what is shown (e.g. the cached copy, which may hold edits or deletions since), keeping messages that
+   * arrived live while it was on its way.
    */
-  setMessagesPage: (channelId: string, latest: Message[], page: MessagesPage) => void;
+  setMessagesPage: (channelId: string, from: MessageSource | null, latest: Message[], page: MessagesPage) => void;
   /** Loading `channelId`'s messages failed: stop showing the loading state (keeps whatever is shown). */
-  endMessagesLoading: (channelId: string) => void;
-  /** An older page of `channelId`'s messages; ignored if another channel is open by now. */
-  prependMessages: (channelId: string, olderMessages: Message[], page: MessagesPage) => void;
+  endMessagesLoading: (channelId: string, from: MessageSource | null) => void;
+  /** An older page of `channelId`'s messages; ignored if another channel or tab is open by now. */
+  prependMessages: (channelId: string, from: MessageSource | null, olderMessages: Message[], page: MessagesPage) => void;
   addMessage: (message: Message) => void;
   updateMessage: (message: Message) => void;
   /** New poll results (from a vote response or a poll:updated broadcast). */
@@ -125,6 +138,42 @@ const cacheChannel = (channelId: string, messages: Message[], page: MessagesPage
   if (channelCache.size > CHANNEL_CACHE_SIZE) channelCache.delete(channelCache.keys().next().value as string);
 };
 
+// Bot messages already counted for the Bots tab badge (a message can arrive more than once); bounded, oldest dropped
+const countedBotIds = new Set<string>();
+
+export const messageSource = (m: Message): MessageSource => (m.bot ? 'bots' : 'people');
+/** What the Messages tab lists: people's messages, plus bots' for someone who chose to see them there too. */
+export const messagesTabSource = (): MessageSource => (usePrefsStore.getState().botsInMessages ? 'all' : 'people');
+// Each list is cached on its own: they hold different messages and page from different cursors.
+const cacheKey = (channelId: string, from: MessageSource | null) =>
+  from === 'people' || !from ? channelId : `${channelId}:${from}`;
+
+// Leaving the shown list for another channel or tab: keep what it showed, show the new one's last known messages (if
+// any) while its latest page loads. Never one list's messages under another's name.
+const showList = (state: ChatState, channel: Channel | null, from: MessageSource | null): Partial<ChatState> => {
+  // Leaving or opening a list with bot messages in it: they count as seen
+  const showsBots = (f: MessageSource | null) => f === 'bots' || f === 'all';
+  if (state.currentChannel && showsBots(state.messagesFrom)) markBotsSeen(state.currentChannel.id);
+  if (channel && showsBots(from)) markBotsSeen(channel.id);
+  if (state.currentChannel && !state.messagesLoading) {
+    cacheChannel(cacheKey(state.currentChannel.id, state.messagesFrom), state.messages, {
+      hasMore: state.messagesHasMore,
+      nextCursor: state.messagesCursor,
+    });
+  }
+  const cached = channel ? channelCache.get(cacheKey(channel.id, from)) : undefined;
+  return {
+    messagesFrom: from,
+    messages: cached?.messages ?? [],
+    messagesHasMore: cached?.hasMore ?? false,
+    messagesCursor: cached?.nextCursor ?? null,
+    messagesLoading: !!channel && !cached,
+    botsUnread: from !== 'people' || channel?.id !== state.currentChannel?.id ? 0 : state.botsUnread,
+  };
+};
+const isShown = (state: ChatState, channelId: string, from: MessageSource | null) =>
+  state.currentChannel?.id === channelId && state.messagesFrom === from;
+
 const withoutPending = (pending: PendingMessage[], clientId?: string) =>
   clientId && pending.some((p) => p.clientId === clientId) ? pending.filter((p) => p.clientId !== clientId) : pending;
 
@@ -133,6 +182,8 @@ export const useChatStore = create<ChatState>((set) => ({
   channels: [],
   currentChannel: null,
   messages: [],
+  messagesFrom: null,
+  botsUnread: 0,
   messagesHasMore: false,
   messagesCursor: null,
   messagesLoading: false,
@@ -153,6 +204,8 @@ export const useChatStore = create<ChatState>((set) => ({
       channels: [],
       currentChannel: null,
       messages: [],
+      messagesFrom: null,
+      botsUnread: 0,
       messagesHasMore: false,
       messagesCursor: null,
       messagesLoading: false,
@@ -184,24 +237,15 @@ export const useChatStore = create<ChatState>((set) => ({
         unreadCounts: channel ? { ...state.unreadCounts, [channel.id]: 0 } : state.unreadCounts,
       };
       if (state.currentChannel?.id === channel?.id) return base;
-
-      // Switching: keep what the previous channel showed, and show the new one's last known messages (if any) while its
-      // latest page loads. Never the previous channel's messages under the new channel's name.
-      if (state.currentChannel && !state.messagesLoading) {
-        cacheChannel(state.currentChannel.id, state.messages, {
-          hasMore: state.messagesHasMore,
-          nextCursor: state.messagesCursor,
-        });
-      }
-      const cached = channel ? channelCache.get(channel.id) : undefined;
-      return {
-        ...base,
-        messages: cached?.messages ?? [],
-        messagesHasMore: cached?.hasMore ?? false,
-        messagesCursor: cached?.nextCursor ?? null,
-        messagesLoading: !!channel && !cached,
-      };
+      // Every conversation opens on its Messages tab
+      return { ...base, ...showList(state, channel, channel ? messagesTabSource() : null) };
     }),
+  setBotsUnread: (channelId, count) =>
+    set((state) => (isShown(state, channelId, 'people') ? { botsUnread: count } : state)),
+  setMessagesFrom: (from) =>
+    set((state) =>
+      !state.messagesFrom || state.messagesFrom === from ? state : showList(state, state.currentChannel, from),
+    ),
   setUnreadCounts: (counts) =>
     set((state) => ({
       unreadCounts: state.currentChannel ? { ...counts, [state.currentChannel.id]: 0 } : counts,
@@ -213,9 +257,9 @@ export const useChatStore = create<ChatState>((set) => ({
     ),
   setMessages: (messages) => set({ messages }),
 
-  setMessagesPage: (channelId, latest, page) =>
+  setMessagesPage: (channelId, from, latest, page) =>
     set((state) => {
-      if (state.currentChannel?.id !== channelId) return state;
+      if (!isShown(state, channelId, from)) return state;
       const latestIds = new Set(latest.map((m) => m.id));
       // Messages that arrived live while the page was on its way are newer than it, so they aren't in it. (Without a
       // newest message to compare with, only what arrived since the switch, i.e. nothing from a cached copy, counts.)
@@ -233,12 +277,12 @@ export const useChatStore = create<ChatState>((set) => ({
       };
     }),
 
-  endMessagesLoading: (channelId) =>
-    set((state) => (state.currentChannel?.id === channelId && state.messagesLoading ? { messagesLoading: false } : state)),
+  endMessagesLoading: (channelId, from) =>
+    set((state) => (isShown(state, channelId, from) && state.messagesLoading ? { messagesLoading: false } : state)),
 
-  prependMessages: (channelId, olderMessages, page) =>
+  prependMessages: (channelId, from, olderMessages, page) =>
     set((state) => {
-      if (state.currentChannel?.id !== channelId) return state;
+      if (!isShown(state, channelId, from)) return state;
       const existingIds = new Set(state.messages.map((m) => m.id));
       const uniqueOlder = olderMessages.filter((m) => !existingIds.has(m.id));
       return {
@@ -252,10 +296,22 @@ export const useChatStore = create<ChatState>((set) => ({
     set((state) => {
       // The sender's own copy replaces its "sending" placeholder, wherever that is shown
       const pendingMessages = withoutPending(state.pendingMessages, message.clientId);
-      const belongsHere = !message.channelId || message.channelId === state.currentChannel?.id;
+      const inChannel = !message.channelId || message.channelId === state.currentChannel?.id;
+      const isBot = messageSource(message) === 'bots';
+      // A bot message for the open conversation's other tab: badge the Bots tab (once per message)
+      if (inChannel && isBot && state.messagesFrom === 'people' && !countedBotIds.has(message.id)) {
+        countedBotIds.add(message.id);
+        if (countedBotIds.size > 1000) countedBotIds.delete(countedBotIds.values().next().value as string);
+        return { pendingMessages, botsUnread: state.botsUnread + 1 };
+      }
+      const belongsHere =
+        inChannel &&
+        (!state.messagesFrom || state.messagesFrom === 'all' || messageSource(message) === state.messagesFrom);
       if (!belongsHere || state.messages.some((m) => m.id === message.id)) {
         return pendingMessages === state.pendingMessages ? state : { pendingMessages };
       }
+      // Seen as it arrives on the Bots tab (or in Messages, when bots are shown there)
+      if (isBot && state.currentChannel) markBotsSeenSoon(state.currentChannel.id);
       return { messages: [...state.messages, message], pendingMessages };
     }),
 

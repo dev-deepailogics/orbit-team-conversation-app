@@ -1,11 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { Channel, Message, UserProfile } from "@orbit/types";
-import {
-  isOrbitBotMessage,
-  setOrbitBotPlacement,
-  useOrbitBotPlacement,
-  type ChatView,
-} from "@/lib/orbitBot";
+import { Channel, Message, MessageSource, UserProfile } from "@orbit/types";
 import {
   Hash,
   Lock,
@@ -44,9 +38,9 @@ import {
   BellOff,
   Forward,
   Video,
+  Bot,
 } from "@/components/ui/icons";
 import { EyeOff, ListChecks } from "lucide-react";
-import { Bot as BotIcon } from "@/components/ui/icons";
 import { addTodoFromMessage } from "../../lib/todos";
 import { useAnonStore } from "../../stores/anonStore";
 import { Avatar, tint, relativeTime } from "../project/projectViewUtils";
@@ -62,7 +56,8 @@ import { api } from "../../lib/api";
 import { discardStagedUpload } from "../../lib/stagedUploads";
 import { getSocket } from "../../lib/socket";
 import { loadDraft, saveDraft, clearDraft } from "../../lib/drafts";
-import { useChatStore } from "../../stores/chatStore";
+import { messageSource, useChatStore } from "../../stores/chatStore";
+import { usePrefsStore } from "../../stores/prefsStore";
 import { EmojiPickerPopover } from "./EmojiPickerPopover";
 import { getTopEmojis, recordEmojiUsage } from "../../lib/emojiStore";
 import { CanvasView } from "../whiteboard/CanvasView";
@@ -138,8 +133,10 @@ const HeaderTab: React.FC<{
   label: string;
   active?: boolean;
   count?: number;
+  /** The count is unread items: shown like the sidebar's unread badges */
+  unread?: boolean;
   onClick: () => void;
-}> = ({ label, active, count, onClick }) => (
+}> = ({ label, active, count, unread, onClick }) => (
   <button
     onClick={onClick}
     className="h-12 flex flex-col items-center shrink-0"
@@ -155,13 +152,14 @@ const HeaderTab: React.FC<{
       {label}
       {typeof count === "number" && count > 0 && (
         <span
-          className="h-5 min-w-5 px-[7px] rounded-[10px] flex items-center justify-center text-xs font-semibold"
+          className={`h-5 min-w-5 px-[7px] rounded-[10px] flex items-center justify-center text-xs ${unread ? "font-bold" : "font-semibold"}`}
           style={{
-            backgroundColor: "var(--theme-bg-surface-hover)",
-            color: "var(--theme-text-muted)",
+            backgroundColor: unread ? "var(--theme-accent)" : "var(--theme-bg-surface-hover)",
+            color: unread ? "var(--theme-primary-text)" : "var(--theme-text-muted)",
           }}
+          aria-label={unread ? `${count} unread` : undefined}
         >
-          {count}
+          {unread && count > 99 ? "99+" : count}
         </span>
       )}
     </span>
@@ -219,8 +217,11 @@ interface ChatAreaProps {
   members?: any[];
   onSelectUserDM?: (user: UserProfile) => void;
   onSelectChannel?: (channel: Channel) => void;
-  activeView: ChatView;
-  onChangeView: (view: ChatView) => void;
+  activeView: "messages" | "whiteboard";
+  onChangeView: (view: "messages" | "whiteboard") => void;
+  /** Group channels: which tab `messages` holds, people's or bots'. Null in DMs (no tabs). */
+  messagesFrom?: MessageSource | null;
+  onChangeMessagesFrom?: (from: MessageSource) => void;
   presence?: Record<string, Presence>;
   onHuddleUser?: (user: UserProfile) => void;
   onOpenQuickCanvas?: () => void;
@@ -238,7 +239,7 @@ const BannerTip: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
   channel,
-  messages: allMessages,
+  messages,
   currentUser,
   typingUsers,
   hasMoreMessages = false,
@@ -256,28 +257,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onSelectChannel,
   activeView,
   onChangeView: setActiveView,
+  messagesFrom = null,
+  onChangeMessagesFrom,
   presence = {},
   onHuddleUser,
   onOpenQuickCanvas,
 }) => {
   const timeFormat = useTimeFormat();
-  // By default Orbit Bot's posts are kept out of the conversation, in their own "Orbit Bot" tab;
-  // anyone can choose to see them in Messages instead, as before (lib/orbitBot.ts).
-  const botInOwnTab = useOrbitBotPlacement() === "tab";
-  const showingBot = botInOwnTab && activeView === "bot";
-  const botMessages = useMemo(
-    () => (botInOwnTab ? allMessages.filter(isOrbitBotMessage) : []),
-    [botInOwnTab, allMessages],
-  );
-  const messages = useMemo(
-    () =>
-      showingBot
-        ? botMessages
-        : botMessages.length
-          ? allMessages.filter((m) => !isOrbitBotMessage(m))
-          : allMessages,
-    [showingBot, botMessages, allMessages],
-  );
+  // Bot messages not yet seen on the Bots tab (its badge)
+  const botsUnread = useChatStore((s) => s.botsUnread);
+  // Bot messages also listed in the Messages tab (a preference; also in Settings → General)
+  const botsInMessages = usePrefsStore((s) => s.botsInMessages);
+  const setBotsInMessages = usePrefsStore((s) => s.setBotsInMessages);
   // Unsent text for this channel, restored from this device when the composer mounts (see lib/drafts.ts).
   const initialDraft = useMemo(
     () => (currentUser ? loadDraft(currentUser.id, channel.id) : undefined),
@@ -431,8 +422,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   // Messages sent here that the server hasn't confirmed yet (shown after the list as "sending" / "not sent")
   const pendingMessages = useChatStore((s) => s.pendingMessages);
   const pendingHere = useMemo(
-    () => pendingMessages.filter((p) => p.channelId === channel.id && !p.parentMessageId),
-    [pendingMessages, channel.id],
+    () =>
+      messagesFrom === "bots"
+        ? []
+        : pendingMessages.filter((p) => p.channelId === channel.id && !p.parentMessageId),
+    [pendingMessages, channel.id, messagesFrom],
   );
   const pendingAuthor = useMemo(
     () =>
@@ -512,21 +506,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       editorRef.current?.focus();
     }, 100);
     return () => clearTimeout(timer);
-  }, [channel.id]);
-
-  // Orbit Bot's posts moved back into Messages: there is no Orbit Bot tab to stay on
-  useEffect(() => {
-    if (!botInOwnTab && activeView === "bot") setActiveView("messages");
-  }, [botInOwnTab, activeView, setActiveView]);
-
-  // Switching between Messages and Orbit Bot shows a different list: open it at its newest message
-  useEffect(() => {
-    isInitialLoadRef.current = true;
-    isNearBottomRef.current = true;
-    setFirstUnreadMessageId(null);
-    previousMessagesCountRef.current = 0;
-    previousScrollHeightRef.current = 0;
-  }, [showingBot]);
+  }, [channel.id, messagesFrom]);
 
   // Auto-focus message input when switching to messages view
   useEffect(() => {
@@ -694,6 +674,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
 
     if (isUploading) return; // the files still uploading would be left out
+    // What people post shows under Messages, so go there to see it arrive
+    if (messagesFrom === "bots") onChangeMessagesFrom?.("people");
     const sentAttachments = attachments;
     const sentReplyTo = replyingToMessage;
     // The message shows in the conversation at once, as "sending" (with a retry if it fails), so the composer is free
@@ -951,27 +933,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       ? channel.members.map((m) => m.user)
       : (members || []).map((m: any) => m.user)
   ).filter(Boolean) as UserProfile[];
-  const pinnedCount = allMessages.filter((m) => m.isPinned && !m.isDeleted).length;
-  const fileCount = allMessages.reduce(
+  const pinnedCount = messages.filter((m) => m.isPinned && !m.isDeleted).length;
+  const fileCount = messages.reduce(
     (n, m) => n + (m.isDeleted ? 0 : m.attachments?.length || 0),
     0,
   );
 
-  // Opens the tab a message lives in (Messages or Orbit Bot), then scrolls to it and outlines it briefly
+  // Opens the tab a message lives in (Messages or Bots), then scrolls to it and outlines it briefly
   const jumpToMessage = (msg: Message, highlightMs = 2500) => {
-    const tab: ChatView = botInOwnTab && isOrbitBotMessage(msg) ? "bot" : "messages";
-    const switching = tab !== activeView;
-    if (switching) setActiveView(tab);
-    setTimeout(() => {
+    const tab = messageSource(msg);
+    // Every message is in "all" (Messages with bots shown too)
+    if (messagesFrom && messagesFrom !== "all" && tab !== messagesFrom && onChangeMessagesFrom) onChangeMessagesFrom(tab);
+    else if (activeView !== "messages") setActiveView("messages");
+    // The other tab's messages are still loading: look for the message for a few seconds
+    let tries = 0;
+    const find = () => {
       const el = document.getElementById(`msg-${msg.id}`);
-      if (!el) return;
+      if (!el) {
+        if (++tries < 20) setTimeout(find, 150);
+        return;
+      }
       el.scrollIntoView({ behavior: "smooth", block: "center" });
       el.classList.add("ring-2", "ring-[var(--theme-primary)]");
       setTimeout(
         () => el.classList.remove("ring-2", "ring-[var(--theme-primary)]"),
         highlightMs,
       );
-    }, switching ? 150 : 0);
+    };
+    find();
   };
 
   const handleCopyChannelId = () => {
@@ -1133,7 +1122,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     ? channel.description ||
                       channel.topic ||
                       "Post without revealing your identity"
-                    : !isLoadingMessages && allMessages.length === 0 && !hasMoreMessages
+                    : !isLoadingMessages && messages.length === 0 && !hasMoreMessages
                       ? `New channel · ${channelPeople.length} ${channelPeople.length === 1 ? "member" : "members"}`
                       : channel.description ||
                         channel.topic ||
@@ -1355,18 +1344,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       setShowStorageModal(true);
                     }}
                   />
-                  <MenuItem
-                    icon={<BotIcon size={14} />}
-                    label={
-                      botInOwnTab
-                        ? "Orbit Bot in Messages"
-                        : "Orbit Bot in own tab"
-                    }
-                    onClick={() => {
-                      setShowMoreMenu(false);
-                      setOrbitBotPlacement(botInOwnTab ? "messages" : "tab");
-                    }}
-                  />
                   <div
                     className="h-px my-1"
                     style={{ backgroundColor: "var(--theme-border)" }}
@@ -1395,9 +1372,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <div className="flex items-start gap-5 h-12 overflow-x-auto">
             <HeaderTab
               label="Messages"
-              active={activeView === "messages"}
-              onClick={() => setActiveView("messages")}
+              active={activeView === "messages" && messagesFrom !== "bots"}
+              onClick={() =>
+                messagesFrom && onChangeMessagesFrom
+                  ? onChangeMessagesFrom("people")
+                  : setActiveView("messages")
+              }
             />
+            {messagesFrom && onChangeMessagesFrom && (
+              <HeaderTab
+                label="Bots"
+                count={messagesFrom === "bots" ? undefined : botsUnread}
+                unread
+                active={activeView === "messages" && messagesFrom === "bots"}
+                onClick={() => onChangeMessagesFrom("bots")}
+              />
+            )}
             <HeaderTab
               label="Canvas"
               active={activeView === "whiteboard"}
@@ -1413,14 +1403,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               count={fileCount}
               onClick={() => setShowStorageModal(true)}
             />
-            {(botMessages.length > 0 || showingBot) && (
-              <HeaderTab
-                label="Orbit Bot"
-                count={botMessages.length}
-                active={showingBot}
-                onClick={() => setActiveView("bot")}
-              />
-            )}
           </div>
           {!isDirect && (
             <button
@@ -1510,66 +1492,30 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
           ) : (
             <>
-              {/* Orbit Bot tab: what it is, and a clear way to show these posts in Messages instead */}
-              {showingBot && (
+              {/* Bots tab: choose whether bot messages also show in Messages */}
+              {messagesFrom === "bots" && (
                 <div
-                  className="shrink-0 px-3 sm:px-6 py-3 border-b flex flex-wrap items-center gap-x-4 gap-y-2"
-                  style={{
-                    borderColor: "var(--theme-border)",
-                    backgroundColor: "var(--theme-bg-surface)",
-                  }}
+                  className="shrink-0 px-3 sm:px-6 py-2.5 border-b flex items-center gap-3"
+                  style={{ borderColor: "var(--theme-border)", backgroundColor: "var(--theme-bg-surface)" }}
                 >
-                  <span
-                    className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
-                    style={{
-                      backgroundColor: "var(--theme-bg-app)",
-                      color: "var(--theme-accent)",
-                    }}
-                  >
-                    <BotIcon size={18} />
+                  <Bot size={16} style={{ color: "var(--theme-text-muted)" }} />
+                  <span className="flex-1 min-w-0 text-[13px]" style={{ color: "var(--theme-text)" }}>
+                    Also show bot messages in Messages
                   </span>
-                  <div className="flex-1 min-w-[220px]">
-                    <p
-                      className="text-sm font-semibold"
-                      style={{ color: "var(--theme-text)" }}
-                    >
-                      Orbit Bot updates
-                    </p>
-                    <p
-                      className="text-[13px]"
-                      style={{ color: "var(--theme-text-muted)" }}
-                    >
-                      Board activity, mention alerts and new members, kept apart
-                      from the conversation.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setActiveView("messages")}
-                      className="h-9 px-3.5 rounded-[18px] border flex items-center gap-1.5 text-[13px] font-medium transition hover:bg-[var(--theme-fill-hover)]"
-                      style={{
-                        borderColor: "var(--theme-border)",
-                        color: "var(--theme-text)",
-                        backgroundColor: "var(--theme-bg-app)",
-                      }}
-                    >
-                      <MessageSquare size={15} />
-                      Back to conversation
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOrbitBotPlacement("messages")}
-                      className="h-9 px-4 rounded-[18px] flex items-center gap-1.5 text-[13px] font-semibold transition hover:brightness-95"
-                      style={{
-                        backgroundColor: "var(--theme-primary)",
-                        color: "var(--theme-primary-text)",
-                      }}
-                      title="Show Orbit Bot's posts mixed in with the conversation, as before. You can switch back from the ⋯ menu or Profile → Preferences."
-                    >
-                      Show in Messages instead
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={botsInMessages}
+                    aria-label="Also show bot messages in Messages"
+                    onClick={() => setBotsInMessages(!botsInMessages)}
+                    className="relative w-11 h-6 rounded-full shrink-0 transition-colors"
+                    style={{ backgroundColor: botsInMessages ? "var(--theme-primary)" : "var(--theme-border)" }}
+                  >
+                    <span
+                      className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform"
+                      style={{ transform: botsInMessages ? "translateX(20px)" : "translateX(0)" }}
+                    />
+                  </button>
                 </div>
               )}
 
@@ -1584,17 +1530,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     <div aria-busy="true" aria-label="Loading messages">
                       <MessageRowsSkeleton rows={6} />
                     </div>
-                    {!showingBot && pendingRows}
+                    {pendingRows}
                   </>
-                ) : showingBot && messages.length === 0 && !hasMoreMessages ? (
-                  <p
-                    className="py-16 text-center text-sm"
-                    style={{ color: "var(--theme-text-muted)" }}
-                  >
-                    Orbit Bot hasn&apos;t posted here yet.
-                  </p>
-                ) : messages.length === 0 && pendingHere.length === 0 && !showingBot ? (
-                  dmIntro || (
+                ) : messages.length === 0 && pendingHere.length === 0 ? (
+                  messagesFrom === "bots" ? (
+                    <div className="min-h-full flex flex-col items-center justify-center gap-3 p-8 text-center">
+                      <span
+                        className="w-[72px] h-[72px] rounded-full flex items-center justify-center"
+                        style={{ backgroundColor: "var(--theme-bg-surface)", color: "var(--theme-accent)" }}
+                      >
+                        <Bot size={32} />
+                      </span>
+                      <h3 className="text-[17px] font-bold" style={{ color: "var(--theme-text)" }}>
+                        No bot messages yet
+                      </h3>
+                      <p className="text-sm leading-[21px] max-w-[360px]" style={{ color: "var(--theme-text-muted)" }}>
+                        Messages that bots and integrations post in{" "}
+                        {channel.type === "PUBLIC" || channel.type === "PRIVATE" ? `#${channel.name}` : "this conversation"}{" "}
+                        show up here, apart from your team&apos;s conversation.
+                      </p>
+                    </div>
+                  ) : dmIntro || (
                     <div className="min-h-full flex flex-col">
                       <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-center">
                         <span
@@ -1759,7 +1715,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                     {/* Start of channel header (only shown when user has scrolled all the way to the beginning) */}
                     {!hasMoreMessages &&
-                      !showingBot &&
                       (dmIntro || (
                         <div
                           className="pb-5 mb-1 border-b flex flex-col gap-2"
@@ -2536,14 +2491,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         </React.Fragment>
                       );
                     })}
-                    {!showingBot && pendingRows}
+                    {pendingRows}
                   </>
                 )}
                 <div ref={messagesEndRef} />
               </div>
 
               {/* Typing Indicator */}
-              {!showingBot && typingUsers.length > 0 && (
+              {typingUsers.length > 0 && (
                 <div
                   className="px-3 sm:px-6 py-1 text-xs italic flex items-center gap-1.5"
                   style={{ color: "var(--theme-text-muted)" }}
@@ -2559,8 +2514,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 </div>
               )}
 
-              {/* Chat Input Container (kept mounted on the Orbit Bot tab so the draft stays, just hidden) */}
-              <div className={`px-3 sm:px-6 pb-5 pt-1 relative${showingBot ? " hidden" : ""}`}>
+              {/* Chat Input Container */}
+              <div className="px-3 sm:px-6 pb-5 pt-1 relative">
                 {/* Floating "New Messages ↓" pill positioned above the input box */}
                 {firstUnreadMessageId && !isNearBottomRef.current && (
                   <div className="absolute -top-5 left-1/2 -translate-x-1/2 z-30 animate-in fade-in slide-in-from-bottom-2 duration-150 pointer-events-auto">
