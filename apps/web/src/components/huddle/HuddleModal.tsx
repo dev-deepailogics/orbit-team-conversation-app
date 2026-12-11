@@ -28,7 +28,11 @@ import {
 import { useHuddleStore } from '../../stores/huddleStore';
 import { ModernMeetingChat } from './ModernMeetingChat';
 import { CallConference } from './CallConference';
+import { useDraggable } from './useDraggable';
 
+
+// Where the minimized widget was last dragged to, kept while it is unmounted (call window expanded).
+const widgetPosition = { current: { x: 0, y: 0 } };
 
 // Screen Share Mini-Preview for Minimized Floating Dock
 const MinimizedFloatingWidget: React.FC<{
@@ -40,9 +44,16 @@ const MinimizedFloatingWidget: React.FC<{
   const activeScreenShare = screenTracks.find(
     (t) => t.publication?.isSubscribed && !t.publication?.isMuted
   ) || screenTracks[0];
+  const drag = useDraggable<HTMLDivElement>(true, widgetPosition);
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col bg-[#14181D]/95 border border-white/10 shadow-[0_24px_60px_rgba(0,0,0,0.85)] backdrop-blur-2xl rounded-2xl p-2.5 sm:p-3 gap-2.5 animate-fade-in hover:border-emerald-500/30 transition-all group max-w-xs sm:max-w-sm">
+    <div
+      ref={drag.ref}
+      style={drag.style}
+      onPointerDown={drag.onPointerDown}
+      onClickCapture={drag.onClickCapture}
+      title="Drag to move"
+      className="fixed bottom-5 right-5 z-50 flex flex-col touch-none select-none cursor-grab active:cursor-grabbing bg-[#14181D]/95 border border-white/10 shadow-[0_24px_60px_rgba(0,0,0,0.85)] backdrop-blur-2xl rounded-2xl p-2.5 sm:p-3 gap-2.5 animate-fade-in hover:border-emerald-500/30 transition-all group max-w-xs sm:max-w-sm">
       {/* Live Screen Share Video Thumbnail if someone is presenting */}
       {activeScreenShare ? (
         <div
@@ -133,7 +144,13 @@ export const HuddleModal: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-
+  // The call window can be moved by dragging its header (not in full screen).
+  const drag = useDraggable<HTMLDivElement>(!isFullscreen);
+  const resetDrag = drag.reset;
+  useEffect(() => {
+    if (isFullscreen || !isActive) resetDrag();
+    if (!isActive) widgetPosition.current = { x: 0, y: 0 };
+  }, [isFullscreen, isActive, resetDrag]);
 
   // Sync state with browser Fullscreen API (e.g. Esc key or F11)
   useEffect(() => {
@@ -275,6 +292,8 @@ export const HuddleModal: React.FC = () => {
         }`}
       >
         <div
+          ref={drag.ref}
+          style={drag.style}
           className={`flex flex-col overflow-hidden transition-all duration-300 ${
             isFullscreen
               ? 'w-full h-full rounded-none border-0 shadow-none bg-[#0A0C0E]'
@@ -284,8 +303,10 @@ export const HuddleModal: React.FC = () => {
           {/* Luxury Glass Header */}
           <div
             onDoubleClick={toggleFullscreen}
-            title="Double-click header to toggle Full Screen"
-            className="h-14 sm:h-16 border-b border-white/[0.08] px-3 sm:px-8 gap-2 flex items-center justify-between bg-white/[0.02] backdrop-blur-md select-none shrink-0"
+            onPointerDown={drag.onPointerDown}
+            onClickCapture={drag.onClickCapture}
+            title={isFullscreen ? 'Double-click header to exit Full Screen' : 'Drag to move · Double-click for Full Screen'}
+            className={`${isFullscreen ? '' : 'cursor-grab active:cursor-grabbing touch-none'} h-14 sm:h-16 border-b border-white/[0.08] px-3 sm:px-8 gap-2 flex items-center justify-between bg-white/[0.02] backdrop-blur-md select-none shrink-0`}
           >
             <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
               <div className="relative shrink-0">
