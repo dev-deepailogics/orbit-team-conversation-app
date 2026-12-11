@@ -7,17 +7,13 @@ import { SUCCESS, WARNING, tint } from '../settings/ui';
 /** Where files are stored: this server, the workspace's Google Drive, or MEGA S4. */
 export type StorageTarget = 'server' | 'drive' | 'mega';
 
-/** GET /api/storage/connections (also part of /api/storage/board). Never includes keys. */
+/** Part of GET /api/storage/board: which storage is connected. Never includes keys. */
 export type StorageConnections = {
   mega: { connected: boolean; label?: string; connectedAt?: string | null };
   drive: { available: boolean; connected: boolean; email?: string; requiresReconnect?: boolean; connectedAt?: string };
 };
 
 export const STORAGE_NAMES: Record<StorageTarget, string> = { server: 'Orbit server', drive: 'Google Drive', mega: 'MEGA S4' };
-
-/** Where a stored file is, from its key: "s3/" or "s3w/" is MEGA S4, "gd/" is Google Drive (server: services/storage.ts). */
-export const storageTargetOfKey = (fileKey?: string | null): StorageTarget =>
-  fileKey?.startsWith('s3/') || fileKey?.startsWith('s3w/') ? 'mega' : fileKey?.startsWith('gd/') ? 'drive' : 'server';
 
 export const isStorageConnected = (connections: StorageConnections, target: StorageTarget) =>
   target === 'server' || (target === 'drive' ? connections.drive.connected : connections.mega.connected);

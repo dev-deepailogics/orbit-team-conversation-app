@@ -155,7 +155,7 @@ export class DriveStorageDriver {
   }
 
   /** Stores the file in the workspace's Drive; null when none is connected. Throws StorageUnavailableError on failure. */
-  async uploadFile({ stream, fileName, mimeType, workspaceId, channelId }: Parameters<StorageDriver['uploadFile']>[0]) {
+  async uploadFile({ stream, fileName, mimeType, workspaceId, channelId, folder }: Parameters<StorageDriver['uploadFile']>[0]) {
     const config = await this.lookup(workspaceId);
     if (config === 'unreadable') {
       throw new StorageUnavailableError("This workspace's Google Drive can't be used any more. Ask a workspace admin to connect it again.");
@@ -172,7 +172,7 @@ export class DriveStorageDriver {
       .pipe(counter);
 
     try {
-      const parent = await this.folderFor(config, workspaceId, await uploadFolderName(channelId));
+      const parent = await this.folderFor(config, workspaceId, folder ?? (await uploadFolderName(channelId)));
       const created = await config.drive.files.create({
         requestBody: { name: fileName || 'file', parents: [parent] },
         media: { mimeType: mimeType || 'application/octet-stream', body: counter },

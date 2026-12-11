@@ -4,12 +4,18 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Workspace } from '@orbit/types';
 import { api } from '../../lib/api';
 import { ArrowLeft, Cloud, HardDrive, Hash, Lock, RefreshCw, Search, Users, X } from '@/components/ui/icons';
-import { DANGER, SUCCESS, tint } from '../settings/ui';
+import { Video } from 'lucide-react';
+import { DANGER, SUCCESS, WARNING, tint } from '../settings/ui';
 import { ObjectStorageModal } from './ObjectStorageModal';
 import { STORAGE_NAMES, StorageBoard, StorageConnections, StorageTarget as Target, isStorageConnected } from './StorageBoard';
 
-/** GET /api/storage/board: the workspace's channels and where each one stores its uploaded files. Never includes keys. */
-type ChannelCard = { id: string; name: string; kind: 'public' | 'private' | 'direct'; target: Target };
+/**
+ * GET /api/storage/board: the workspace's channels and where each one stores its uploaded files, plus one card for all
+ * Video Library recordings (with how many there are, how many aren't in its column yet, and a move under way). Never
+ * includes keys.
+ */
+type VideoStatus = { count: number; elsewhere: number; moving: { done: number; total: number } | null };
+type ChannelCard = { id: string; name: string; kind: 'public' | 'private' | 'direct' | 'videos'; target: Target; videos?: VideoStatus };
 type Board = StorageConnections & { channels: ChannelCard[] };
 
 const MUTED = 'var(--theme-text-muted)';
@@ -23,12 +29,16 @@ const DRIVE_RESULTS: Record<string, { text: string; ok: boolean }> = {
   failed: { text: 'Google Drive could not be connected. Please try again.', ok: false },
 };
 
-const kindIcon = (kind: ChannelCard['kind']) => (kind === 'private' ? Lock : kind === 'direct' ? Users : Hash);
+const kindIcon = (kind: ChannelCard['kind']) =>
+  kind === 'private' ? Lock : kind === 'direct' ? Users : kind === 'videos' ? Video : Hash;
+const VIDEO_LIBRARY = 'video-library';
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /**
  * Media Management: three columns (this server, Google Drive, MEGA S4). Dragging a channel into a column sends that
  * channel's new uploads there; files it already has stay where they are and keep opening. A channel in a column whose
- * account isn't connected keeps storing on the server until it is.
+ * account isn't connected keeps storing on the server until it is. The Video Library card is different: dragging it
+ * moves every recording there (and new ones go there too), in the background, with its progress on the card.
  */
 export const MediaManagementView: React.FC<{ workspace: Workspace; onBackToOrganizationControl?: () => void }> = ({
   workspace,
@@ -58,6 +68,15 @@ export const MediaManagementView: React.FC<{ workspace: Workspace; onBackToOrgan
 
   useEffect(load, [load]);
 
+  // While the videos are being moved, follow the progress.
+  const videoCard = board?.channels.find((c) => c.id === VIDEO_LIBRARY);
+  const videosMoving = !!videoCard?.videos?.moving;
+  useEffect(() => {
+    if (!videosMoving) return;
+    const timer = setInterval(load, 2000);
+    return () => clearInterval(timer);
+  }, [videosMoving, load]);
+
   // Back from Google's consent screen: say how it went, then drop the parameter from the address.
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -68,12 +87,22 @@ export const MediaManagementView: React.FC<{ workspace: Workspace; onBackToOrgan
     window.history.replaceState(null, '', url.toString());
   }, []);
 
-  const move = async (channelId: string, target: Target) => {
+  const move = async (channelId: string, target: Target, retry = false) => {
     const card = board?.channels.find((c) => c.id === channelId);
-    if (!board || !card || card.target === target) return;
+    if (!board || !card || (card.target === target && !retry)) return;
     if (!isStorageConnected(board, target)) {
-      setNotice({ text: `Connect ${STORAGE_NAMES[target]} first, then move channels into it.`, ok: false });
+      setNotice({ text: `Connect ${STORAGE_NAMES[target]} first, then move ${card.videos ? 'videos' : 'channels'} into it.`, ok: false });
       return;
+    }
+    if (card.videos && !retry) {
+      const count = card.videos.count;
+      if (
+        !confirm(
+          `Move all ${plural(count, 'video')} to ${STORAGE_NAMES[target]}?\n\n` +
+            `Each video and its thumbnail is copied there and then deleted from ${STORAGE_NAMES[card.target]}, so it is stored in one place only. New recordings will be saved to ${STORAGE_NAMES[target]} too. Videos keep playing while they move.`,
+        )
+      )
+        return;
     }
     const previous = card.target;
     const setTarget = (t: Target) =>
@@ -81,7 +110,11 @@ export const MediaManagementView: React.FC<{ workspace: Workspace; onBackToOrgan
     setTarget(target);
     setSaving(channelId);
     try {
-      await api.put('/api/storage/channels', { workspaceId: workspace.id, channel: channelId, target });
+      const { data } = await api.put<{ videos?: VideoStatus }>('/api/storage/channels', { workspaceId: workspace.id, channel: channelId, target });
+      if (data.videos) {
+        const videos = data.videos;
+        setBoard((b) => (b ? { ...b, channels: b.channels.map((c) => (c.id === channelId ? { ...c, videos } : c)) } : b));
+      }
     } catch (err: any) {
       setTarget(previous);
       setNotice({ text: err.response?.data?.error || `Could not move ${card.name}`, ok: false });
@@ -142,7 +175,8 @@ export const MediaManagementView: React.FC<{ workspace: Workspace; onBackToOrgan
           )}
           <h1 className="text-2xl font-bold tracking-tight">Media Management</h1>
           <p className="text-xs mt-1" style={{ color: MUTED }}>
-            Drag a channel to choose where its files are stored. Files it already has stay where they are.
+            Drag a channel to choose where its new files are stored; files it already has stay where they are. Drag the Video
+            Library to move all its videos at once.
           </p>
         </div>
 
@@ -250,17 +284,41 @@ export const MediaManagementView: React.FC<{ workspace: Workspace; onBackToOrgan
               itemName={(card) => card.name}
               renderItem={(card) => {
                 const KindIcon = kindIcon(card.kind);
+                const videos = card.videos;
                 return (
                   <>
                     <KindIcon size={14} style={{ color: MUTED }} className="shrink-0" />
-                    <span className="text-[13px] font-medium truncate flex-1" title={card.name}>
-                      {card.name}
+                    <span className="flex flex-col min-w-0 flex-1">
+                      <span className="text-[13px] font-medium truncate" title={card.name}>
+                        {card.name}
+                      </span>
+                      {videos && (
+                        <span className="text-[11px] truncate" style={{ color: MUTED }}>
+                          {videos.moving
+                            ? `Moving ${Math.min(videos.moving.done + 1, videos.moving.total)} of ${videos.moving.total}…`
+                            : plural(videos.count, 'video')}
+                        </span>
+                      )}
+                      {videos && !videos.moving && videos.elsewhere > 0 && (
+                        <span className="text-[11px] mt-0.5 flex items-center gap-1.5" style={{ color: WARNING }}>
+                          {plural(videos.elsewhere, 'video')} not moved yet
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              move(card.id, card.target, true);
+                            }}
+                            className="font-bold underline"
+                          >
+                            Retry
+                          </button>
+                        </span>
+                      )}
                     </span>
                   </>
                 );
               }}
               onMove={move}
-              busyId={saving}
+              busyId={saving ?? (videosMoving ? VIDEO_LIBRARY : null)}
               emptyText={query ? 'No matching channels' : 'Drop channels here'}
               disconnectedNote={(title) => `Until ${title} is connected, these channels store their files on the server.`}
               onConnect={(target) => (target === 'drive' ? connectDrive() : setMegaOpen(true))}

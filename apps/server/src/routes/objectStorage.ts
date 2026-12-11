@@ -4,11 +4,13 @@ import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getWorkspaceAccess } from '../services/permissions.js';
 import { audit } from '../services/audit.js';
 import { s3Config } from '../services/s3Storage.js';
-import { STORAGE_NAMES, isStorageConnected } from '../services/storage.js';
+import { STORAGE_NAMES, isStorageConnected, videoLibraryTarget } from '../services/storage.js';
+import { isVideoLibraryMoving, moveVideoLibrary, videoLibraryStatus } from '../services/recordingStorage.js';
 import { prisma } from '@orbit/db';
 import {
   DIRECT_MESSAGES,
   MEGA_S4_REGIONS,
+  VIDEO_LIBRARY,
   STORAGE_TARGETS,
   checkStorageAccess,
   getChannelTargets,
@@ -33,8 +35,8 @@ import {
 //   POST   /api/storage/connect                  owners/admins: connect (or replace) the workspace's own MEGA S4 account
 //   DELETE /api/storage/disconnect?workspaceId=  owners/admins: disconnect it (back to the shared bucket / server)
 //   GET    /api/storage/board?workspaceId=       owners/admins: the Media Management board (channels and where each stores files)
-//   GET    /api/storage/connections?workspaceId= owners/admins: whether MEGA S4 and Google Drive are connected
-//   PUT    /api/storage/channels                 owners/admins: move a channel to the server, Google Drive or MEGA S4
+//   PUT    /api/storage/channels                 owners/admins: move a channel to the server, Google Drive or MEGA S4;
+//                                                 "video-library" moves every recording (and where new ones go)
 //   POST   /api/storage/drive/connect            owners/admins: a Google consent link for the workspace's own Drive
 //   DELETE /api/storage/drive/disconnect?workspaceId=
 // Google sends the admin back to /api/google/callback (the registered redirect), which hands over to finishDriveCallback.
@@ -155,7 +157,7 @@ export const objectStorageRoutes: FastifyPluginAsync = async (fastify: FastifyIn
     const access = await checkAccess(userIdOf(request), workspaceId, true);
     if ('error' in access) return reply.status(access.status).send({ error: access.error });
 
-    const [channels, hasDirectMessages, targets, connections] = await Promise.all([
+    const [channels, hasDirectMessages, targets, connections, videos] = await Promise.all([
       prisma.channel.findMany({
         where: { workspaceId, type: { in: ['PUBLIC', 'PRIVATE'] } },
         select: { id: true, name: true, type: true },
@@ -164,19 +166,18 @@ export const objectStorageRoutes: FastifyPluginAsync = async (fastify: FastifyIn
       prisma.channel.count({ where: { workspaceId, type: { in: ['DIRECT', 'GROUP_DIRECT'] } } }),
       getChannelTargets(workspaceId),
       storageConnections(workspaceId),
+      videoLibraryTarget(workspaceId).then((target) => videoLibraryStatus(workspaceId, target)),
     ]);
-    const cards = channels.map((c) => ({ id: c.id, name: c.name, kind: c.type === 'PRIVATE' ? 'private' : 'public', target: targets[c.id] ?? 'server' }));
+    type Card = { id: string; name: string; kind: string; target: string; videos?: Awaited<ReturnType<typeof videoLibraryStatus>> };
+    const cards: Card[] = channels.map((c) => ({ id: c.id, name: c.name, kind: c.type === 'PRIVATE' ? 'private' : 'public', target: targets[c.id] ?? 'server' }));
     if (hasDirectMessages) cards.push({ id: DIRECT_MESSAGES, name: 'Direct messages', kind: 'direct', target: targets[DIRECT_MESSAGES] ?? 'server' });
+    // Every recording, as one card: shown once there are videos (or after the library was moved somewhere).
+    const videoTarget = targets[VIDEO_LIBRARY] ?? 'server';
+    if (videos.count > 0 || videoTarget !== 'server') {
+      cards.push({ id: VIDEO_LIBRARY, name: 'Video Library', kind: 'videos', target: videoTarget, videos });
+    }
 
     return reply.send({ channels: cards, ...connections });
-  });
-
-  // Which storage is connected, for the Video Library's storage columns (owners/admins).
-  fastify.get('/connections', { preHandler: [fastify.authenticate] }, async (request, reply) => {
-    const workspaceId = String((request.query as any)?.workspaceId || '').trim();
-    const access = await checkAccess(userIdOf(request), workspaceId, true);
-    if ('error' in access) return reply.status(access.status).send({ error: access.error });
-    return reply.send(await storageConnections(workspaceId));
   });
 
   fastify.put('/channels', { preHandler: [fastify.authenticate] }, async (request, reply) => {
@@ -187,13 +188,24 @@ export const objectStorageRoutes: FastifyPluginAsync = async (fastify: FastifyIn
     const access = await checkAccess(userId, workspaceId, true);
     if ('error' in access) return reply.status(access.status).send({ error: access.error });
 
-    if (channel !== DIRECT_MESSAGES) {
+    if (channel !== DIRECT_MESSAGES && channel !== VIDEO_LIBRARY) {
       const found = await prisma.channel.findFirst({ where: { id: channel, workspaceId, type: { in: ['PUBLIC', 'PRIVATE'] } }, select: { id: true } });
       if (!found) return reply.status(404).send({ error: 'Channel not found' });
     }
     // A channel can only be moved to storage that is connected.
     if (!(await isStorageConnected(workspaceId, target))) {
       return reply.status(409).send({ error: `Connect ${STORAGE_NAMES[target]} first`, code: 'STORAGE_NOT_CONNECTED' });
+    }
+    if (channel === VIDEO_LIBRARY) {
+      // Every video moves (new recordings go there too). Dropping it again where it is retries the ones left behind.
+      if (isVideoLibraryMoving(workspaceId)) {
+        return reply.status(409).send({ error: 'The videos are still being moved. Try again when that finishes.' });
+      }
+      // Saved first, so a recording finished meanwhile already goes to the new place.
+      await setChannelTarget(workspaceId, channel, target);
+      moveVideoLibrary(workspaceId, target, fastify.io);
+      audit(request, { action: 'storage.video_library_move', actorId: userId, workspaceId, targetType: 'workspace', targetId: workspaceId, metadata: { target } });
+      return reply.send({ channel, target, videos: await videoLibraryStatus(workspaceId, target) });
     }
     await setChannelTarget(workspaceId, channel, target);
     audit(request, { action: 'storage.channel_move', actorId: userId, workspaceId, targetType: 'channel', targetId: channel, metadata: { target } });

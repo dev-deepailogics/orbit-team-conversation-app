@@ -144,7 +144,7 @@ export class S3StorageDriver {
    * Stores the file in the workspace's own bucket, else the shared one; returns null when neither exists (the caller
    * then stores it on the server). Throws StorageUnavailableError when the bucket can't be used.
    */
-  async uploadFile({ stream, fileName, mimeType, workspaceId, channelId }: Parameters<StorageDriver['uploadFile']>[0]) {
+  async uploadFile({ stream, fileName, mimeType, workspaceId, channelId, folder }: Parameters<StorageDriver['uploadFile']>[0]) {
     const own = await this.buckets.ofWorkspace(workspaceId);
     if (own === 'unreadable') {
       throw new StorageUnavailableError("This workspace's MEGA S4 keys can't be read any more. Ask a workspace admin to connect it again.");
@@ -152,7 +152,7 @@ export class S3StorageDriver {
     const s3 = own ?? this.buckets.shared();
     if (!s3) return null;
 
-    const key = buildS3Key(workspaceId, await uploadFolderName(channelId), fileName, own ? WORKSPACE_KEY_PREFIX : S3_KEY_PREFIX);
+    const key = buildS3Key(workspaceId, folder ?? (await uploadFolderName(channelId)), fileName, own ? WORKSPACE_KEY_PREFIX : S3_KEY_PREFIX);
     const counter = byteCounter();
     let streamFailed = false;
     (stream as Readable)
