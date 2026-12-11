@@ -3,6 +3,7 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { CircleEllipsis, House, MessagesSquare, Search, SquareKanban, type LucideIcon } from '@/components/icons';
 import { useAvailabilityStore } from '@/features/availability/store';
+import { closeFilePreview } from '@/features/chat/filePreview';
 import { useChatStore } from '@/features/chat/store';
 import { useRealtime } from '@/features/chat/hooks/useRealtime';
 import { DMsScreen } from '@/features/dms/screens/DMsScreen';
@@ -54,6 +55,7 @@ export function MainTabs() {
       useWorkspaceStore.getState().reset();
       useChatStore.getState().reset();
       useProjectStore.getState().reset();
+      closeFilePreview();
     };
   }, [load]);
 

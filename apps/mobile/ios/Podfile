@@ -39,6 +39,11 @@ target 'OrbitMobile' do
     installer.pods_project.targets.each do |t|
       t.add_system_framework('UniformTypeIdentifiers') if t.name == 'ReactNativeEnrichedHtml'
       t.add_system_framework(['UniformTypeIdentifiers', 'MobileCoreServices']) if t.name == 'react-native-image-picker'
+      # Some pods' resource bundles (AsyncStorage, image-picker privacy info) declare iOS 9/13; Xcode 27 refuses below 15.
+      t.build_configurations.each do |bc|
+        target = bc.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+        bc.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = min_ios_version_supported if target && target.to_f < min_ios_version_supported.to_f
+      end
     end
   end
 end

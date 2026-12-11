@@ -7,9 +7,11 @@ jest.mock('react-native-reanimated', () => {
   const { View } = require('react-native');
   return {
     __esModule: true,
-    default: { View },
+    default: { View, createAnimatedComponent: component => component },
     useSharedValue: value => ({ value }),
     useAnimatedStyle: () => ({}),
+    interpolate: () => 0,
+    withSpring: value => value,
     withTiming: value => value,
     withSequence: (...steps) => steps[steps.length - 1],
   };

@@ -20,7 +20,6 @@ import { EVENTS, getSocket } from '@/lib/socket';
 import type { ScreenProps } from '@/navigation/types';
 import { AddChannelMembersSheet } from '@/features/workspaces/components/AddChannelMembersSheet';
 import { Composer } from '../components/Composer';
-import { ImageViewer, type Gallery } from '../components/ImageViewer';
 import { MessageActionsSheet } from '../components/MessageActionsSheet';
 import { MessageItem } from '../components/MessageItem';
 import { sendMessage, toggleReaction, type StagedAttachment } from '../services/chatApi';
@@ -51,7 +50,6 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const receiveMessage = useChatStore(s => s.receiveMessage);
   const setReactions = useChatStore(s => s.setReactions);
   const [actionTarget, setActionTarget] = useState<Message | null>(null);
-  const [gallery, setGallery] = useState<Gallery | null>(null);
   const [showAddPeople, setShowAddPeople] = useState(false);
   const callLive = useCallStore(s => !!s.live[channelId]);
   const joiningCall = useCallStore(s => s.joining);
@@ -246,7 +244,6 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
                 myId={me?.id}
                 onLongPress={setActionTarget}
                 onToggleReaction={handleReaction}
-                onOpenImages={setGallery}
                 onOpenThread={openThread}
                 highlighted={item.id === highlightId}
               />
@@ -283,7 +280,6 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
       {!direct && (
         <AddChannelMembersSheet visible={showAddPeople} channel={channel} onClose={() => setShowAddPeople(false)} />
       )}
-      <ImageViewer gallery={gallery} onClose={() => setGallery(null)} />
       <MessageActionsSheet
         message={actionTarget}
         onClose={() => setActionTarget(null)}
