@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
   Reply,
   ReplyAll,
@@ -8,15 +8,97 @@ import {
   Trash2,
   Star,
   Mail,
+  MailOpen,
   Download,
   Paperclip,
-  Calendar,
-  User,
   FolderInput,
+  ChevronDown,
+  FileText,
+  Image as ImageIcon,
+  File as FileIcon,
+  ExternalLink,
+  Check,
+  Inbox,
+  Send as SendIcon,
+  Archive,
+  AlertOctagon,
+  Folder,
+  Loader2,
 } from "lucide-react";
 import { useMailStore } from "@/stores/mailStore";
+import { api } from "@/lib/api";
 import { SandboxedMailViewer } from "./SandboxedMailViewer";
-import { format } from "date-fns";
+import { format, formatDistanceToNow } from "date-fns";
+
+function parseSender(raw: string): { name: string; email: string; initials: string } {
+  const cleaned = (raw || "").trim();
+  const match = cleaned.match(/^"?([^"<]+?)"?\s*<([^>]+)>$/);
+  const name = match ? match[1].trim() : cleaned.split("@")[0] || "Unknown";
+  const email = match ? match[2].trim() : cleaned;
+
+  const words = name.replace(/[^a-zA-Z0-9\s]/g, " ").trim().split(/\s+/).filter(Boolean);
+  const initials =
+    words.length >= 2
+      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+      : (name.slice(0, 2) || "?").toUpperCase();
+
+  return { name, email, initials };
+}
+
+function getAttachmentBadge(mimeType: string, filename: string) {
+  const ext = filename.split(".").pop()?.toLowerCase() || "";
+  if (mimeType.startsWith("image/") || ["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) {
+    return {
+      icon: ImageIcon,
+      bg: "rgba(13, 148, 136, 0.12)",
+      color: "#0d9488",
+      label: ext.toUpperCase() || "IMG",
+      previewable: true,
+    };
+  }
+  if (mimeType.includes("pdf") || ext === "pdf") {
+    return {
+      icon: FileText,
+      bg: "rgba(239, 68, 68, 0.12)",
+      color: "#ef4444",
+      label: "PDF",
+      previewable: true,
+    };
+  }
+  if (["doc", "docx", "txt", "md", "rtf"].includes(ext) || mimeType.includes("text")) {
+    return {
+      icon: FileText,
+      bg: "rgba(59, 130, 246, 0.12)",
+      color: "#3b82f6",
+      label: ext.toUpperCase() || "DOC",
+      previewable: false,
+    };
+  }
+  return {
+    icon: FileIcon,
+    bg: "rgba(100, 116, 139, 0.12)",
+    color: "#64748b",
+    label: ext.slice(0, 4).toUpperCase() || "FILE",
+    previewable: false,
+  };
+}
+
+function getFolderIcon(specialUse?: string) {
+  switch (specialUse) {
+    case "INBOX":
+      return Inbox;
+    case "SENT":
+      return SendIcon;
+    case "ARCHIVE":
+      return Archive;
+    case "SPAM":
+      return AlertOctagon;
+    case "TRASH":
+      return Trash2;
+    default:
+      return Folder;
+  }
+}
 
 export const MailMessageDetail: React.FC = () => {
   const {
@@ -30,14 +112,38 @@ export const MailMessageDetail: React.FC = () => {
     openCompose,
   } = useMailStore();
 
+  const [showDetails, setShowDetails] = useState(false);
+  const [showMoveMenu, setShowMoveMenu] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const moveMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setShowDetails(false);
+    setShowMoveMenu(false);
+  }, [selectedMessage?.id]);
+
+  useEffect(() => {
+    if (!showMoveMenu) return;
+    const onClickOutside = (e: MouseEvent) => {
+      if (moveMenuRef.current && !moveMenuRef.current.contains(e.target as Node)) {
+        setShowMoveMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onClickOutside);
+    return () => document.removeEventListener("mousedown", onClickOutside);
+  }, [showMoveMenu]);
+
   if (isLoadingDetail) {
     return (
       <div
         className="flex-1 flex flex-col items-center justify-center h-full text-xs text-[var(--theme-text-muted)]"
         style={{ backgroundColor: "var(--theme-bg-surface)" }}
       >
-        <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mb-3" />
-        <span>Loading message details...</span>
+        <div
+          className="w-7 h-7 border-2 border-t-transparent rounded-full animate-spin mb-3"
+          style={{ borderColor: "var(--theme-primary)", borderTopColor: "transparent" }}
+        />
+        <span>Loading message...</span>
       </div>
     );
   }
@@ -48,19 +154,38 @@ export const MailMessageDetail: React.FC = () => {
         className="flex-1 flex flex-col items-center justify-center h-full text-xs text-[var(--theme-text-muted)] p-8 text-center"
         style={{ backgroundColor: "var(--theme-bg-surface)" }}
       >
-        <Mail size={36} className="mb-3 opacity-30 text-[var(--theme-text)]" />
+        <div
+          className="w-16 h-16 rounded-2xl flex items-center justify-center mb-4 border"
+          style={{
+            backgroundColor: "var(--theme-bg-app)",
+            borderColor: "var(--theme-border)",
+          }}
+        >
+          <Mail size={28} className="opacity-45 text-[var(--theme-text)]" />
+        </div>
         <span className="font-semibold text-sm mb-1 text-[var(--theme-text)]">
-          Select a message
+          No conversation selected
         </span>
-        <span>Choose an email from the list to read its contents and attachments.</span>
+        <span className="max-w-xs leading-relaxed">
+          Choose an email from your list to read its contents, preview attachments, or send a reply.
+        </span>
       </div>
     );
   }
 
+  const sender = parseSender(selectedMessage.from);
+  const msgDate = new Date(selectedMessage.date);
+  const toFormatted = (selectedMessage.to || [])
+    .map((t: any) => (typeof t === "string" ? t : t.name ? `${t.name} <${t.address}>` : t.address))
+    .filter(Boolean);
+  const ccFormatted = (selectedMessage.cc || [])
+    .map((c: any) => (typeof c === "string" ? c : c.name ? `${c.name} <${c.address}>` : c.address))
+    .filter(Boolean);
+
   const handleReply = () => {
     openCompose({
       accountId: selectedMessage.accountId,
-      to: [{ address: selectedMessage.from }],
+      to: [{ address: sender.email }],
       subject: selectedMessage.subject.startsWith("Re:")
         ? selectedMessage.subject
         : `Re: ${selectedMessage.subject}`,
@@ -69,14 +194,14 @@ export const MailMessageDetail: React.FC = () => {
       references: selectedMessage.references
         ? `${selectedMessage.references} ${selectedMessage.messageId}`
         : selectedMessage.messageId,
-      bodyHtml: `<br /><br /><blockquote>On ${selectedMessage.date}, ${selectedMessage.from} wrote:<br />${selectedMessage.bodyHtml || selectedMessage.bodyText || ""}</blockquote>`,
+      bodyHtml: `<br /><br /><blockquote>On ${format(msgDate, "PPP 'at' p")}, ${selectedMessage.from} wrote:<br />${selectedMessage.bodyHtml || selectedMessage.bodyText || ""}</blockquote>`,
     });
   };
 
   const handleReplyAll = () => {
-    const toRecipients = [{ address: selectedMessage.from }];
+    const toRecipients = [{ address: sender.email }];
     const ccRecipients = (selectedMessage.to || []).filter(
-      (r) => r.address !== selectedMessage.accountEmail
+      (r: any) => (r.address || r) !== selectedMessage.accountEmail
     );
 
     openCompose({
@@ -91,7 +216,7 @@ export const MailMessageDetail: React.FC = () => {
       references: selectedMessage.references
         ? `${selectedMessage.references} ${selectedMessage.messageId}`
         : selectedMessage.messageId,
-      bodyHtml: `<br /><br /><blockquote>On ${selectedMessage.date}, ${selectedMessage.from} wrote:<br />${selectedMessage.bodyHtml || selectedMessage.bodyText || ""}</blockquote>`,
+      bodyHtml: `<br /><br /><blockquote>On ${format(msgDate, "PPP 'at' p")}, ${selectedMessage.from} wrote:<br />${selectedMessage.bodyHtml || selectedMessage.bodyText || ""}</blockquote>`,
     });
   };
 
@@ -101,7 +226,13 @@ export const MailMessageDetail: React.FC = () => {
       subject: selectedMessage.subject.startsWith("Fwd:")
         ? selectedMessage.subject
         : `Fwd: ${selectedMessage.subject}`,
-      bodyHtml: `<br /><br />---------- Forwarded message ---------<br />From: ${selectedMessage.from}<br />Date: ${selectedMessage.date}<br />Subject: ${selectedMessage.subject}<br />To: ${JSON.stringify(selectedMessage.to)}<br /><br />${selectedMessage.bodyHtml || selectedMessage.bodyText || ""}`,
+      bodyHtml: `<br /><br />---------- Forwarded message ---------<br />From: ${selectedMessage.from}<br />Date: ${format(msgDate, "PPP 'at' p")}<br />Subject: ${selectedMessage.subject}<br />To: ${toFormatted.join(", ")}<br /><br />${selectedMessage.bodyHtml || selectedMessage.bodyText || ""}`,
+      forwardedAttachments: (selectedMessage.attachments || []).map((att) => ({
+        id: att.id,
+        filename: att.filename,
+        mimeType: att.mimeType,
+        size: att.size,
+      })),
     });
   };
 
@@ -111,43 +242,96 @@ export const MailMessageDetail: React.FC = () => {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
+  const fetchAttachmentBlob = async (att: { id: string; mimeType?: string }) => {
+    const res = await api.get(`/api/mail/attachments/${att.id}/download`, {
+      responseType: "blob",
+    });
+    return new Blob([res.data], {
+      type:
+        att.mimeType ||
+        (typeof res.headers["content-type"] === "string"
+          ? res.headers["content-type"]
+          : "application/octet-stream"),
+    });
+  };
+
+  const handleDownloadAttachment = async (att: {
+    id: string;
+    filename: string;
+    mimeType?: string;
+  }) => {
+    setDownloadingId(att.id);
+    try {
+      const blob = await fetchAttachmentBlob(att);
+      const blobUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = att.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      console.error("Failed to download attachment:", err);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handlePreviewAttachment = async (att: {
+    id: string;
+    filename: string;
+    mimeType?: string;
+  }) => {
+    setDownloadingId(att.id);
+    try {
+      const blob = await fetchAttachmentBlob(att);
+      const blobUrl = window.URL.createObjectURL(blob);
+      window.open(blobUrl, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      console.error("Failed to preview attachment:", err);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   // Folders available to move to in this account
   const accountFolders = folders.filter(
     (f) => f.accountId === selectedMessage.accountId && f.id !== selectedMessage.folderId
   );
 
+  const archiveFolder = accountFolders.find((f) => f.specialUse === "ARCHIVE");
+
   return (
     <div
       className="flex-1 flex flex-col h-full overflow-hidden select-text"
-      style={{ backgroundColor: "var(--theme-bg-surface)" }}
+      style={{ backgroundColor: "var(--theme-bg-app)" }}
     >
-      {/* Top Action Toolbar */}
+      {/* Top Action Bar */}
       <div
-        className="px-6 py-3 border-b flex items-center justify-between shrink-0"
-        style={{ borderColor: "var(--theme-border)" }}
+        className="px-6 py-2.5 border-b flex items-center justify-between shrink-0"
+        style={{
+          borderColor: "var(--theme-border)",
+          backgroundColor: "var(--theme-bg-surface)",
+        }}
       >
-        <div className="flex items-center gap-1.5">
+        {/* Left: Primary Reply Controls */}
+        <div className="flex items-center gap-1">
           <button
             onClick={handleReply}
             title="Reply"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition hover:bg-[var(--theme-fill-hover)]"
-            style={{
-              borderColor: "var(--theme-border)",
-              color: "var(--theme-text)",
-            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition hover:bg-[var(--theme-fill-hover)]"
+            style={{ color: "var(--theme-text)" }}
           >
-            <Reply size={14} />
+            <Reply size={14} style={{ color: "var(--theme-primary)" }} />
             <span>Reply</span>
           </button>
 
           <button
             onClick={handleReplyAll}
             title="Reply all"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition hover:bg-[var(--theme-fill-hover)]"
-            style={{
-              borderColor: "var(--theme-border)",
-              color: "var(--theme-text)",
-            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition hover:bg-[var(--theme-fill-hover)]"
+            style={{ color: "var(--theme-text-muted)" }}
           >
             <ReplyAll size={14} />
             <span>Reply all</span>
@@ -156,48 +340,88 @@ export const MailMessageDetail: React.FC = () => {
           <button
             onClick={handleForward}
             title="Forward"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition hover:bg-[var(--theme-fill-hover)]"
-            style={{
-              borderColor: "var(--theme-border)",
-              color: "var(--theme-text)",
-            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition hover:bg-[var(--theme-fill-hover)]"
+            style={{ color: "var(--theme-text-muted)" }}
           >
             <Forward size={14} />
             <span>Forward</span>
           </button>
         </div>
 
+        {/* Right: Organization & Message State Actions */}
         <div className="flex items-center gap-1">
-          {accountFolders.length > 0 && (
-            <select
-              aria-label="Move message to folder"
-              onChange={(e) => {
-                if (e.target.value) {
-                  moveMessage(selectedMessage.id, e.target.value);
-                }
-              }}
-              defaultValue=""
-              className="px-2 py-1.5 rounded-lg text-xs border bg-transparent text-[var(--theme-text)] focus:outline-hidden"
-              style={{ borderColor: "var(--theme-border)" }}
+          {archiveFolder && (
+            <button
+              onClick={() => moveMessage(selectedMessage.id, archiveFolder.id)}
+              title="Archive"
+              className="p-2 rounded-lg transition hover:bg-[var(--theme-fill-hover)] text-[var(--theme-text-muted)] hover:text-[var(--theme-text)]"
             >
-              <option value="" disabled>
-                Move to...
-              </option>
-              {accountFolders.map((f) => (
-                <option key={f.id} value={f.id} className="bg-[var(--theme-bg-app)]">
-                  {f.name}
-                </option>
-              ))}
-            </select>
+              <Archive size={15} />
+            </button>
           )}
+
+          {/* Custom Move-to Dropdown */}
+          {accountFolders.length > 0 && (
+            <div className="relative" ref={moveMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowMoveMenu((v) => !v)}
+                title="Move to folder"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                  showMoveMenu
+                    ? "bg-[var(--theme-fill-hover)] text-[var(--theme-text)]"
+                    : "text-[var(--theme-text-muted)] hover:bg-[var(--theme-fill-hover)] hover:text-[var(--theme-text)]"
+                }`}
+              >
+                <FolderInput size={14} />
+                <span className="hidden sm:inline">Move</span>
+                <ChevronDown size={12} />
+              </button>
+
+              {showMoveMenu && (
+                <div
+                  className="absolute right-0 mt-1.5 w-48 py-1.5 rounded-xl border shadow-xl z-40"
+                  style={{
+                    backgroundColor: "var(--theme-bg-surface)",
+                    borderColor: "var(--theme-border)",
+                  }}
+                >
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--theme-text-muted)]">
+                    Move to folder
+                  </div>
+                  <div className="max-h-56 overflow-y-auto">
+                    {accountFolders.map((f) => {
+                      const Icon = getFolderIcon(f.specialUse);
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            moveMessage(selectedMessage.id, f.id);
+                            setShowMoveMenu(false);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 hover:bg-[var(--theme-fill-hover)] text-[var(--theme-text)] transition"
+                        >
+                          <Icon size={13} className="text-[var(--theme-text-muted)] shrink-0" />
+                          <span className="truncate">{f.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="w-px h-4 bg-[var(--theme-border)] mx-1" />
 
           <button
             onClick={() => toggleStar(selectedMessage.id, !selectedMessage.isStarred)}
-            title={selectedMessage.isStarred ? "Unstar" : "Star"}
+            title={selectedMessage.isStarred ? "Remove star" : "Star message"}
             className={`p-2 rounded-lg transition hover:bg-[var(--theme-fill-hover)] ${
               selectedMessage.isStarred
-                ? "text-amber-400"
-                : "text-[var(--theme-text-muted)] hover:text-amber-400"
+                ? "text-amber-500"
+                : "text-[var(--theme-text-muted)] hover:text-amber-500"
             }`}
           >
             <Star
@@ -207,131 +431,305 @@ export const MailMessageDetail: React.FC = () => {
           </button>
 
           <button
-            onClick={() => toggleRead(selectedMessage.id, false)}
-            title="Mark as unread"
+            onClick={() => toggleRead(selectedMessage.id, !selectedMessage.isRead)}
+            title={selectedMessage.isRead ? "Mark as unread" : "Mark as read"}
             className="p-2 rounded-lg transition hover:bg-[var(--theme-fill-hover)] text-[var(--theme-text-muted)] hover:text-[var(--theme-text)]"
           >
-            <Mail size={15} />
+            {selectedMessage.isRead ? <Mail size={15} /> : <MailOpen size={15} />}
           </button>
 
           <button
             onClick={() => deleteMessage(selectedMessage.id)}
-            title="Delete"
-            className="p-2 rounded-lg transition hover:bg-red-500/10 text-[var(--theme-text-muted)] hover:text-red-400"
+            title="Delete message"
+            className="p-2 rounded-lg transition hover:bg-red-500/10 text-[var(--theme-text-muted)] hover:text-red-500"
           >
             <Trash2 size={15} />
           </button>
         </div>
       </div>
 
-      {/* Message Header */}
-      <div
-        className="px-6 py-4 border-b shrink-0 flex flex-col gap-2"
-        style={{ borderColor: "var(--theme-border)" }}
-      >
-        <div className="flex items-start justify-between gap-4">
-          <h2
-            className="text-base font-bold text-[var(--theme-text)] leading-snug break-words"
-          >
-            {selectedMessage.subject || "(No subject)"}
-          </h2>
-
-          {selectedMessage.accountEmail && (
-            <span
-              className="text-[10px] px-2 py-0.5 rounded-full border shrink-0"
-              style={{
-                borderColor: "var(--theme-border)",
-                color: "var(--theme-text-muted)",
-              }}
-            >
-              {selectedMessage.accountEmail}
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center justify-between text-xs pt-1">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs uppercase"
-              style={{
-                backgroundColor: "var(--theme-selected)",
-                color: "var(--theme-primary)",
-              }}
-            >
-              {selectedMessage.from[0] || "?"}
-            </div>
-            <div>
-              <div className="font-semibold text-[var(--theme-text)]">
-                {selectedMessage.from}
-              </div>
-              <div className="text-[11px] text-[var(--theme-text-muted)]">
-                to {selectedMessage.to?.map((t: any) => t.address || t).join(", ")}
-              </div>
-            </div>
-          </div>
-
-          <div className="text-[11px] text-[var(--theme-text-muted)]">
-            {format(new Date(selectedMessage.date), "PPP 'at' p")}
-          </div>
-        </div>
-
-        {selectedMessage.cc && selectedMessage.cc.length > 0 && (
-          <div className="text-[11px] text-[var(--theme-text-muted)] pl-10">
-            cc: {selectedMessage.cc.map((c: any) => c.address || c).join(", ")}
-          </div>
-        )}
-      </div>
-
-      {/* Attachments Section if present */}
-      {selectedMessage.attachments && selectedMessage.attachments.length > 0 && (
+      {/* Main Reading Canvas */}
+      <div className="flex-1 overflow-y-auto px-5 py-5 flex flex-col gap-4">
+        {/* Elevated Email Card */}
         <div
-          className="px-6 py-2.5 border-b shrink-0 flex flex-wrap items-center gap-2"
+          className="flex-1 flex flex-col rounded-2xl border shadow-xs overflow-hidden min-h-[420px]"
           style={{
+            backgroundColor: "var(--theme-bg-surface)",
             borderColor: "var(--theme-border)",
-            backgroundColor: "var(--theme-bg-app)",
           }}
         >
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--theme-text-muted)] mr-2">
-            <Paperclip size={13} />
-            <span>
-              {selectedMessage.attachments.length}{" "}
-              {selectedMessage.attachments.length === 1 ? "Attachment" : "Attachments"}:
-            </span>
+          {/* Subject & Account Row */}
+          <div
+            className="px-6 pt-5 pb-4 border-b flex flex-col gap-3.5 shrink-0"
+            style={{ borderColor: "var(--theme-border)" }}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <h1 className="text-lg font-bold tracking-tight text-[var(--theme-text)] leading-snug break-words">
+                {selectedMessage.subject || "(No subject)"}
+              </h1>
+
+              {selectedMessage.accountEmail && (
+                <span
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full border shrink-0"
+                  style={{
+                    borderColor: "var(--theme-border)",
+                    backgroundColor: "var(--theme-bg-app)",
+                    color: "var(--theme-text-muted)",
+                  }}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full"
+                    style={{ backgroundColor: "var(--theme-primary)" }}
+                  />
+                  {selectedMessage.accountEmail}
+                </span>
+              )}
+            </div>
+
+            {/* Sender Metadata Row */}
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs"
+                  style={{
+                    backgroundColor: "var(--theme-selected)",
+                    color: "var(--theme-primary)",
+                  }}
+                >
+                  {sender.initials}
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-1.5">
+                    <span className="text-sm font-semibold text-[var(--theme-text)] truncate">
+                      {sender.name}
+                    </span>
+                    {sender.email && sender.email !== sender.name && (
+                      <span className="text-xs text-[var(--theme-text-muted)] truncate">
+                        &lt;{sender.email}&gt;
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 mt-0.5 text-xs text-[var(--theme-text-muted)]">
+                    <span className="truncate max-w-[360px]">
+                      to{" "}
+                      {toFormatted.length > 0
+                        ? toFormatted.join(", ")
+                        : selectedMessage.accountEmail || "me"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowDetails((v) => !v)}
+                      title="Show details"
+                      className="inline-flex items-center p-0.5 rounded hover:bg-[var(--theme-fill-hover)] text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] transition shrink-0"
+                    >
+                      <ChevronDown
+                        size={13}
+                        className={`transition-transform ${showDetails ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Timestamp */}
+              <div className="text-right shrink-0">
+                <div className="text-xs font-medium text-[var(--theme-text)]">
+                  {format(msgDate, "MMM d, yyyy, h:mm a")}
+                </div>
+                <div className="text-[11px] text-[var(--theme-text-muted)] mt-0.5">
+                  {formatDistanceToNow(msgDate, { addSuffix: true })}
+                </div>
+              </div>
+            </div>
+
+            {/* Expandable Full Header Details */}
+            {showDetails && (
+              <div
+                className="mt-1 p-3 rounded-xl border text-xs grid grid-cols-[64px_1fr] gap-y-1.5 gap-x-3"
+                style={{
+                  backgroundColor: "var(--theme-bg-app)",
+                  borderColor: "var(--theme-border)",
+                }}
+              >
+                <span className="text-[var(--theme-text-muted)] font-medium text-right">
+                  From:
+                </span>
+                <span className="text-[var(--theme-text)] break-all">
+                  {selectedMessage.from}
+                </span>
+
+                <span className="text-[var(--theme-text-muted)] font-medium text-right">
+                  To:
+                </span>
+                <span className="text-[var(--theme-text)] break-all">
+                  {toFormatted.join(", ") || "—"}
+                </span>
+
+                {ccFormatted.length > 0 && (
+                  <>
+                    <span className="text-[var(--theme-text-muted)] font-medium text-right">
+                      Cc:
+                    </span>
+                    <span className="text-[var(--theme-text)] break-all">
+                      {ccFormatted.join(", ")}
+                    </span>
+                  </>
+                )}
+
+                <span className="text-[var(--theme-text-muted)] font-medium text-right">
+                  Date:
+                </span>
+                <span className="text-[var(--theme-text)]">
+                  {format(msgDate, "PPPP 'at' p")}
+                </span>
+              </div>
+            )}
           </div>
 
-          {selectedMessage.attachments.map((att) => (
-            <a
-              key={att.id}
-              href={`/api/mail/attachments/${att.id}/download`}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs transition hover:border-[var(--theme-primary)] hover:bg-[var(--theme-selected)] group"
+          {/* Attachments Card Strip */}
+          {selectedMessage.attachments && selectedMessage.attachments.length > 0 && (
+            <div
+              className="px-6 py-3 border-b shrink-0 space-y-2"
               style={{
                 borderColor: "var(--theme-border)",
+                backgroundColor: "var(--theme-bg-app)",
+              }}
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--theme-text-muted)]">
+                <Paperclip size={13} />
+                <span>
+                  {selectedMessage.attachments.length}{" "}
+                  {selectedMessage.attachments.length === 1 ? "Attachment" : "Attachments"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5">
+                {selectedMessage.attachments.map((att) => {
+                  const badge = getAttachmentBadge(att.mimeType, att.filename);
+                  const BadgeIcon = badge.icon;
+                  const isBusy = downloadingId === att.id;
+
+                  return (
+                    <div
+                      key={att.id}
+                      className="group flex items-center gap-2.5 pl-2.5 pr-2 py-2 rounded-xl border transition hover:shadow-xs max-w-[280px]"
+                      style={{
+                        backgroundColor: "var(--theme-bg-surface)",
+                        borderColor: "var(--theme-border)",
+                      }}
+                    >
+                      <div
+                        className="w-8 h-8 rounded-lg flex flex-col items-center justify-center shrink-0"
+                        style={{ backgroundColor: badge.bg, color: badge.color }}
+                      >
+                        <BadgeIcon size={15} />
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className="text-xs font-semibold text-[var(--theme-text)] truncate"
+                          title={att.filename}
+                        >
+                          {att.filename}
+                        </div>
+                        <div className="text-[10px] text-[var(--theme-text-muted)]">
+                          {badge.label} · {formatFileSize(att.size)}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {badge.previewable && (
+                          <button
+                            type="button"
+                            onClick={() => handlePreviewAttachment(att)}
+                            disabled={isBusy}
+                            title="Preview in new tab"
+                            className="p-1.5 rounded-lg hover:bg-[var(--theme-fill-hover)] text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] transition disabled:opacity-50"
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadAttachment(att)}
+                          disabled={isBusy}
+                          title="Download"
+                          className="p-1.5 rounded-lg hover:bg-[var(--theme-fill-hover)] text-[var(--theme-text-muted)] hover:text-[var(--theme-primary)] transition disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Download size={13} />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Email Content Body */}
+          <div className="flex-1 flex flex-col min-h-[260px]">
+            <SandboxedMailViewer
+              htmlContent={selectedMessage.bodyHtml}
+              textContent={selectedMessage.bodyText}
+            />
+          </div>
+
+          {/* Bottom Quick Reply Bar */}
+          <div
+            className="px-6 py-3.5 border-t flex flex-wrap items-center gap-2 shrink-0 pr-20"
+            style={{
+              borderColor: "var(--theme-border)",
+              backgroundColor: "var(--theme-bg-app)",
+            }}
+          >
+            <button
+              type="button"
+              onClick={handleReply}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition shadow-2xs hover:brightness-110"
+              style={{
+                backgroundColor: "var(--theme-primary)",
+                color: "var(--theme-primary-text, #ffffff)",
+              }}
+            >
+              <Reply size={14} />
+              <span>Reply</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleReplyAll}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition hover:bg-[var(--theme-fill-hover)]"
+              style={{
+                borderColor: "var(--theme-border)",
+                backgroundColor: "var(--theme-bg-surface)",
                 color: "var(--theme-text)",
               }}
             >
-              <span className="font-medium truncate max-w-[180px]">
-                {att.filename}
-              </span>
-              <span className="text-[10px] text-[var(--theme-text-muted)]">
-                ({formatFileSize(att.size)})
-              </span>
-              <Download
-                size={12}
-                className="text-[var(--theme-text-muted)] group-hover:text-blue-400"
-              />
-            </a>
-          ))}
-        </div>
-      )}
+              <ReplyAll size={14} />
+              <span>Reply all</span>
+            </button>
 
-      {/* Sandboxed HTML Email Body */}
-      <div className="flex-1 overflow-y-auto">
-        <SandboxedMailViewer
-          htmlContent={selectedMessage.bodyHtml}
-          textContent={selectedMessage.bodyText}
-        />
+            <button
+              type="button"
+              onClick={handleForward}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition hover:bg-[var(--theme-fill-hover)]"
+              style={{
+                borderColor: "var(--theme-border)",
+                backgroundColor: "var(--theme-bg-surface)",
+                color: "var(--theme-text)",
+              }}
+            >
+              <Forward size={14} />
+              <span>Forward</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

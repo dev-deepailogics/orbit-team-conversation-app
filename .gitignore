@@ -50,3 +50,15 @@ upload/
 
 # TypeScript build info
 *.tsbuildinfo
+
+# Desktop build output & release binaries
+release/
+**/release/
+apps/desktop/release/
+*.app/
+*.dmg
+*.exe
+*.deb
+*.AppImage
+*.blockmap
+*.zip

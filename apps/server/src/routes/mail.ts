@@ -3,10 +3,18 @@ import { z } from "zod";
 import fs from "fs";
 import { prisma } from "@orbit/db";
 import { encryptCredentials } from "../services/mailCrypto.js";
-import { detectProviderSettings } from "../services/mailProviderConfig.js";
+import { detectProviderSettings, PROVIDER_PRESETS } from "../services/mailProviderConfig.js";
 import { testConnection } from "../services/mailClientFactory.js";
 import { queueMailSync, queueMailSend } from "../services/mailQueue.js";
 import { assertPublicHost } from "../services/mailSsrf.js";
+import {
+  consumePendingOAuthState,
+  createMailOAuthAuthorizeUrl,
+  exchangeMailOAuthCode,
+  getAvailableMailOAuthProviders,
+  getClientOrigin,
+  MailOAuthProvider,
+} from "../services/mailOAuthService.js";
 
 // Rate limiting map for sending emails: userId -> timestamp[]
 const sendRateLimits = new Map<string, number[]>();
@@ -58,6 +66,15 @@ const UpdateAccountSchema = z.object({
   password: z.string().optional(),
 });
 
+const MailAttachmentSchema = z.object({
+  filename: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(200),
+  contentBase64: z.string().min(1),
+  size: z.number().int().nonnegative(),
+  isInline: z.boolean().optional(),
+  cid: z.string().max(128).optional(),
+});
+
 const SendMailSchema = z.object({
   accountId: z.string().uuid(),
   to: z.array(z.union([z.string(), z.object({ name: z.string().optional(), address: z.string() })])),
@@ -70,6 +87,8 @@ const SendMailSchema = z.object({
   references: z.string().optional(),
   replyToMessageId: z.string().optional(),
   draftId: z.string().optional(),
+  attachments: z.array(MailAttachmentSchema).max(15).optional(),
+  forwardedAttachmentIds: z.array(z.string().uuid()).max(15).optional(),
 });
 
 const BulkActionSchema = z.object({
@@ -84,6 +103,37 @@ export async function mailRoutes(
 ) {
   // Apply JWT authentication to all mail endpoints
   fastify.addHook("preHandler", fastify.authenticate);
+
+  // 0a. GET /api/mail/oauth/providers - Check which OAuth providers are configured
+  fastify.get("/oauth/providers", async (_request, reply) => {
+    return reply.send(getAvailableMailOAuthProviders());
+  });
+
+  // 0b. POST /api/mail/oauth/:provider/start - Start Google or Microsoft OAuth2 flow
+  fastify.post(
+    "/oauth/:provider/start",
+    async (
+      request: FastifyRequest<{ Params: { provider: string } }>,
+      reply
+    ) => {
+      const providerParam = request.params.provider?.toLowerCase();
+      if (providerParam !== "google" && providerParam !== "microsoft") {
+        return reply.status(400).send({ error: "Unsupported OAuth provider" });
+      }
+      const userId = (request.user as { id: string }).id;
+      try {
+        const { url } = createMailOAuthAuthorizeUrl(
+          providerParam as MailOAuthProvider,
+          userId
+        );
+        return reply.send({ url });
+      } catch (err: any) {
+        return reply
+          .status(400)
+          .send({ error: err.message || "OAuth provider is not configured" });
+      }
+    }
+  );
 
   // 1. GET /api/mail/accounts - List user's mail accounts
   fastify.get("/accounts", async (request: FastifyRequest, reply) => {
@@ -628,7 +678,7 @@ export async function mailRoutes(
     return reply.send({ success: true, count: body.messageIds.length });
   });
 
-  // 12. POST /api/mail/send - Send mail
+  // 12. POST /api/mail/send - Send mail (queued in background with disk-staged attachments)
   fastify.post("/send", async (request: FastifyRequest, reply) => {
     const userId = (request.user as { id: string }).id;
 
@@ -638,10 +688,15 @@ export async function mailRoutes(
       });
     }
 
-    const body = SendMailSchema.parse(request.body);
-    const result = await queueMailSend(userId, body);
-
-    return reply.status(200).send(result);
+    try {
+      const body = SendMailSchema.parse(request.body);
+      const result = await queueMailSend(userId, body);
+      return reply.status(200).send(result);
+    } catch (err: any) {
+      return reply.status(400).send({
+        error: err.message || "Failed to queue email for sending",
+      });
+    }
   });
 
   // 13. POST /api/mail/drafts - Save or update draft
@@ -736,6 +791,238 @@ export async function mailRoutes(
       );
       reply.header("Content-Type", attachment.mimeType);
       return reply.send(stream);
+    }
+  );
+}
+
+function renderOAuthCallbackPage(payload: {
+  status: "success" | "error";
+  provider: string;
+  email?: string;
+  accountId?: string;
+  error?: string;
+}) {
+  const clientOrigin = getClientOrigin();
+  const redirectParams = new URLSearchParams({
+    view: "mail",
+    mailOAuth: payload.status,
+    mailOAuthProvider: payload.provider,
+  });
+  if (payload.email) redirectParams.set("mailOAuthEmail", payload.email);
+  if (payload.error) redirectParams.set("mailOAuthError", payload.error);
+  const fallbackUrl = `${clientOrigin}/app?${redirectParams.toString()}`;
+
+  const safeJson = JSON.stringify({
+    type: "orbit-mail-oauth",
+    ...payload,
+  }).replace(/</g, "\\u003c");
+  const safeOrigin = JSON.stringify(clientOrigin);
+  const safeFallbackUrl = JSON.stringify(fallbackUrl);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Orbit Webmail</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #090d16; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+    .box { text-align: center; padding: 24px 32px; border-radius: 16px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); max-width: 380px; }
+    h2 { margin: 0 0 8px; font-size: 16px; }
+    p { margin: 0; font-size: 13px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>${payload.status === "success" ? "Email account connected!" : "Could not connect email account"}</h2>
+    <p>${payload.status === "success" ? "Syncing your inbox now. This window will close automatically..." : "Returning to Orbit..."}</p>
+  </div>
+  <script>
+    (function () {
+      var msg = ${safeJson};
+      var origin = ${safeOrigin};
+      if (window.opener && !window.opener.closed) {
+        try {
+          window.opener.postMessage(msg, origin);
+          window.close();
+          return;
+        } catch (e) {}
+      }
+      window.location.replace(${safeFallbackUrl});
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+export async function handleMailOAuthCallback(
+  fastify: FastifyInstance,
+  provider: MailOAuthProvider,
+  query: {
+    code?: string;
+    state?: string;
+    error?: string;
+    error_description?: string;
+  },
+  reply: any
+) {
+  const { code, state, error, error_description } = query;
+
+  if (error) {
+    return reply
+      .type("text/html")
+      .send(
+        renderOAuthCallbackPage({
+          status: "error",
+          provider,
+          error: error_description || error,
+        })
+      );
+  }
+
+  if (!code || !state) {
+    return reply
+      .type("text/html")
+      .send(
+        renderOAuthCallbackPage({
+          status: "error",
+          provider,
+          error: "Missing authorization code or state.",
+        })
+      );
+  }
+
+  const pending = consumePendingOAuthState(state, provider);
+  if (!pending) {
+    return reply
+      .type("text/html")
+      .send(
+        renderOAuthCallbackPage({
+          status: "error",
+          provider,
+          error: "Authorization session expired or invalid. Please try again.",
+        })
+      );
+  }
+
+  try {
+    const result = await exchangeMailOAuthCode(
+      provider,
+      code,
+      pending.codeVerifier
+    );
+
+    const preset =
+      provider === "google"
+        ? PROVIDER_PRESETS.GMAIL
+        : PROVIDER_PRESETS.OUTLOOK;
+
+    const encryptedCredentials = encryptCredentials(result.tokens);
+
+    // Update existing account if user is reconnecting the same email, else create a new one
+    const existing = await prisma.mailAccount.findFirst({
+      where: {
+        userId: pending.userId,
+        email: result.email,
+      },
+    });
+
+    let account;
+    if (existing) {
+      account = await prisma.mailAccount.update({
+        where: { id: existing.id },
+        data: {
+          displayName: result.displayName || existing.displayName,
+          provider: preset.provider,
+          authType: "OAUTH2",
+          imapHost: preset.imapHost,
+          imapPort: preset.imapPort,
+          imapSecurity: preset.imapSecurity,
+          smtpHost: preset.smtpHost,
+          smtpPort: preset.smtpPort,
+          smtpSecurity: preset.smtpSecurity,
+          encryptedCredentials,
+          status: "ACTIVE",
+          lastError: null,
+        },
+      });
+    } else {
+      account = await prisma.mailAccount.create({
+        data: {
+          userId: pending.userId,
+          email: result.email,
+          displayName: result.displayName,
+          provider: preset.provider,
+          authType: "OAUTH2",
+          imapHost: preset.imapHost,
+          imapPort: preset.imapPort,
+          imapSecurity: preset.imapSecurity,
+          smtpHost: preset.smtpHost,
+          smtpPort: preset.smtpPort,
+          smtpSecurity: preset.smtpSecurity,
+          encryptedCredentials,
+          status: "ACTIVE",
+        },
+      });
+    }
+
+    // Kick off initial inbox sync immediately
+    await queueMailSync(account.id);
+
+    return reply
+      .type("text/html")
+      .send(
+        renderOAuthCallbackPage({
+          status: "success",
+          provider,
+          email: account.email,
+          accountId: account.id,
+        })
+      );
+  } catch (err: any) {
+    fastify.log.error(err, `Mail OAuth callback failed for ${provider}`);
+    return reply
+      .type("text/html")
+      .send(
+        renderOAuthCallbackPage({
+          status: "error",
+          provider,
+          error: err.message || "Failed to complete OAuth connection.",
+        })
+      );
+  }
+}
+
+/**
+ * Public OAuth callback endpoints (no JWT header; verified via single-use server-side PKCE state)
+ */
+export async function mailOAuthCallbackRoutes(
+  fastify: FastifyInstance,
+  _opts: FastifyPluginOptions
+) {
+  fastify.get(
+    "/oauth/:provider/callback",
+    async (
+      request: FastifyRequest<{
+        Params: { provider: string };
+        Querystring: {
+          code?: string;
+          state?: string;
+          error?: string;
+          error_description?: string;
+        };
+      }>,
+      reply
+    ) => {
+      const providerParam = request.params.provider?.toLowerCase();
+      if (providerParam !== "google" && providerParam !== "microsoft") {
+        return reply.status(400).send({ error: "Unsupported OAuth provider" });
+      }
+      return handleMailOAuthCallback(
+        fastify,
+        providerParam as MailOAuthProvider,
+        request.query,
+        reply
+      );
     }
   );
 }

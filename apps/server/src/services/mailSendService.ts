@@ -1,6 +1,43 @@
+import fs from "fs/promises";
+import path from "path";
 import { prisma } from "@orbit/db";
-import { SendMailInput } from "@orbit/types";
+import { SendMailAttachment, SendMailInput } from "@orbit/types";
 import { createSmtpTransport } from "./mailClientFactory.js";
+import { sendMicrosoftGraphMail } from "./mailGraphService.js";
+
+const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25 MB
+
+export async function persistSentAttachments(
+  accountId: string,
+  dbMessageId: string,
+  attachments?: SendMailAttachment[]
+): Promise<void> {
+  if (!attachments || attachments.length === 0) return;
+
+  const baseUploads =
+    process.env.UPLOAD_DIR || path.resolve(process.cwd(), "uploads");
+  const attDir = path.join(baseUploads, "mail", accountId, dbMessageId);
+  await fs.mkdir(attDir, { recursive: true });
+
+  for (const att of attachments) {
+    if (!att.contentBase64) continue;
+    const safeName = `${Date.now()}_${att.filename.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    const storagePath = path.join(attDir, safeName);
+    const buf = Buffer.from(att.contentBase64, "base64");
+    await fs.writeFile(storagePath, buf);
+
+    await prisma.mailAttachment.create({
+      data: {
+        messageId: dbMessageId,
+        filename: att.filename,
+        mimeType: att.mimeType || "application/octet-stream",
+        size: buf.length,
+        contentId: att.isInline ? att.cid || null : null,
+        storagePath,
+      },
+    });
+  }
+}
 
 /**
  * Sends an email from an account using its configured SMTP transport,
@@ -24,6 +61,71 @@ export async function sendMail(
 
   if (account.status === "DISABLED") {
     throw new Error("Mail account is disabled");
+  }
+
+  // Load any forwarded attachments directly from server disk (verified against userId)
+  const forwardedAttachments: SendMailAttachment[] = [];
+  if (input.forwardedAttachmentIds && input.forwardedAttachmentIds.length > 0) {
+    const dbAtts = await prisma.mailAttachment.findMany({
+      where: {
+        id: { in: input.forwardedAttachmentIds },
+        message: { account: { userId } },
+      },
+    });
+
+    for (const att of dbAtts) {
+      if (!att.storagePath) continue;
+      try {
+        const buf = await fs.readFile(att.storagePath);
+        forwardedAttachments.push({
+          filename: att.filename,
+          mimeType: att.mimeType || "application/octet-stream",
+          size: buf.length,
+          contentBase64: buf.toString("base64"),
+        });
+      } catch (err: any) {
+        console.warn(
+          `Could not read forwarded attachment ${att.id} (${att.filename}):`,
+          err.message
+        );
+      }
+    }
+  }
+
+  // Hydrate any disk-staged attachments from the background queue
+  const hydratedNewAttachments: SendMailAttachment[] = [];
+  for (const att of input.attachments || []) {
+    if (att.stagedPath && !att.contentBase64) {
+      const buf = await fs.readFile(att.stagedPath);
+      hydratedNewAttachments.push({
+        ...att,
+        size: buf.length,
+        contentBase64: buf.toString("base64"),
+      });
+    } else if (att.contentBase64) {
+      hydratedNewAttachments.push(att);
+    }
+  }
+
+  // Merge forwarded attachments with newly uploaded ones and validate total size
+  const attachments: SendMailAttachment[] = [
+    ...forwardedAttachments,
+    ...hydratedNewAttachments,
+  ];
+  const totalBytes = attachments.reduce(
+    (sum, a) => sum + Math.floor(((a.contentBase64?.length || 0) * 3) / 4),
+    0
+  );
+  if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+    throw new Error("Total attachment size exceeds the 25 MB limit.");
+  }
+
+  // Outlook / Microsoft 365 OAuth accounts send directly via Microsoft Graph /me/sendMail
+  if (account.provider === "OUTLOOK" && account.authType === "OAUTH2") {
+    return sendMicrosoftGraphMail(account, {
+      ...input,
+      attachments,
+    });
   }
 
   const transporter = await createSmtpTransport(account);
@@ -79,6 +181,20 @@ export async function sendMail(
     subject: input.subject || "(No Subject)",
     text: input.bodyText || "",
     html: input.bodyHtml || undefined,
+    ...(attachments.length > 0
+      ? {
+          attachments: attachments
+            .filter((att) => !!att.contentBase64)
+            .map((att) => ({
+              filename: att.filename,
+              content: Buffer.from(att.contentBase64!, "base64"),
+              contentType: att.mimeType || "application/octet-stream",
+              ...(att.isInline && att.cid
+                ? { cid: att.cid, contentDisposition: "inline" as const }
+                : {}),
+            })),
+        }
+      : {}),
   };
 
   if (inReplyTo) {
@@ -134,8 +250,15 @@ export async function sendMail(
       date: new Date(),
       isRead: true,
       isDraft: false,
+      hasAttachments: attachments.length > 0,
     },
   });
+
+  if (attachments.length > 0) {
+    await persistSentAttachments(account.id, saved.id, attachments).catch(
+      (err) => console.warn("Failed to save sent attachments to disk:", err.message)
+    );
+  }
 
   // If this was sent from a draft, delete the draft
   if (input.draftId) {

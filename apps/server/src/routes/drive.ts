@@ -8,6 +8,8 @@ import {
   getGoogleApiErrorMessage,
   GOOGLE_DRIVE_RECONNECT_MESSAGE,
 } from '../services/driveAuth.js';
+import { isMailOAuthState } from '../services/mailOAuthService.js';
+import { handleMailOAuthCallback } from './mail.js';
 
 function escapeDriveQueryValue(value: string) {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -33,7 +35,19 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
   // GET /api/google/callback - Exchange code for tokens
   fastify.get('/google/callback', async (request, reply) => {
-    const { code } = request.query as { code?: string };
+    const query = request.query as {
+      code?: string;
+      state?: string;
+      error?: string;
+      error_description?: string;
+    };
+
+    // Route Webmail Google OAuth callbacks that reuse GOOGLE_REDIRECT_URI
+    if (isMailOAuthState(query.state, 'google')) {
+      return handleMailOAuthCallback(fastify, 'google', query, reply);
+    }
+
+    const { code } = query;
 
     if (!code) {
       return reply.status(400).send({ error: 'Missing code' });

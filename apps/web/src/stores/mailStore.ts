@@ -31,6 +31,12 @@ interface MailState {
   showComposeModal: boolean;
   composeDraft: Partial<SendMailInput> | null;
   showAddAccountModal: boolean;
+  sendStatus: {
+    jobId?: string;
+    status: "SENDING" | "SENT" | "FAILED";
+    subject?: string;
+    error?: string;
+  } | null;
 
   // Actions
   fetchAccounts: () => Promise<void>;
@@ -56,6 +62,14 @@ interface MailState {
   closeCompose: () => void;
   openAddAccount: () => void;
   closeAddAccount: () => void;
+  setSendStatus: (
+    status: {
+      jobId?: string;
+      status: "SENDING" | "SENT" | "FAILED";
+      subject?: string;
+      error?: string;
+    } | null
+  ) => void;
 }
 
 export const useMailStore = create<MailState>((set, get) => ({
@@ -81,6 +95,7 @@ export const useMailStore = create<MailState>((set, get) => ({
   showComposeModal: false,
   composeDraft: null,
   showAddAccountModal: false,
+  sendStatus: null,
 
   fetchAccounts: async () => {
     set({ isLoadingAccounts: true });
@@ -335,4 +350,5 @@ export const useMailStore = create<MailState>((set, get) => ({
 
   openAddAccount: () => set({ showAddAccountModal: true }),
   closeAddAccount: () => set({ showAddAccountModal: false }),
+  setSendStatus: (sendStatus) => set({ sendStatus }),
 }));

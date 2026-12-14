@@ -35,7 +35,7 @@ import { canvasRoutes } from "./routes/canvases.js";
 import { documentRoutes } from "./routes/documents.js";
 import { avatarRoutes } from "./routes/avatar.js";
 import { todoRoutes } from "./routes/todos.js";
-import { mailRoutes } from "./routes/mail.js";
+import { mailRoutes, mailOAuthCallbackRoutes } from "./routes/mail.js";
 import { registerPushMiddleware } from "./services/pushService.js";
 import { initMailQueues } from "./services/mailQueue.js";
 
@@ -89,6 +89,7 @@ const REDIS_URL =
 
 async function bootstrap() {
   const fastify: FastifyInstance = Fastify({
+    bodyLimit: 35 * 1024 * 1024, // 35 MB to allow up to ~25 MB email attachments in base64
     logger: {
       level: process.env.NODE_ENV === "production" ? "info" : "debug",
     },
@@ -198,6 +199,7 @@ async function bootstrap() {
   await fastify.register(documentRoutes, { prefix: "/api/documents" });
   await fastify.register(avatarRoutes, { prefix: "/api/avatar" });
   await fastify.register(todoRoutes, { prefix: "/api/todos" });
+  await fastify.register(mailOAuthCallbackRoutes, { prefix: "/api/mail" });
   await fastify.register(mailRoutes, { prefix: "/api/mail" });
 
   // Start Server

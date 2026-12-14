@@ -5,6 +5,7 @@ import { prisma } from "@orbit/db";
 import { MailAccount, MailFolder } from "@prisma/client";
 import { createImapClient } from "./mailClientFactory.js";
 import { mapSpecialUse } from "./mailProviderConfig.js";
+import { syncMicrosoftGraphAccount } from "./mailGraphService.js";
 
 const BATCH_SIZE = 50;
 const INITIAL_SYNC_DAYS = 30;
@@ -32,6 +33,12 @@ export async function syncMailAccount(
 
   if (account.status === "DISABLED") {
     return { foldersSynced: 0, messagesSynced: 0 };
+  }
+
+  // Outlook / Microsoft 365 OAuth accounts use Microsoft Graph REST API
+  // (works reliably for both personal Outlook.com and M365 even when IMAP is disabled)
+  if (account.provider === "OUTLOOK" && account.authType === "OAUTH2") {
+    return syncMicrosoftGraphAccount(account, onProgress);
   }
 
   // Update status to SYNCING
@@ -217,7 +224,7 @@ export async function syncMailAccount(
       messagesSynced: totalMessagesSynced,
     };
   } catch (err: any) {
-    const errorMsg = err.message || String(err);
+    const errorMsg = err.responseText || err.message || String(err);
     await prisma.mailAccount.update({
       where: { id: accountId },
       data: {

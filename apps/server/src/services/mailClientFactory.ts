@@ -3,6 +3,7 @@ import nodemailer, { Transporter } from "nodemailer";
 import { MailAccount } from "@prisma/client";
 import { decryptCredentials } from "./mailCrypto.js";
 import { assertPublicHost } from "./mailSsrf.js";
+import { getFreshOAuthAccessToken } from "./mailOAuthService.js";
 
 export interface DecryptedCredentials {
   password?: string;
@@ -32,15 +33,15 @@ export async function createImapClient(account: MailAccount): Promise<ImapFlow> 
   // Enforce SSRF protection
   await assertPublicHost(host);
 
-  const creds = parseDecryptedCredentials(account.encryptedCredentials);
-
   let auth: any = { user: account.email };
-  if (account.authType === "OAUTH2" && creds.accessToken) {
+  if (account.authType === "OAUTH2") {
+    const accessToken = await getFreshOAuthAccessToken(account);
     auth = {
       user: account.email,
-      accessToken: creds.accessToken,
+      accessToken,
     };
   } else {
+    const creds = parseDecryptedCredentials(account.encryptedCredentials);
     auth = {
       user: account.email,
       pass: creds.password || "",
@@ -76,17 +77,16 @@ export async function createSmtpTransport(
   // Enforce SSRF protection
   await assertPublicHost(host);
 
-  const creds = parseDecryptedCredentials(account.encryptedCredentials);
-
   let auth: any;
-  if (account.authType === "OAUTH2" && creds.accessToken) {
+  if (account.authType === "OAUTH2") {
+    const accessToken = await getFreshOAuthAccessToken(account);
     auth = {
       type: "OAuth2",
       user: account.email,
-      accessToken: creds.accessToken,
-      refreshToken: creds.refreshToken,
+      accessToken,
     };
   } else {
+    const creds = parseDecryptedCredentials(account.encryptedCredentials);
     auth = {
       user: account.email,
       pass: creds.password || "",
@@ -97,6 +97,7 @@ export async function createSmtpTransport(
     host,
     port,
     secure: isSecure,
+    requireTLS: account.smtpSecurity === "STARTTLS",
     auth,
     tls: {
       rejectUnauthorized: true,

@@ -508,6 +508,7 @@ export const SOCKET_EVENTS = {
   // Webmail
   MAIL_NEW: "mail:new",
   MAIL_SYNC_STATUS: "mail:sync_status",
+  MAIL_SEND_STATUS: "mail:send_status",
   MAIL_MESSAGE_UPDATE: "mail:message_update",
   MAIL_MESSAGE_DELETE: "mail:message_delete",
 } as const;
@@ -679,6 +680,16 @@ export interface TestMailConnectionInput {
   smtpSecurity?: "SSL" | "STARTTLS" | "NONE";
 }
 
+export interface SendMailAttachment {
+  filename: string;
+  mimeType: string;
+  contentBase64?: string;
+  stagedPath?: string;
+  size: number;
+  isInline?: boolean;
+  cid?: string;
+}
+
 export interface SendMailInput {
   accountId: string;
   to: EmailAddress[] | string[];
@@ -691,5 +702,13 @@ export interface SendMailInput {
   references?: string;
   replyToMessageId?: string;
   draftId?: string;
+  attachments?: SendMailAttachment[];
+  forwardedAttachmentIds?: string[];
+  forwardedAttachments?: Array<{
+    id: string;
+    filename: string;
+    mimeType: string;
+    size: number;
+  }>;
 }
 
