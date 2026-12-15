@@ -26,6 +26,8 @@ import {
 } from '@/components/ui/icons';
 
 import { useHuddleStore } from '../../stores/huddleStore';
+import { useChatStore } from '../../stores/chatStore';
+import { useAuthStore } from '../../stores/authStore';
 import { ModernMeetingChat } from './ModernMeetingChat';
 import { CallConference } from './CallConference';
 import { useDraggable } from './useDraggable';
@@ -36,10 +38,11 @@ const widgetPosition = { current: { x: 0, y: 0 } };
 
 // Screen Share Mini-Preview for Minimized Floating Dock
 const MinimizedFloatingWidget: React.FC<{
-  channelName: string | null;
+  /** Who the call is with: the other person's name, or the channel. */
+  callTitle: string;
   toggleMinimized: () => void;
   handleLeave: () => void;
-}> = ({ channelName, toggleMinimized, handleLeave }) => {
+}> = ({ callTitle, toggleMinimized, handleLeave }) => {
   const screenTracks = useTracks([Track.Source.ScreenShare]);
   const activeScreenShare = screenTracks.find(
     (t) => t.publication?.isSubscribed && !t.publication?.isMuted
@@ -96,8 +99,8 @@ const MinimizedFloatingWidget: React.FC<{
           </div>
 
           <div className="min-w-0">
-            <span className="text-xs font-bold text-white block truncate leading-tight">
-              #{channelName}
+            <span className="text-xs font-bold text-white block truncate leading-tight" title={callTitle}>
+              {callTitle}
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
@@ -133,6 +136,7 @@ const MinimizedFloatingWidget: React.FC<{
 export const HuddleModal: React.FC = () => {
   const {
     isActive,
+    channelId,
     channelName,
     token,
     serverUrl,
@@ -140,6 +144,19 @@ export const HuddleModal: React.FC = () => {
     leaveHuddle,
     toggleMinimized,
   } = useHuddleStore();
+
+  // Who the call is with: the other person's name (display name, not username), or the channel for a channel call
+  const callChannel = useChatStore((s) => s.channels.find((c) => c.id === channelId));
+  const myId = useAuthStore((s) => s.user?.id);
+  const isDirectCall = callChannel?.type === 'DIRECT' || callChannel?.type === 'GROUP_DIRECT';
+  const callWith = isDirectCall
+    ? (callChannel?.members ?? [])
+        .filter((m) => m.userId !== myId)
+        .map((m) => m.user?.displayName || m.user?.username)
+        .filter(Boolean)
+        .join(', ')
+    : '';
+  const callTitle = isDirectCall ? callWith || 'Direct call' : `#${channelName}`;
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -275,7 +292,7 @@ export const HuddleModal: React.FC = () => {
       {/* 1. Minimized Floating Widget with Screen Share Live Preview */}
       {isMinimized && (
         <MinimizedFloatingWidget
-          channelName={channelName}
+          callTitle={callTitle}
           toggleMinimized={toggleMinimized}
           handleLeave={handleLeave}
         />
@@ -308,32 +325,23 @@ export const HuddleModal: React.FC = () => {
             title={isFullscreen ? 'Double-click header to exit Full Screen' : 'Drag to move · Double-click for Full Screen'}
             className={`${isFullscreen ? '' : 'cursor-grab active:cursor-grabbing touch-none'} h-14 sm:h-16 border-b border-white/[0.08] px-3 sm:px-8 gap-2 flex items-center justify-between bg-white/[0.02] backdrop-blur-md select-none shrink-0`}
           >
-            <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
-              <div className="relative shrink-0">
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.2)]">
-                  <PhoneCall size={19} />
-                </div>
-                <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-                </span>
+            <div className="relative shrink-0">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.2)]">
+                <PhoneCall size={19} />
               </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <h2
-                    title={`#${channelName}`}
-                    className="text-sm sm:text-base font-bold text-white tracking-tight leading-tight truncate"
-                  >
-                    #{channelName}
-                  </h2>
-                  <span className="hidden md:inline-block shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
-                    Encrypted HD
-                  </span>
-                </div>
-                <p className="hidden sm:block truncate text-xs text-slate-400 font-medium">
-                  Ultra-low latency audio, video & screen share
-                </p>
-              </div>
+              <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+              </span>
+            </div>
+            <div className="min-w-0 flex-1 ml-2.5 sm:ml-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 leading-tight">Calling</p>
+              <p
+                className="text-sm sm:text-base font-bold text-white leading-tight truncate"
+                title={callTitle}
+              >
+                {callTitle}
+              </p>
             </div>
 
             <div className="flex items-center gap-1 sm:gap-2 shrink-0">
