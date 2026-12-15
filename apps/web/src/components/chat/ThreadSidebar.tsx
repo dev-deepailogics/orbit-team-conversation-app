@@ -111,6 +111,19 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   const sidebar = useResizableSidebar(THREAD_SIDEBAR_SIZE);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(null);
   const [threadAttachments, setThreadAttachments] = useState<any[]>([]);
+  // Files attached but not sent stay with the thread they were attached in
+  const stashedAttachments = useRef(new Map<string, any[]>());
+  const attachmentsRef = useRef(threadAttachments);
+  attachmentsRef.current = threadAttachments;
+  const attachmentsThreadRef = useRef(parentMessage.id);
+  useEffect(() => {
+    const from = attachmentsThreadRef.current;
+    if (from === parentMessage.id) return;
+    stashedAttachments.current.set(from, attachmentsRef.current);
+    setThreadAttachments(stashedAttachments.current.get(parentMessage.id) ?? []);
+    stashedAttachments.current.delete(parentMessage.id);
+    attachmentsThreadRef.current = parentMessage.id;
+  }, [parentMessage.id]);
   const [isUploading, setIsUploading] = useState(false);
   const [activeEmojiMessageId, setActiveEmojiMessageId] = useState<string | null>(null);
   const [showComposerEmoji, setShowComposerEmoji] = useState(false);
@@ -337,6 +350,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   const processThreadUploadFiles = async (filesToUpload: File[], compress: boolean) => {
     const controller = new AbortController();
     uploadAbortRef.current = controller;
+    const targetThreadId = parentMessage.id;
     setIsUploading(true);
     if (compress) {
       setIsCompressing(true);
@@ -361,7 +375,12 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
           channelId: parentMessage.channelId || undefined,
           uploaderId: currentUser?.id,
         });
-        setThreadAttachments((prev) => [...prev, staged]);
+        if (attachmentsThreadRef.current === targetThreadId) {
+          setThreadAttachments((prev) => [...prev, staged]);
+        } else {
+          const kept = stashedAttachments.current.get(targetThreadId) ?? [];
+          stashedAttachments.current.set(targetThreadId, [...kept, staged]);
+        }
       }
     } catch (err) {
       if (!isUploadCancelled(err)) {

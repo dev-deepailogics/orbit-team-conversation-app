@@ -296,6 +296,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     "🚀",
   ]);
   const [attachments, setAttachments] = useState<any[]>([]);
+  // Files attached but not sent belong to the conversation they were attached in: switching away keeps them there
+  const stashedAttachments = useRef(new Map<string, any[]>());
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const attachmentsChannelRef = useRef(channel.id);
+  useEffect(() => {
+    const from = attachmentsChannelRef.current;
+    if (from === channel.id) return;
+    stashedAttachments.current.set(from, attachmentsRef.current);
+    setAttachments(stashedAttachments.current.get(channel.id) ?? []);
+    stashedAttachments.current.delete(channel.id);
+    attachmentsChannelRef.current = channel.id;
+  }, [channel.id]);
   const [isUploading, setIsUploading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showFormatting, setShowFormatting] = useState(false);
@@ -706,6 +719,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   ) => {
     const controller = new AbortController();
     uploadAbortRef.current = controller;
+    const targetChannelId = channel.id;
     setIsUploading(true);
     if (shouldCompressFiles) {
       setIsCompressing(true);
@@ -731,7 +745,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           channelId: channel.id,
           uploaderId: currentUser?.id,
         });
-        setAttachments((prev) => [...prev, staged]);
+        if (attachmentsChannelRef.current === targetChannelId) {
+          setAttachments((prev) => [...prev, staged]);
+        } else {
+          // The user moved to another conversation meanwhile: the file goes with the one it was picked in
+          const kept = stashedAttachments.current.get(targetChannelId) ?? [];
+          stashedAttachments.current.set(targetChannelId, [...kept, staged]);
+        }
       }
     } catch (err: any) {
       if (!isUploadCancelled(err)) alert(uploadErrorMessage(err));
