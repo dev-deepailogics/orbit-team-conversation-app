@@ -19,7 +19,9 @@ import {
   RefreshCw,
 } from '@/components/ui/icons';
 import { api } from '../../lib/api';
+import { downloadHref, fileHref } from '../../lib/fileUrls';
 import { formatFileSize, getFileCategory } from './FileAttachmentList';
+import { FilePreviewModal } from './FilePreviewModal';
 
 interface ChannelStorageModalProps {
   channel: Channel;
@@ -38,6 +40,7 @@ export const ChannelStorageModal: React.FC<ChannelStorageModalProps> = ({
   const [files, setFiles] = useState<Attachment[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [previewFile, setPreviewFile] = useState<Attachment | null>(null);
   const [activeTab, setActiveTab] = useState<string>('all');
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -294,14 +297,24 @@ export const ChannelStorageModal: React.FC<ChannelStorageModalProps> = ({
               return (
                 <div
                   key={file.id}
-                  className="flex items-center justify-between gap-3 pt-2 pb-2 px-2 hover:bg-[var(--theme-bg-surface)] rounded-xl transition group"
+                  role="button"
+                  tabIndex={0}
+                  title={`Preview ${file.fileName}`}
+                  onClick={() => setPreviewFile(file)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setPreviewFile(file);
+                    }
+                  }}
+                  className="flex items-center justify-between gap-3 pt-2 pb-2 px-2 hover:bg-[var(--theme-bg-surface)] rounded-xl transition group cursor-pointer"
                 >
                   {/* File Info */}
                   <div className="flex items-center gap-3 min-w-0 flex-1">
                     {isImage ? (
                       <div className="w-10 h-10 rounded-lg overflow-hidden bg-[var(--theme-bg-app)] border border-[var(--theme-border)] flex-shrink-0">
                         <img
-                          src={file.fileUrl}
+                          src={fileHref(file.fileUrl)}
                           alt={file.fileName}
                           className="w-full h-full object-cover"
                         />
@@ -334,9 +347,9 @@ export const ChannelStorageModal: React.FC<ChannelStorageModalProps> = ({
                   </div>
 
                   {/* Actions */}
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                     <a
-                      href={file.fileUrl}
+                      href={fileHref(file.fileUrl)}
                       target="_blank"
                       rel="noreferrer"
                       title="Open / View"
@@ -346,7 +359,7 @@ export const ChannelStorageModal: React.FC<ChannelStorageModalProps> = ({
                     </a>
 
                     <a
-                      href={`${file.fileUrl}${file.fileUrl.includes('?') ? '&' : '?'}download=1`}
+                      href={downloadHref(file.fileUrl)}
                       download={file.fileName}
                       title="Download file"
                       className="p-1.5 text-slack-green hover:text-[var(--theme-text)] hover:bg-slack-green/20 rounded-lg transition"
@@ -382,6 +395,8 @@ export const ChannelStorageModal: React.FC<ChannelStorageModalProps> = ({
           </button>
         </div>
       </div>
+
+      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
     </div>
   );
 };

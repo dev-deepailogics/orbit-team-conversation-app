@@ -22,9 +22,11 @@ import {
   ChevronDown,
   Check,
 } from '@/components/ui/icons';
-import { Workspace, Channel, Project, ProjectDocument, Canvas as CanvasRecord } from '@orbit/types';
+import { Attachment, Workspace, Channel, Project, ProjectDocument, Canvas as CanvasRecord } from '@orbit/types';
 import { api } from '../../lib/api';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { FilePreviewModal } from './FilePreviewModal';
+import { downloadHref } from '../../lib/fileUrls';
 import { useTimeFormat } from '../../lib/timeFormat';
 
 interface SearchMessagesDialogProps {
@@ -151,6 +153,7 @@ export const SearchMessagesDialog: React.FC<SearchMessagesDialogProps> = ({
   const searchIdRef = useRef(0); // bumped per new search so a slow older response can't overwrite a newer one
   const paramsRef = useRef<Record<string, string> | null>(null);
   const [selectedFullMessage, setSelectedFullMessage] = useState<any | null>(null);
+  const [previewFile, setPreviewFile] = useState<Attachment | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [documents, setDocuments] = useState<ProjectDocument[]>([]);
   const [canvases, setCanvases] = useState<CanvasRecord[]>([]);
@@ -193,6 +196,7 @@ export const SearchMessagesDialog: React.FC<SearchMessagesDialogProps> = ({
       setHasAttachmentOnly(false);
       setActiveType('all');
       setSelectedFullMessage(null);
+      setPreviewFile(null);
     }
   }, [isOpen, currentChannel]);
 
@@ -483,6 +487,7 @@ export const SearchMessagesDialog: React.FC<SearchMessagesDialogProps> = ({
               onClose();
             }}
             onClose={onClose}
+            onPreview={setPreviewFile}
           />
         ) : (
           <>
@@ -834,6 +839,7 @@ export const SearchMessagesDialog: React.FC<SearchMessagesDialogProps> = ({
           </>
         )}
       </div>
+      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
     </div>
   );
 };
@@ -983,7 +989,8 @@ const FullMessageView: React.FC<{
   onBack: () => void;
   onJump: () => void;
   onClose: () => void;
-}> = ({ message, onBack, onJump, onClose }) => (
+  onPreview: (file: Attachment) => void;
+}> = ({ message, onBack, onJump, onClose, onPreview }) => (
   <div className="flex flex-col h-full overflow-hidden">
     <div className="h-[72px] px-6 border-b flex items-center justify-between shrink-0" style={{ borderColor: 'var(--theme-border)' }}>
       <button
@@ -1081,7 +1088,17 @@ const FullMessageView: React.FC<{
           {message.attachments.map((att: any) => (
             <div
               key={att.id}
-              className="h-[52px] px-[14px] rounded-[10px] border flex items-center gap-3"
+              role="button"
+              tabIndex={0}
+              title={`Preview ${att.fileName}`}
+              onClick={() => onPreview(att)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onPreview(att);
+                }
+              }}
+              className="h-[52px] px-[14px] rounded-[10px] border flex items-center gap-3 cursor-pointer transition hover:bg-[var(--theme-fill-hover)]"
               style={{ backgroundColor: 'var(--theme-bg-app)', borderColor: 'var(--theme-border)' }}
             >
               <span
@@ -1099,10 +1116,9 @@ const FullMessageView: React.FC<{
                 </span>
               </span>
               <a
-                href={att.fileUrl}
-                target="_blank"
-                rel="noreferrer"
+                href={downloadHref(att.fileUrl)}
                 download={att.fileName}
+                onClick={(e) => e.stopPropagation()}
                 className="h-[30px] px-3 rounded-[15px] border flex items-center gap-1.5 text-[13px] font-medium transition hover:bg-[var(--theme-fill-hover)]"
                 style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
               >
