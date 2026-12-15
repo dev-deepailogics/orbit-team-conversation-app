@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
+import { CopyMessageButton } from "./CopyMessageButton";
 import { Channel, Message, MessageSource, UserProfile } from "@orbit/types";
 import {
   Hash,
@@ -2430,6 +2431,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                     <Forward size={14} />
                                   </button>
                                 )}
+                                {!!msg.content?.trim() && <CopyMessageButton text={msg.content} />}
                                 <button
                                   onClick={() => handleTogglePin(msg)}
                                   title={

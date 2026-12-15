@@ -1,5 +1,6 @@
 'use client';
 
+import { CopyMessageButton } from './CopyMessageButton';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Avatar } from '@/components/project/projectViewUtils';
 import { Message, UserProfile, Channel } from '@orbit/types';
@@ -682,6 +683,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
               >
                 <CornerUpLeft size={12} />
               </button>
+              {!!parentMessage.content?.trim() && <CopyMessageButton text={parentMessage.content} size={12} />}
               <button
                 onClick={() => addTodoFromMessage(parentMessage)}
                 title="Add to to-dos"
@@ -991,6 +993,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                   >
                     <ListChecks size={12} />
                   </button>
+                  {!!reply.content?.trim() && <CopyMessageButton text={reply.content} size={12} />}
                   {canEditReply && (
                     <button
                       onClick={() => {
