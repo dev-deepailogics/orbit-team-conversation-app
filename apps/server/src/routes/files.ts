@@ -7,6 +7,7 @@ import { deleteUnusedFiles } from '../services/storedFiles.js';
 import { verifyChannelAccess } from '../utils/security.js';
 import { audit } from '../services/audit.js';
 import { canReadAttachment, canReadUntrackedFile, isSharedRecordingKey, resolveRequesterId } from '../services/fileAccess.js';
+import { uploadProgressReporter } from '../services/uploadProgress.js';
 import { setStoredFileHeaders, wantsDownload } from '../services/fileResponse.js';
 
 export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -111,6 +112,7 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         mimeType,
         workspaceId,
         channelId: channelId || undefined,
+        onProgress: uploadProgressReporter(fastify, userId, (request.query as any)?.progressId, Number(request.headers['content-length']) || 0),
       });
 
       // Over the size limit, multipart cuts the stream short instead of failing: never keep a cut-off file.

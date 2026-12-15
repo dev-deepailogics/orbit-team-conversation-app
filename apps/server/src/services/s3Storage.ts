@@ -144,7 +144,7 @@ export class S3StorageDriver {
    * Stores the file in the workspace's own bucket, else the shared one; returns null when neither exists (the caller
    * then stores it on the server). Throws StorageUnavailableError when the bucket can't be used.
    */
-  async uploadFile({ stream, fileName, mimeType, workspaceId, channelId, folder }: Parameters<StorageDriver['uploadFile']>[0]) {
+  async uploadFile({ stream, fileName, mimeType, workspaceId, channelId, folder, onProgress }: Parameters<StorageDriver['uploadFile']>[0]) {
     const own = await this.buckets.ofWorkspace(workspaceId);
     if (own === 'unreadable') {
       throw new StorageUnavailableError("This workspace's MEGA S4 keys can't be read any more. Ask a workspace admin to connect it again.");
@@ -164,10 +164,12 @@ export class S3StorageDriver {
 
     try {
       // Multipart under the hood for large files; an unsent remainder is aborted on failure (no orphan parts).
-      await new Upload({
+      const upload = new Upload({
         client: s3.client,
         params: { Bucket: s3.bucket, Key: key, Body: counter, ContentType: mimeType || 'application/octet-stream' },
-      }).done();
+      });
+      if (onProgress) upload.on('httpUploadProgress', (p) => onProgress(p.loaded ?? 0));
+      await upload.done();
     } catch (err: any) {
       // A failure of the incoming file itself (too large, aborted by the browser) is the caller's to report.
       if (streamFailed || String(err?.code || '').startsWith('FST_')) throw err;

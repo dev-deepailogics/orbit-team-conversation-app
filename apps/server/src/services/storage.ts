@@ -1,6 +1,19 @@
 import path from 'path';
 import fs from 'fs';
 import { pipeline } from 'stream/promises';
+import { Readable, Transform } from 'stream';
+
+/** Passes bytes through unchanged and reports the running total. */
+function progressTap(onProgress: (loaded: number) => void) {
+  let loaded = 0;
+  return new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      loaded += chunk.length;
+      onProgress(loaded);
+      cb(null, chunk);
+    },
+  });
+}
 import { S3StorageDriver, StorageUnavailableError, isS3Key, s3Config } from './s3Storage.js';
 import { DriveStorageDriver, getWorkspaceDriveInfo, isDriveKey } from './driveStorage.js';
 import { StorageTarget, VIDEO_LIBRARY, getChannelTargets, getWorkspaceStorageInfo, uploadTarget } from './workspaceStorage.js';
@@ -16,6 +29,8 @@ export interface StorageDriver {
     channelId?: string;
     /** Folder in MEGA S4 / Google Drive; the channel's by default (s3Storage.ts uploadFolderName). */
     folder?: string;
+    /** Called with the bytes stored so far, so the uploader can see real progress (not every driver reports it). */
+    onProgress?: (loaded: number) => void;
   }): Promise<{
     fileKey: string;
     fileUrl: string;
@@ -171,9 +186,14 @@ export const storageDriver: StorageDriver = {
   providerName: 'AUTO',
   uploadFile: async (params) => {
     const target = await uploadTarget(params.workspaceId, params.channelId);
+    // MEGA reports its own progress (bytes really sent on); for the others the bytes read from the stream are counted
+    const counted =
+      params.onProgress && target !== 'mega'
+        ? { ...params, stream: (params.stream as Readable).pipe(progressTap(params.onProgress)) }
+        : params;
     const stored =
-      target === 'mega' ? await objectStorage.uploadFile(params) : target === 'drive' ? await driveStorage.uploadFile(params) : null;
-    return stored ?? local.uploadFile(params);
+      target === 'mega' ? await objectStorage.uploadFile(params) : target === 'drive' ? await driveStorage.uploadFile(counted) : null;
+    return stored ?? local.uploadFile(counted);
   },
   deleteFile: (fileKey) => driverOf(fileKey).deleteFile(fileKey),
   getFileStream: (fileKey, options) => driverOf(fileKey).getFileStream(fileKey, options),
