@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
+import { MessageMoreMenu } from "./MessageMoreMenu";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { Channel, Message, MessageSource, UserProfile } from "@orbit/types";
 import {
@@ -297,6 +298,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     "🚀",
   ]);
   const [attachments, setAttachments] = useState<any[]>([]);
+  const [moreMenuMessageId, setMoreMenuMessageId] = useState<string | null>(null);
   // Files attached but not sent belong to the conversation they were attached in: switching away keeps them there
   const stashedAttachments = useRef(new Map<string, any[]>());
   const attachmentsRef = useRef(attachments);
@@ -2380,7 +2382,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                             {/* Floating Hover Bubble Layer */}
                             {!msg.isDeleted && (
-                              <div className="absolute right-2 sm:right-4 -top-3.5 hidden group-hover:flex items-center bg-[var(--theme-bg-app)] border border-[var(--theme-border)] rounded-xl shadow-2xl px-1.5 py-1 gap-1 z-20">
+                              <div className={`absolute right-2 sm:right-4 -top-3.5 ${moreMenuMessageId === msg.id ? "flex" : "hidden group-hover:flex"} items-center bg-[var(--theme-bg-app)] border border-[var(--theme-border)] rounded-xl shadow-2xl px-1.5 py-1 gap-1 z-20`}>
                                 {/* Top 4 Quick Reaction Emojis */}
                                 <div className="flex items-center gap-0.5 pr-1 border-r border-[var(--theme-border)] mr-0.5">
                                   {topEmojis.slice(0, 4).map((em) => (
@@ -2432,60 +2434,29 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                   </button>
                                 )}
                                 {!!msg.content?.trim() && <CopyMessageButton text={msg.content} />}
-                                <button
-                                  onClick={() => handleTogglePin(msg)}
-                                  title={
-                                    msg.isPinned
-                                      ? "Unpin message"
-                                      : "Pin message to channel"
-                                  }
-                                  className={`p-1 rounded transition ${
-                                    msg.isPinned
-                                      ? "text-[#D97706]"
-                                      : "text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)]"
-                                  }`}
-                                >
-                                  <Pin size={14} />
-                                </button>
-                                {onCreateTicketFromMessage && (
-                                  <button
-                                    onClick={() =>
-                                      onCreateTicketFromMessage(msg)
-                                    }
-                                    title="Create Ticket from message"
-                                    className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
-                                  >
-                                    <CheckSquare size={14} />
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => addTodoFromMessage(msg)}
-                                  title="Add to to-dos"
-                                  className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
-                                >
-                                  <ListChecks size={14} />
-                                </button>
-                                {canEdit && (
-                                  <button
-                                    onClick={() => {
-                                      setEditingMessageId(msg.id);
-                                      setEditContent(msg.content);
-                                    }}
-                                    title="Edit message"
-                                    className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
-                                  >
-                                    <Pencil size={14} />
-                                  </button>
-                                )}
-                                {canDelete && (
-                                  <button
-                                    onClick={() => setDeleteConfirmMessage(msg)}
-                                    title="Delete message"
-                                    className="p-1 text-[#DC2626] hover:bg-[color-mix(in_srgb,#DC2626_12%,transparent)] rounded transition"
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
-                                )}
+                                <MessageMoreMenu
+                                  open={moreMenuMessageId === msg.id}
+                                  onOpenChange={(o) => setMoreMenuMessageId(o ? msg.id : null)}
+                                  items={[
+                                    {
+                                      key: "pin",
+                                      label: msg.isPinned ? "Unpin message" : "Pin message to channel",
+                                      Icon: Pin,
+                                      active: msg.isPinned,
+                                      onClick: () => handleTogglePin(msg),
+                                    },
+                                    ...(onCreateTicketFromMessage
+                                      ? [{ key: "ticket", label: "Create ticket from message", Icon: CheckSquare, onClick: () => onCreateTicketFromMessage(msg) }]
+                                      : []),
+                                    { key: "todo", label: "Add to to-dos", Icon: ListChecks, onClick: () => addTodoFromMessage(msg) },
+                                    ...(canEdit
+                                      ? [{ key: "edit", label: "Edit message", Icon: Pencil, onClick: () => { setEditingMessageId(msg.id); setEditContent(msg.content); } }]
+                                      : []),
+                                    ...(canDelete
+                                      ? [{ key: "delete", label: "Delete message", Icon: Trash2, danger: true, onClick: () => setDeleteConfirmMessage(msg) }]
+                                      : []),
+                                  ]}
+                                />
                               </div>
                             )}
 
