@@ -164,6 +164,34 @@ async function uploadChunked(file: File, opts: UploadOptions): Promise<UploadedF
   }
 }
 
+/** A file picked in a composer but not uploaded yet: it only goes to storage when the message is actually sent. */
+export type StagedLocalFile = UploadedFile & { localFile?: File };
+
+export const isLocalFile = (a: unknown): a is StagedLocalFile & { localFile: File } =>
+  typeof File !== 'undefined' && !!a && (a as StagedLocalFile).localFile instanceof File;
+
+/** Holds a picked file in the browser only (nothing is sent to the server). `fileUrl` is a local preview URL. */
+export function stageLocalFile(file: File, opts: { workspaceId?: string; channelId?: string; uploaderId?: string }): StagedLocalFile {
+  return {
+    workspaceId: opts.workspaceId ?? '',
+    channelId: opts.channelId,
+    uploaderId: opts.uploaderId ?? '',
+    fileName: file.name,
+    fileKey: '',
+    fileUrl: URL.createObjectURL(file),
+    fileType: file.type || 'application/octet-stream',
+    fileSize: file.size,
+    storageProvider: 'local',
+    localFile: file,
+  };
+}
+
+/** Frees the preview URL of a local file that was removed or sent. */
+export function releaseLocalFile(a: unknown) {
+  const url = (a as StagedLocalFile | null | undefined)?.fileUrl;
+  if (isLocalFile(a) && url?.startsWith('blob:')) URL.revokeObjectURL(url);
+}
+
 /**
  * Uploads one file to Orbit's storage. Small files go in one request, large ones (up to 500 MB) in chunks.
  * Throws UploadCancelledError when `signal` is aborted; check the file with validateUploadFile() first.

@@ -109,7 +109,7 @@ interface ChatState {
   bumpActivity: (channelId: string, at: number) => void;
   removeAttachment: (fileId: string) => void;
   addPending: (pending: PendingMessage) => void;
-  updatePending: (clientId: string, patch: Partial<Pick<PendingMessage, 'status' | 'error'>>) => void;
+  updatePending: (clientId: string, patch: Partial<Pick<PendingMessage, 'status' | 'error' | 'attachments'>>) => void;
   removePending: (clientId: string) => void;
   reset: () => void;
 }

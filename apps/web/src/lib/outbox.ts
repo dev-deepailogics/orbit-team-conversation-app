@@ -1,6 +1,7 @@
 import type { Message } from '@orbit/types';
 import { api } from './api';
 import { discardStagedUpload } from './stagedUploads';
+import { isLocalFile, releaseLocalFile, uploadFile } from './fileUpload';
 import { loadOutbox, saveOutbox } from './drafts';
 import { useChatStore, type PendingMessage } from '../stores/chatStore';
 
@@ -39,11 +40,25 @@ async function deliver(pending: PendingMessage) {
     ? `/api/messages/${pending.parentMessageId}/replies`
     : `/api/channels/${pending.channelId}/messages`;
   try {
+    // Files picked in the composer are only uploaded now that the message is really being sent. Each one that is done
+    // replaces its local entry in the pending message, so a retry doesn't upload it twice.
+    let attachments = pending.attachments;
+    for (let i = 0; i < attachments.length; i++) {
+      const local = attachments[i] as unknown;
+      if (!isLocalFile(local)) continue;
+      const uploaded = await uploadFile(local.localFile, {
+        workspaceId: local.workspaceId || undefined,
+        channelId: pending.channelId,
+      });
+      releaseLocalFile(local);
+      attachments = attachments.map((a, j) => (j === i ? (uploaded as any) : a));
+      useChatStore.getState().updatePending(pending.clientId, { attachments });
+    }
     const res = await api.post<Message>(
       url,
       {
         content: pending.content,
-        attachments: pending.attachments,
+        attachments,
         quotedMessageId: pending.quotedMessage?.id,
         clientId: pending.clientId,
       },
@@ -89,9 +104,12 @@ export function restoreOutbox(userId: string) {
   const known = new Set(store.pendingMessages.map((p) => p.clientId));
   for (const saved of loadOutbox<PendingMessage>(userId)) {
     if (!saved?.clientId || !saved.channelId || known.has(saved.clientId)) continue;
+    // Files that were never uploaded lived only in the closed page's memory: they can't come back
+    const attachments = (saved.attachments ?? []).filter((a) => !!a.fileKey);
+    if (!saved.content?.trim() && attachments.length === 0) continue;
     store.addPending({
       ...saved,
-      attachments: saved.attachments ?? [],
+      attachments,
       status: 'failed',
       error: saved.status === 'sending' ? 'Interrupted' : saved.error,
     });
@@ -127,5 +145,8 @@ export function discardMessage(clientId: string) {
   const pending = findPending(clientId);
   if (!pending || pending.status !== 'failed') return;
   useChatStore.getState().removePending(clientId);
-  pending.attachments.forEach(discardStagedUpload);
+  pending.attachments.forEach((a) => {
+    releaseLocalFile(a);
+    discardStagedUpload(a);
+  });
 }

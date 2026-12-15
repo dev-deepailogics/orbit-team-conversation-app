@@ -73,7 +73,7 @@ import { ChannelStorageModal } from "./ChannelStorageModal";
 import { ChannelDetailsModal } from "../channel/ChannelDetailsModal";
 import { CompressFileConfirmModal } from "./CompressFileConfirmModal";
 import { compressFile, shouldCompress } from "../../lib/compression";
-import { isUploadCancelled, partitionUploadable, uploadErrorMessage, uploadFile } from "../../lib/fileUpload";
+import { isUploadCancelled, partitionUploadable, releaseLocalFile, stageLocalFile, uploadErrorMessage } from "../../lib/fileUpload";
 import { PinnedMessagesModal } from "./PinnedMessagesModal";
 import { AnonymousPersonaModal } from "../channel/AnonymousPersonaModal";
 import { UserHoverCard } from "./UserHoverCard";
@@ -725,16 +725,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         }
         if (controller.signal.aborted) break;
         setShowCompressModal(false);
-        setUploadProgress({ name: file.name, percent: 0, index: i, total: filesToUpload.length });
-
-        const uploaded = await uploadFile(file, {
+        // Only held in the browser for now: the file is uploaded to storage when the message is sent
+        const staged = stageLocalFile(file, {
           workspaceId: channel.workspaceId,
           channelId: channel.id,
-          signal: controller.signal,
-          onProgress: (percent) =>
-            setUploadProgress((p) => (p ? { ...p, percent } : p)),
+          uploaderId: currentUser?.id,
         });
-        setAttachments((prev) => [...prev, uploaded]);
+        setAttachments((prev) => [...prev, staged]);
       }
     } catch (err: any) {
       if (!isUploadCancelled(err)) alert(uploadErrorMessage(err));
@@ -2650,7 +2647,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                               <div className="w-4 h-4 rounded overflow-hidden bg-[var(--theme-bg-app)]">
                                 <img
                                   src={
-                                    att.fileUrl?.startsWith("http")
+                                    att.fileUrl?.startsWith("http") || att.fileUrl?.startsWith("blob:")
                                       ? att.fileUrl
                                       : `${(process.env.NEXT_PUBLIC_SERVER_URL || "http://localhost:4000").replace(/\/$/, "")}${att.fileUrl?.startsWith("/") ? "" : "/"}${att.fileUrl}`
                                   }
@@ -2676,6 +2673,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                releaseLocalFile(att);
                                 discardStagedUpload(att);
                                 setAttachments(
                                   attachments.filter((_, i) => i !== idx),

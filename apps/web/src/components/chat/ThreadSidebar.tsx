@@ -20,7 +20,7 @@ import { RichTextEditor, RichTextEditorRef } from './RichTextEditor';
 import { FileAttachmentList, formatFileSize, getFileCategory } from './FileAttachmentList';
 import { CompressFileConfirmModal } from './CompressFileConfirmModal';
 import { compressFile, shouldCompress } from '../../lib/compression';
-import { isUploadCancelled, partitionUploadable, uploadErrorMessage, uploadFile } from '../../lib/fileUpload';
+import { isUploadCancelled, partitionUploadable, releaseLocalFile, stageLocalFile, uploadErrorMessage } from '../../lib/fileUpload';
 import { useTimeFormat, formatMessageTime } from '../../lib/timeFormat';
 import { MessageChangeNote } from './MessageChangeNote';
 import { MessageRowsSkeleton } from './MessageRowsSkeleton';
@@ -355,15 +355,13 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
         }
         if (controller.signal.aborted) break;
         setShowCompressModal(false);
-        setUploadPercent(0);
-
-        const uploaded = await uploadFile(file, {
+        // Only held in the browser for now: the file is uploaded to storage when the reply is sent
+        const staged = stageLocalFile(file, {
           workspaceId: currentWorkspace?.id,
           channelId: parentMessage.channelId || undefined,
-          signal: controller.signal,
-          onProgress: setUploadPercent,
+          uploaderId: currentUser?.id,
         });
-        setThreadAttachments((prev) => [...prev, uploaded]);
+        setThreadAttachments((prev) => [...prev, staged]);
       }
     } catch (err) {
       if (!isUploadCancelled(err)) {
@@ -1101,6 +1099,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      releaseLocalFile(file);
                       discardStagedUpload(file);
                       setThreadAttachments((prev) => prev.filter((_, i) => i !== idx));
                     }}
