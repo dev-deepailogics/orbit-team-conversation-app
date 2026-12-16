@@ -1,6 +1,8 @@
+import { create } from 'zustand';
 import type { Message } from '@orbit/types';
 import { api } from './api';
 import { discardStagedUpload } from './stagedUploads';
+import { isLocalFile, releaseLocalFile, uploadFile } from './fileUpload';
 import { loadOutbox, saveOutbox } from './drafts';
 import { useChatStore, type PendingMessage } from '../stores/chatStore';
 
@@ -22,6 +24,20 @@ export interface OutgoingMessage {
   quotedMessage?: Message | null;
 }
 
+/**
+ * Upload progress (0-100) of the files of messages being sent, by message clientId then position in its attachments.
+ * Kept apart from the message so a progress tick doesn't re-save the outbox.
+ */
+export const useUploadProgress = create<{ byClient: Record<string, Record<number, number>> }>(() => ({ byClient: {} }));
+const setProgress = (clientId: string, index: number, percent: number) =>
+  useUploadProgress.setState((s) => ({ byClient: { ...s.byClient, [clientId]: { ...s.byClient[clientId], [index]: percent } } }));
+const clearProgress = (clientId: string) =>
+  useUploadProgress.setState((s) => {
+    if (!(clientId in s.byClient)) return s;
+    const { [clientId]: _gone, ...rest } = s.byClient;
+    return { byClient: rest };
+  });
+
 // One queue per conversation (channel, or thread), so messages sent in quick succession arrive in the order written.
 const queues = new Map<string, Promise<void>>();
 
@@ -39,11 +55,28 @@ async function deliver(pending: PendingMessage) {
     ? `/api/messages/${pending.parentMessageId}/replies`
     : `/api/channels/${pending.channelId}/messages`;
   try {
+    // Files picked in the composer are only uploaded now that the message is really being sent. Each one that is done
+    // replaces its local entry in the pending message, so a retry doesn't upload it twice.
+    let attachments = pending.attachments;
+    clearProgress(pending.clientId);
+    for (let i = 0; i < attachments.length; i++) {
+      const local = attachments[i] as unknown;
+      if (!isLocalFile(local)) continue;
+      setProgress(pending.clientId, i, 0);
+      const uploaded = await uploadFile(local.localFile, {
+        workspaceId: local.workspaceId || undefined,
+        channelId: pending.channelId,
+        onProgress: (percent) => setProgress(pending.clientId, i, percent),
+      });
+      releaseLocalFile(local);
+      attachments = attachments.map((a, j) => (j === i ? (uploaded as any) : a));
+      useChatStore.getState().updatePending(pending.clientId, { attachments });
+    }
     const res = await api.post<Message>(
       url,
       {
         content: pending.content,
-        attachments: pending.attachments,
+        attachments,
         quotedMessageId: pending.quotedMessage?.id,
         clientId: pending.clientId,
       },
@@ -55,7 +88,9 @@ async function deliver(pending: PendingMessage) {
     else store.addMessage(message);
     // Also when the message wasn't added here (its conversation isn't open): it is no longer pending either way
     store.removePending(pending.clientId);
+    clearProgress(pending.clientId);
   } catch (err: any) {
+    clearProgress(pending.clientId);
     const error =
       err?.response?.data?.error || (err?.code === 'ECONNABORTED' ? 'Timed out' : !err?.response ? 'No connection' : 'Not sent');
     useChatStore.getState().updatePending(pending.clientId, { status: 'failed', error });
@@ -89,9 +124,12 @@ export function restoreOutbox(userId: string) {
   const known = new Set(store.pendingMessages.map((p) => p.clientId));
   for (const saved of loadOutbox<PendingMessage>(userId)) {
     if (!saved?.clientId || !saved.channelId || known.has(saved.clientId)) continue;
+    // Files that were never uploaded lived only in the closed page's memory: they can't come back
+    const attachments = (saved.attachments ?? []).filter((a) => !!a.fileKey);
+    if (!saved.content?.trim() && attachments.length === 0) continue;
     store.addPending({
       ...saved,
-      attachments: saved.attachments ?? [],
+      attachments,
       status: 'failed',
       error: saved.status === 'sending' ? 'Interrupted' : saved.error,
     });
@@ -127,5 +165,8 @@ export function discardMessage(clientId: string) {
   const pending = findPending(clientId);
   if (!pending || pending.status !== 'failed') return;
   useChatStore.getState().removePending(clientId);
-  pending.attachments.forEach(discardStagedUpload);
+  pending.attachments.forEach((a) => {
+    releaseLocalFile(a);
+    discardStagedUpload(a);
+  });
 }

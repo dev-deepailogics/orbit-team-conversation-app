@@ -1,7 +1,7 @@
 import React from 'react';
 import { Loader2, Paperclip, RotateCcw, Trash2, AlertTriangle } from '@/components/ui/icons';
 import type { PendingMessage } from '../../stores/chatStore';
-import { discardMessage, retryMessage } from '../../lib/outbox';
+import { discardMessage, retryMessage, useUploadProgress } from '../../lib/outbox';
 import { Avatar } from '../project/projectViewUtils';
 import { DANGER } from '../channel/modalKit';
 import { AnonAvatar } from './AnonAvatar';
@@ -28,6 +28,19 @@ export const PendingMessageRow: React.FC<PendingMessageRowProps> = ({
   currentUsername,
 }) => {
   const failed = pending.status === 'failed';
+  const progress = useUploadProgress((s) => s.byClient[pending.clientId]);
+  // Overall percentage of the files still going up (by size), shown next to "Sending…"
+  let overall: number | null = null;
+  if (progress && !failed) {
+    let total = 0;
+    let done = 0;
+    pending.attachments.forEach((a, i) => {
+      const size = Math.max(a.fileSize || 0, 1);
+      total += size;
+      done += size * ((progress[i] ?? (a.fileKey ? 100 : 0)) / 100);
+    });
+    overall = total ? Math.min(100, Math.round((done / total) * 100)) : null;
+  }
   return (
     <div
       className="flex gap-3 py-1"
@@ -53,7 +66,7 @@ export const PendingMessageRow: React.FC<PendingMessageRowProps> = ({
           ) : (
             <span className="text-xs flex items-center gap-1" style={{ color: 'var(--theme-text-muted)' }}>
               <Loader2 size={12} className="animate-spin" />
-              Sending…
+              Sending…{overall !== null && ` ${overall}%`}
             </span>
           )}
         </div>
@@ -75,16 +88,30 @@ export const PendingMessageRow: React.FC<PendingMessageRowProps> = ({
 
         {pending.attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {pending.attachments.map((a) => (
-              <span
-                key={a.id || a.fileUrl}
-                className="h-7 max-w-[240px] px-2 rounded-md border flex items-center gap-1.5 text-xs"
-                style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
-              >
-                <Paperclip size={12} className="shrink-0" />
-                <span className="truncate">{a.fileName}</span>
-              </span>
-            ))}
+            {pending.attachments.map((a, i) => {
+              const percent = !failed && progress ? progress[i] : undefined;
+              return (
+                <span
+                  key={a.id || a.fileUrl}
+                  className="relative overflow-hidden h-7 max-w-[260px] px-2 rounded-md border flex items-center gap-1.5 text-xs"
+                  style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
+                >
+                  <Paperclip size={12} className="shrink-0" />
+                  <span className="truncate">{a.fileName}</span>
+                  {percent !== undefined && percent < 100 && (
+                    <span className="tabular-nums shrink-0 font-semibold" style={{ color: 'var(--theme-primary)' }}>
+                      {percent}%
+                    </span>
+                  )}
+                  {percent !== undefined && (
+                    <span
+                      className="absolute left-0 bottom-0 h-[2px] transition-[width] duration-200"
+                      style={{ width: `${percent}%`, background: 'var(--theme-primary)' }}
+                    />
+                  )}
+                </span>
+              );
+            })}
           </div>
         )}
 

@@ -1,4 +1,5 @@
 import { FastifyInstance, FastifyPluginAsync, FastifyReply } from 'fastify';
+import { uploadProgressReporter } from '../services/uploadProgress.js';
 import { prisma } from '@orbit/db';
 import { UPLOAD_LIMITS, uploadRejectionReason } from '@orbit/types';
 import { randomUUID } from 'crypto';
@@ -258,6 +259,7 @@ export const chunkedUploadRoutes: FastifyPluginAsync = async (fastify: FastifyIn
         mimeType: s.mimeType,
         workspaceId: s.workspaceId,
         channelId: s.channelId || undefined,
+        onProgress: uploadProgressReporter(fastify, userId, (request.query as any)?.progressId, s.fileSize),
       });
       if (stored.fileSize !== s.fileSize) {
         await storageDriver.deleteFile(stored.fileKey);
@@ -276,7 +278,21 @@ export const chunkedUploadRoutes: FastifyPluginAsync = async (fastify: FastifyIn
       where: { id: userId },
       select: { id: true, username: true, displayName: true, avatarUrl: true },
     });
-    // Same staged-file payload as POST /api/files/upload: the row is created when the message is sent.
+    // Same as POST /api/files/upload: the staged file is recorded now, owned by the uploader, so the message that
+    // attaches it can be checked (prepareAttachments only accepts files its sender uploaded).
+    await prisma.attachment.create({
+      data: {
+        workspaceId: s.workspaceId,
+        channelId: s.channelId || undefined,
+        uploaderId: userId,
+        fileName: s.fileName,
+        fileKey: stored.fileKey,
+        fileUrl: stored.fileUrl,
+        fileType: s.mimeType,
+        fileSize: stored.fileSize,
+        storageProvider: stored.storageProvider,
+      },
+    });
     return reply.status(200).send({
       workspaceId: s.workspaceId,
       channelId: s.channelId || undefined,
