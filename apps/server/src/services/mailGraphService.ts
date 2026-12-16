@@ -5,9 +5,14 @@ import { MailAccount, MailFolder } from "@prisma/client";
 import { MailFolderSpecialUse, SendMailInput } from "@orbit/types";
 import { getFreshOAuthAccessToken } from "./mailOAuthService.js";
 import { persistSentAttachments } from "./mailSendService.js";
+import {
+  getAccountSyncCutoffDate,
+  pruneMessagesBeforeCutoff,
+} from "./mailRetention.js";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
-const MAX_MESSAGES_PER_FOLDER = 50;
+const GRAPH_PAGE_SIZE = 100;
+const MAX_GRAPH_PAGES_PER_FOLDER = 20; // Safety cap (up to 2,000 messages/folder within the window)
 
 async function syncGraphMessageAttachments(
   accessToken: string,
@@ -107,7 +112,11 @@ async function graphFetch(
   path: string,
   init?: RequestInit
 ): Promise<any> {
-  const res = await fetch(`${GRAPH_BASE}${path}`, {
+  const url =
+    path.startsWith("http://") || path.startsWith("https://")
+      ? path
+      : `${GRAPH_BASE}${path}`;
+  const res = await fetch(url, {
     ...init,
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -231,7 +240,20 @@ export async function syncMicrosoftGraphAccount(
         (order[b.dbFolder.specialUse] ?? 9)
     );
 
-    // 2. Sync Messages per Folder
+    // 2. Sync Messages per Folder (last 3 months + all future mails)
+    const cutoffDate = getAccountSyncCutoffDate(account);
+    let syncSinceDate = cutoffDate;
+    if (account.lastSyncedAt) {
+      // On incremental syncs, look back 24h from lastSyncedAt to catch flag/read updates + all new mails
+      const incrementalSince = new Date(
+        new Date(account.lastSyncedAt).getTime() - 24 * 60 * 60 * 1000
+      );
+      if (incrementalSince > cutoffDate) {
+        syncSinceDate = incrementalSince;
+      }
+    }
+    const syncSinceIso = syncSinceDate.toISOString();
+
     const selectFields = [
       "id",
       "internetMessageId",
@@ -253,94 +275,109 @@ export async function syncMicrosoftGraphAccount(
     for (const { graphId, dbFolder } of folderPairs) {
       onProgress?.({ status: `Syncing ${dbFolder.name}...` });
       try {
-        const msgRes = await graphFetch(
-          accessToken,
-          `/me/mailFolders/${encodeURIComponent(graphId)}/messages?$top=${MAX_MESSAGES_PER_FOLDER}&$orderby=receivedDateTime desc&$select=${selectFields}`
-        );
-        const messages: any[] = Array.isArray(msgRes?.value)
-          ? msgRes.value
-          : [];
+        let nextUrl: string | null =
+          `/me/mailFolders/${encodeURIComponent(graphId)}/messages` +
+          `?$filter=${encodeURIComponent(`receivedDateTime ge ${syncSinceIso}`)}` +
+          `&$top=${GRAPH_PAGE_SIZE}&$orderby=receivedDateTime desc&$select=${selectFields}`;
+        let pageCount = 0;
 
-        for (const msg of messages) {
-          const messageId: string =
-            msg.internetMessageId || `<graph-${msg.id}@outlook.local>`;
-          const from = formatGraphAddress(msg.from?.emailAddress);
-          const to = formatGraphRecipients(msg.toRecipients);
-          const cc = formatGraphRecipients(msg.ccRecipients);
-          const bcc = formatGraphRecipients(msg.bccRecipients);
+        while (nextUrl && pageCount < MAX_GRAPH_PAGES_PER_FOLDER) {
+          pageCount++;
+          const msgRes = await graphFetch(accessToken, nextUrl);
+          const messages: any[] = Array.isArray(msgRes?.value)
+            ? msgRes.value
+            : [];
 
-          const isHtml =
-            String(msg.body?.contentType || "").toLowerCase() === "html";
-          const rawBody: string = msg.body?.content || "";
-          const bodyHtml = isHtml ? rawBody : "";
-          const bodyText = isHtml
-            ? stripHtmlTags(rawBody) || msg.bodyPreview || ""
-            : rawBody || msg.bodyPreview || "";
-          const snippet = (msg.bodyPreview || bodyText || "").slice(0, 220);
+          for (const msg of messages) {
+            const messageId: string =
+              msg.internetMessageId || `<graph-${msg.id}@outlook.local>`;
+            const from = formatGraphAddress(msg.from?.emailAddress);
+            const to = formatGraphRecipients(msg.toRecipients);
+            const cc = formatGraphRecipients(msg.ccRecipients);
+            const bcc = formatGraphRecipients(msg.bccRecipients);
 
-          const date = msg.receivedDateTime
-            ? new Date(msg.receivedDateTime)
-            : new Date();
-          const isRead = Boolean(msg.isRead);
-          const isStarred = msg.flag?.flagStatus === "flagged";
-          const isDraft = Boolean(msg.isDraft) || dbFolder.specialUse === "DRAFTS";
-          const hasAttachments = Boolean(msg.hasAttachments);
+            const isHtml =
+              String(msg.body?.contentType || "").toLowerCase() === "html";
+            const rawBody: string = msg.body?.content || "";
+            const bodyHtml = isHtml ? rawBody : "";
+            const bodyText = isHtml
+              ? stripHtmlTags(rawBody) || msg.bodyPreview || ""
+              : rawBody || msg.bodyPreview || "";
+            const snippet = (msg.bodyPreview || bodyText || "").slice(0, 220);
 
-          const savedMsg = await prisma.mailMessage.upsert({
-            where: {
-              accountId_folderId_messageId: {
+            const date = msg.receivedDateTime
+              ? new Date(msg.receivedDateTime)
+              : new Date();
+            if (date < cutoffDate) {
+              continue;
+            }
+            const isRead = Boolean(msg.isRead);
+            const isStarred = msg.flag?.flagStatus === "flagged";
+            const isDraft =
+              Boolean(msg.isDraft) || dbFolder.specialUse === "DRAFTS";
+            const hasAttachments = Boolean(msg.hasAttachments);
+
+            const savedMsg = await prisma.mailMessage.upsert({
+              where: {
+                accountId_folderId_messageId: {
+                  accountId,
+                  folderId: dbFolder.id,
+                  messageId,
+                },
+              },
+              update: {
+                isRead,
+                isStarred,
+                isDraft,
+                subject: msg.subject || "(No Subject)",
+                snippet,
+                bodyHtml: bodyHtml || undefined,
+                bodyText: bodyText || undefined,
+                hasAttachments,
+              },
+              create: {
                 accountId,
                 folderId: dbFolder.id,
                 messageId,
+                threadId: msg.conversationId || messageId,
+                from,
+                to,
+                cc,
+                bcc,
+                subject: msg.subject || "(No Subject)",
+                snippet,
+                bodyText,
+                bodyHtml,
+                date,
+                isRead,
+                isStarred,
+                isDraft,
+                hasAttachments,
+                rawHeaders: { graphId: msg.id },
               },
-            },
-            update: {
-              isRead,
-              isStarred,
-              isDraft,
-              subject: msg.subject || "(No Subject)",
-              snippet,
-              bodyHtml: bodyHtml || undefined,
-              bodyText: bodyText || undefined,
-              hasAttachments,
-            },
-            create: {
-              accountId,
-              folderId: dbFolder.id,
-              messageId,
-              threadId: msg.conversationId || messageId,
-              from,
-              to,
-              cc,
-              bcc,
-              subject: msg.subject || "(No Subject)",
-              snippet,
-              bodyText,
-              bodyHtml,
-              date,
-              isRead,
-              isStarred,
-              isDraft,
-              hasAttachments,
-              rawHeaders: { graphId: msg.id },
-            },
-          });
-
-          if (hasAttachments && msg.id) {
-            await syncGraphMessageAttachments(
-              accessToken,
-              accountId,
-              savedMsg.id,
-              msg.id
-            ).catch((attErr: any) => {
-              console.warn(
-                `[MailGraph] Could not sync attachments for ${savedMsg.id}:`,
-                attErr.message
-              );
             });
+
+            if (hasAttachments && msg.id) {
+              await syncGraphMessageAttachments(
+                accessToken,
+                accountId,
+                savedMsg.id,
+                msg.id
+              ).catch((attErr: any) => {
+                console.warn(
+                  `[MailGraph] Could not sync attachments for ${savedMsg.id}:`,
+                  attErr.message
+                );
+              });
+            }
+
+            totalMessagesSynced++;
           }
 
-          totalMessagesSynced++;
+          nextUrl =
+            typeof msgRes?.["@odata.nextLink"] === "string"
+              ? msgRes["@odata.nextLink"]
+              : null;
         }
       } catch (folderErr: any) {
         console.warn(
@@ -349,6 +386,14 @@ export async function syncMicrosoftGraphAccount(
         );
       }
     }
+
+    // Prune any previously stored messages older than the 3-month cutoff
+    await pruneMessagesBeforeCutoff(accountId, cutoffDate).catch((pruneErr: any) => {
+      console.warn(
+        `[MailGraph] Could not prune old messages for ${account.email}:`,
+        pruneErr?.message || pruneErr
+      );
+    });
 
     await prisma.mailAccount.update({
       where: { id: accountId },

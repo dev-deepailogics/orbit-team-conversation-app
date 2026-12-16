@@ -6,9 +6,12 @@ import { MailAccount, MailFolder } from "@prisma/client";
 import { createImapClient } from "./mailClientFactory.js";
 import { mapSpecialUse } from "./mailProviderConfig.js";
 import { syncMicrosoftGraphAccount } from "./mailGraphService.js";
+import {
+  getAccountSyncCutoffDate,
+  pruneMessagesBeforeCutoff,
+} from "./mailRetention.js";
 
 const BATCH_SIZE = 50;
-const INITIAL_SYNC_DAYS = 30;
 
 function getMailUploadsDir(accountId: string, messageId: string): string {
   const baseUploads =
@@ -52,6 +55,7 @@ export async function syncMailAccount(
 
   let totalMessagesSynced = 0;
   let foldersSyncedCount = 0;
+  const cutoffDate = getAccountSyncCutoffDate(account);
 
   try {
     await client.connect();
@@ -131,47 +135,82 @@ export async function syncMailAccount(
             lastUid = 0;
           }
 
-          // Determine message search criteria
-          let range: string;
+          // Determine which UIDs to fetch:
+          // - Initial sync (lastUid === 0): IMAP UID SEARCH SINCE cutoffDate (last 3 months + future)
+          // - Incremental sync (lastUid > 0): fetch only newly arrived UIDs (lastUid + 1:*)
+          let highestSeenUid = lastUid;
+          const uidNextNum = status.uidNext ? Number(status.uidNext) : 0;
+          const uidBatches: Array<string | number[]> = [];
+
           if (lastUid > 0) {
-            // Incremental sync
-            range = `${lastUid + 1}:*`;
+            // Skip if mailbox has no newer UIDs than what we already synced
+            if (uidNextNum > 0 && lastUid + 1 >= uidNextNum) {
+              continue;
+            }
+            uidBatches.push(`${lastUid + 1}:*`);
           } else {
-            // Initial sync: fetch last INITIAL_SYNC_DAYS days
-            const sinceDate = new Date();
-            sinceDate.setDate(sinceDate.getDate() - INITIAL_SYNC_DAYS);
-            range = "1:*";
+            const matchedUids = await client.search(
+              { since: cutoffDate },
+              { uid: true }
+            );
+            const uids = Array.isArray(matchedUids)
+              ? matchedUids.filter((u) => u > 0).sort((a, b) => a - b)
+              : [];
+
+            if (uids.length === 0) {
+              // No messages in the last 3 months — advance lastUid past existing old messages
+              // so future incremental syncs only fetch newly arriving messages.
+              highestSeenUid = uidNextNum > 1 ? uidNextNum - 1 : 0;
+              await prisma.mailFolder.update({
+                where: { id: folder.id },
+                data: {
+                  uidValidity: currentValidity,
+                  lastUid: highestSeenUid,
+                },
+              });
+              continue;
+            }
+
+            for (let i = 0; i < uids.length; i += BATCH_SIZE) {
+              uidBatches.push(uids.slice(i, i + BATCH_SIZE));
+            }
           }
 
-          let highestSeenUid = lastUid;
           const messagesToProcess: any[] = [];
 
-          const fetchMessages = client.fetch(
-            range,
-            {
-              uid: true,
-              flags: true,
-              envelope: true,
-              internalDate: true,
-              source: true,
-            },
-            { uid: lastUid > 0 }
-          );
+          for (const batchRange of uidBatches) {
+            const fetchMessages = client.fetch(
+              batchRange,
+              {
+                uid: true,
+                flags: true,
+                envelope: true,
+                internalDate: true,
+                source: true,
+              },
+              { uid: true }
+            );
 
-          for await (const msg of fetchMessages) {
-            if (msg.uid > highestSeenUid) {
-              highestSeenUid = msg.uid;
-            }
-            messagesToProcess.push(msg);
+            for await (const msg of fetchMessages) {
+              if (msg.uid > highestSeenUid) {
+                highestSeenUid = msg.uid;
+              }
+              // Guard against RFC 3501 quirk where UID FETCH <n>:* returns the last message even if uid < n
+              if (lastUid > 0 && msg.uid <= lastUid) {
+                continue;
+              }
+              messagesToProcess.push(msg);
 
-            // Process in batches of BATCH_SIZE
-            if (messagesToProcess.length >= BATCH_SIZE) {
-              const count = await processBatch(
-                account,
-                folder,
-                messagesToProcess.splice(0, BATCH_SIZE)
-              );
-              totalMessagesSynced += count;
+              // Process in batches of BATCH_SIZE
+              if (messagesToProcess.length >= BATCH_SIZE) {
+                const count = await processBatch(
+                  account,
+                  folder,
+                  messagesToProcess.splice(0, BATCH_SIZE),
+                  cutoffDate
+                );
+                totalMessagesSynced += count;
+              }
             }
           }
 
@@ -180,9 +219,15 @@ export async function syncMailAccount(
             const count = await processBatch(
               account,
               folder,
-              messagesToProcess.splice(0, messagesToProcess.length)
+              messagesToProcess.splice(0, messagesToProcess.length),
+              cutoffDate
             );
             totalMessagesSynced += count;
+          }
+
+          // Advance highestSeenUid to at least uidNext - 1 on initial sync so older messages are never re-scanned
+          if (lastUid === 0 && uidNextNum > 1 && highestSeenUid < uidNextNum - 1) {
+            highestSeenUid = uidNextNum - 1;
           }
 
           // Update folder with current UID validity and highest seen UID
@@ -204,6 +249,14 @@ export async function syncMailAccount(
         );
       }
     }
+
+    // Prune any previously synced messages older than the 3-month cutoff
+    await pruneMessagesBeforeCutoff(accountId, cutoffDate).catch((pruneErr: any) => {
+      console.warn(
+        `Could not prune old messages for ${account.email}:`,
+        pruneErr?.message || pruneErr
+      );
+    });
 
     // Mark account as active & updated
     await prisma.mailAccount.update({
@@ -248,7 +301,8 @@ export async function syncMailAccount(
 async function processBatch(
   account: MailAccount,
   folder: MailFolder,
-  messages: any[]
+  messages: any[],
+  cutoffDate: Date
 ): Promise<number> {
   let savedCount = 0;
 
@@ -257,6 +311,10 @@ async function processBatch(
       if (!msg.source) continue;
 
       const parsed = await simpleParser(msg.source);
+      const msgDate = parsed.date || msg.internalDate || new Date();
+      if (msgDate < cutoffDate) {
+        continue;
+      }
       const messageId =
         parsed.messageId ||
         `<synthetic-${account.id}-${folder.id}-${msg.uid}@orbit.local>`;
