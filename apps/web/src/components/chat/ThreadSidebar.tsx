@@ -1,5 +1,6 @@
 'use client';
 
+import { CopyMessageButton } from './CopyMessageButton';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Avatar } from '@/components/project/projectViewUtils';
 import { Message, UserProfile, Channel } from '@orbit/types';
@@ -20,7 +21,7 @@ import { RichTextEditor, RichTextEditorRef } from './RichTextEditor';
 import { FileAttachmentList, formatFileSize, getFileCategory } from './FileAttachmentList';
 import { CompressFileConfirmModal } from './CompressFileConfirmModal';
 import { compressFile, shouldCompress } from '../../lib/compression';
-import { isUploadCancelled, partitionUploadable, uploadErrorMessage, uploadFile } from '../../lib/fileUpload';
+import { isUploadCancelled, partitionUploadable, releaseLocalFile, stageLocalFile, uploadErrorMessage } from '../../lib/fileUpload';
 import { useTimeFormat, formatMessageTime } from '../../lib/timeFormat';
 import { MessageChangeNote } from './MessageChangeNote';
 import { MessageRowsSkeleton } from './MessageRowsSkeleton';
@@ -111,6 +112,19 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   const sidebar = useResizableSidebar(THREAD_SIDEBAR_SIZE);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(null);
   const [threadAttachments, setThreadAttachments] = useState<any[]>([]);
+  // Files attached but not sent stay with the thread they were attached in
+  const stashedAttachments = useRef(new Map<string, any[]>());
+  const attachmentsRef = useRef(threadAttachments);
+  attachmentsRef.current = threadAttachments;
+  const attachmentsThreadRef = useRef(parentMessage.id);
+  useEffect(() => {
+    const from = attachmentsThreadRef.current;
+    if (from === parentMessage.id) return;
+    stashedAttachments.current.set(from, attachmentsRef.current);
+    setThreadAttachments(stashedAttachments.current.get(parentMessage.id) ?? []);
+    stashedAttachments.current.delete(parentMessage.id);
+    attachmentsThreadRef.current = parentMessage.id;
+  }, [parentMessage.id]);
   const [isUploading, setIsUploading] = useState(false);
   const [activeEmojiMessageId, setActiveEmojiMessageId] = useState<string | null>(null);
   const [showComposerEmoji, setShowComposerEmoji] = useState(false);
@@ -337,6 +351,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   const processThreadUploadFiles = async (filesToUpload: File[], compress: boolean) => {
     const controller = new AbortController();
     uploadAbortRef.current = controller;
+    const targetThreadId = parentMessage.id;
     setIsUploading(true);
     if (compress) {
       setIsCompressing(true);
@@ -355,15 +370,18 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
         }
         if (controller.signal.aborted) break;
         setShowCompressModal(false);
-        setUploadPercent(0);
-
-        const uploaded = await uploadFile(file, {
+        // Only held in the browser for now: the file is uploaded to storage when the reply is sent
+        const staged = stageLocalFile(file, {
           workspaceId: currentWorkspace?.id,
           channelId: parentMessage.channelId || undefined,
-          signal: controller.signal,
-          onProgress: setUploadPercent,
+          uploaderId: currentUser?.id,
         });
-        setThreadAttachments((prev) => [...prev, uploaded]);
+        if (attachmentsThreadRef.current === targetThreadId) {
+          setThreadAttachments((prev) => [...prev, staged]);
+        } else {
+          const kept = stashedAttachments.current.get(targetThreadId) ?? [];
+          stashedAttachments.current.set(targetThreadId, [...kept, staged]);
+        }
       }
     } catch (err) {
       if (!isUploadCancelled(err)) {
@@ -665,6 +683,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
               >
                 <CornerUpLeft size={12} />
               </button>
+              {!!parentMessage.content?.trim() && <CopyMessageButton text={parentMessage.content} size={12} />}
               <button
                 onClick={() => addTodoFromMessage(parentMessage)}
                 title="Add to to-dos"
@@ -974,6 +993,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                   >
                     <ListChecks size={12} />
                   </button>
+                  {!!reply.content?.trim() && <CopyMessageButton text={reply.content} size={12} />}
                   {canEditReply && (
                     <button
                       onClick={() => {
@@ -1101,6 +1121,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      releaseLocalFile(file);
                       discardStagedUpload(file);
                       setThreadAttachments((prev) => prev.filter((_, i) => i !== idx));
                     }}

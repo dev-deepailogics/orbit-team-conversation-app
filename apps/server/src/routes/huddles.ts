@@ -142,7 +142,9 @@ export const huddleRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
     const channel = access.channel;
 
     const roomName = `orbit-huddle-${channel.id}`;
-    const token = await LiveKitService.createToken(roomName, userPayload.id, userPayload.username);
+    // The name other people see in the call is the display name, not the username
+    const me = await prisma.user.findUnique({ where: { id: userPayload.id }, select: { displayName: true } });
+    const token = await LiveKitService.createToken(roomName, userPayload.id, me?.displayName || userPayload.username);
 
     return reply.send({
       token,

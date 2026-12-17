@@ -15,6 +15,8 @@ import {
   PendingLogin,
   sealCookie,
 } from '../services/microsoftAuth.js';
+import { isMailOAuthState } from '../services/mailOAuthService.js';
+import { handleMailOAuthCallback } from './mail.js';
 
 const MS_COOKIE = 'orbit_ms_oauth';
 // Set when a Microsoft sign-in hits an existing email; a password login in the same browser then links it.
@@ -228,8 +230,19 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
   // Sign in with Microsoft: callback. logLevel 'warn' keeps the auth code (query string) out of request logs.
   fastify.get('/microsoft/callback', { logLevel: 'warn' }, async (request, reply) => {
+    const query = request.query as {
+      code?: string;
+      state?: string;
+      error?: string;
+      error_description?: string;
+    };
+
+    // Route Webmail Microsoft OAuth callbacks that reuse MICROSOFT_REDIRECT_URI
+    if (isMailOAuthState(query.state, 'microsoft')) {
+      return handleMailOAuthCallback(fastify, 'microsoft', query, reply);
+    }
+
     reply.header('set-cookie', msCookie('', 0));
-    const query = request.query as { code?: string; state?: string; error?: string };
 
     if (query.error) {
       return reply.redirect(loginError(query.error === 'access_denied' ? 'microsoft_cancelled' : 'microsoft_failed'));

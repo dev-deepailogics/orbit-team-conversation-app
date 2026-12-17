@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Channel, Message, UserProfile } from '@orbit/types';
+import { Attachment, Channel, Message, UserProfile } from '@orbit/types';
 import { X, Pin, Canvas, FileText, Mail, AtSign, Check, Clock, PhoneCall } from '@/components/ui/icons';
 import { api } from '../../lib/api';
+import { FilePreviewModal } from './FilePreviewModal';
 import { Presence, PRESENCE_STYLE } from '../availability/useTeamPresence';
 import { Avatar, tint } from '../project/projectViewUtils';
 
@@ -116,6 +117,7 @@ export const ChannelSidePanel: React.FC<ChannelSidePanelProps> = ({
 }) => {
   const isDM = channel.type === 'DIRECT';
   const [canvases, setCanvases] = useState<{ id: string; title?: string | null }[]>([]);
+  const [previewFile, setPreviewFile] = useState<Attachment | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -135,11 +137,6 @@ export const ChannelSidePanel: React.FC<ChannelSidePanelProps> = ({
     channel.members?.length ? channel.members.map((m) => m.user) : (members || []).map((m: any) => m.user)
   ).filter(Boolean) as UserProfile[];
 
-  const fileHref = (url: string) =>
-    url.startsWith('http')
-      ? url
-      : `${(process.env.NEXT_PUBLIC_SERVER_URL || 'http://localhost:4000').replace(/\/$/, '')}${url.startsWith('/') ? '' : '/'}${url}`;
-
   const linkedSection = (title: string) => (
     <>
       <SectionHead label={title} />
@@ -149,7 +146,7 @@ export const ChannelSidePanel: React.FC<ChannelSidePanelProps> = ({
         ))}
         {isDM &&
           sharedFiles.slice(0, 6).map((f) => (
-            <LinkCard key={f.id} icon={<FileText size={14} />} label={f.fileName} href={fileHref(f.fileUrl)} />
+            <LinkCard key={f.id} icon={<FileText size={14} />} label={f.fileName} onClick={() => setPreviewFile(f)} />
           ))}
         {canvases.length === 0 && (!isDM || sharedFiles.length === 0) && (
           <p className="text-xs" style={{ color: 'var(--theme-text-muted)' }}>
@@ -317,6 +314,7 @@ export const ChannelSidePanel: React.FC<ChannelSidePanelProps> = ({
           {linkedSection('LINKED CANVASES & DOCS')}
         </>
       )}
+      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
     </aside>
   );
 };

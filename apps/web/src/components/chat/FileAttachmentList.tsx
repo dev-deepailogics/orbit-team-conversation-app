@@ -18,6 +18,8 @@ import {
   File,
   PriorityUp,
 } from '@/components/ui/icons';
+import { downloadHref, fileHref } from '@/lib/fileUrls';
+import { FilePreviewModal } from './FilePreviewModal';
 
 const fileTypeLabel = (fileName: string, category: string) => {
   const ext = fileName.includes('.') ? fileName.split('.').pop()!.toUpperCase() : '';
@@ -102,6 +104,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
 }) => {
   const [lightboxImage, setLightboxImage] = useState<Attachment | null>(null);
   const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const [previewFile, setPreviewFile] = useState<Attachment | null>(null);
 
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
@@ -117,17 +120,8 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
     (a) => getFileCategory(a.fileType, a.fileName) !== 'image' || failedImageIds[a.id]
   );
 
-  const getFullFileUrl = (url: string) => {
-    if (!url) return '';
-    if (url.startsWith('http')) return url;
-    const serverUrl = process.env.NEXT_PUBLIC_SERVER_URL || 'http://localhost:4000';
-    return `${serverUrl.replace(/\/$/, '')}${url.startsWith('/') ? '' : '/'}${url}`;
-  };
-
-  const getDownloadUrl = (file: Attachment) => {
-    const base = getFullFileUrl(file.fileUrl);
-    return `${base}${base.includes('?') ? '&' : '?'}download=1`;
-  };
+  const getFullFileUrl = fileHref;
+  const getDownloadUrl = (file: Attachment) => downloadHref(file.fileUrl);
 
   const renderFileIcon = (category: string) => {
     switch (category) {
@@ -297,7 +291,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
           );
         })}
 
-      {/* 3. Document, Archive, Code & Generic File Cards */}
+      {/* 3. Document, Archive, Code & Generic File Cards: click to preview (FilePreviewModal) */}
       {nonImages
         .filter((a) => !['video', 'audio'].includes(getFileCategory(a.fileType, a.fileName)))
         .map((file) => {
@@ -305,7 +299,17 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
           return (
             <div
               key={file.id}
-              className="flex items-center gap-[10px] w-[300px] max-w-full p-[10px] rounded-[10px] border transition group"
+              role="button"
+              tabIndex={0}
+              title={`Preview ${file.fileName}`}
+              onClick={() => setPreviewFile(file)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setPreviewFile(file);
+                }
+              }}
+              className="flex items-center gap-[10px] w-[300px] max-w-full p-[10px] rounded-[10px] border transition group cursor-pointer hover:border-slack-green"
               style={{ backgroundColor: 'var(--theme-bg-app)', borderColor: 'var(--theme-border)' }}
             >
               <span
@@ -339,6 +343,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                 <a
                   href={getDownloadUrl(file)}
                   download={file.fileName}
+                  onClick={(e) => e.stopPropagation()}
                   title="Download file"
                   className="p-1 rounded-md transition opacity-0 group-hover:opacity-100 hover:bg-[var(--theme-fill-hover)]"
                   style={{ color: 'var(--theme-text-muted)' }}
@@ -349,6 +354,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                   href={getFullFileUrl(file.fileUrl)}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
                   title="Open in new tab"
                   className="p-0.5 rounded-md transition hover:bg-[var(--theme-fill-hover)]"
                   style={{ color: 'var(--theme-text-muted)' }}
@@ -359,6 +365,8 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
             </div>
           );
         })}
+
+      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
 
       {/* 4. Interactive Image Lightbox Modal */}
       {lightboxImage && (

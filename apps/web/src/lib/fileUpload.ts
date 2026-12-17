@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { UPLOAD_LIMITS, uploadRejectionReason } from '@orbit/types';
 import { api } from './api';
+import { getSocket } from './socket';
 
 /** What the server returns for an uploaded (staged) file; the attachment row is created when the message is sent. */
 export interface UploadedFile {
@@ -22,6 +23,48 @@ export interface UploadOptions {
   /** 0-100, called as bytes are sent. */
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
+}
+
+/**
+ * Real progress of an upload in two legs: the browser sending the file to the Orbit server (first half) and the server
+ * storing it (MEGA etc.; second half, reported by the server over the socket). Returns what to give the upload
+ * (a progress id for the server) and how to feed it the browser's own progress.
+ */
+function twoLegProgress(opts: UploadOptions) {
+  const progressId = `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  let browser = 0;
+  let server = 0;
+  let serverPhase = false;
+  let finished = false;
+  const report = () => {
+    if (finished) return;
+    const pct = serverPhase ? (browser + server) / 2 : browser;
+    opts.onProgress?.(Math.min(99, Math.round(pct)));
+  };
+  const onServer = (e: { progressId: string; loaded: number; total: number }) => {
+    if (e.progressId !== progressId) return;
+    serverPhase = true;
+    server = e.total ? Math.min(100, (e.loaded / e.total) * 100) : 0;
+    report();
+  };
+  const socket = getSocket();
+  socket.on('upload:progress', onServer);
+  return {
+    progressId,
+    browser: (percent: number) => {
+      browser = percent;
+      report();
+    },
+    done: () => {
+      finished = true;
+      socket.off('upload:progress', onServer);
+      opts.onProgress?.(100);
+    },
+    abort: () => {
+      finished = true;
+      socket.off('upload:progress', onServer);
+    },
+  };
 }
 
 export class UploadCancelledError extends Error {
@@ -84,23 +127,41 @@ async function uploadSingle(file: File, opts: UploadOptions): Promise<UploadedFi
   const query = new URLSearchParams();
   if (opts.workspaceId) query.set('workspaceId', opts.workspaceId);
   if (opts.channelId) query.set('channelId', opts.channelId);
+  const progress = twoLegProgress(opts);
+  query.set('progressId', progress.progressId);
   const qs = query.toString();
 
-  const res = await withRetry(
-    () =>
-      api.post<UploadedFile>(`/api/files/upload${qs ? `?${qs}` : ''}`, form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-        signal: opts.signal,
-        onUploadProgress: (e) => e.total && opts.onProgress?.(Math.min(99, Math.round((e.loaded / e.total) * 100))),
-      }),
-    opts.signal,
-  );
-  opts.onProgress?.(100);
-  return res.data;
+  try {
+    const res = await withRetry(
+      () =>
+        api.post<UploadedFile>(`/api/files/upload?${qs}`, form, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          signal: opts.signal,
+          onUploadProgress: (e) => e.total && progress.browser((e.loaded / e.total) * 100),
+        }),
+      opts.signal,
+    );
+    progress.done();
+    return res.data;
+  } catch (err) {
+    progress.abort();
+    throw err;
+  }
 }
 
 /** Large files: sent as fixed-size chunks, a few at a time, each retried on its own; the server joins them. */
 async function uploadChunked(file: File, opts: UploadOptions): Promise<UploadedFile> {
+  const { signal } = opts;
+  const progress = twoLegProgress(opts);
+  try {
+    return await uploadChunkedInner(file, opts, progress);
+  } catch (err) {
+    progress.abort();
+    throw err;
+  }
+}
+
+async function uploadChunkedInner(file: File, opts: UploadOptions, progress: ReturnType<typeof twoLegProgress>): Promise<UploadedFile> {
   const { signal } = opts;
   const init = await withRetry(
     () =>
@@ -123,7 +184,7 @@ async function uploadChunked(file: File, opts: UploadOptions): Promise<UploadedF
   const sent = new Array<number>(totalChunks).fill(0);
   const report = () => {
     const loaded = sent.reduce((a, b) => a + b, 0);
-    opts.onProgress?.(Math.min(99, Math.round((loaded / file.size) * 100)));
+    progress.browser((loaded / file.size) * 100);
   };
 
   let next = 0;
@@ -152,16 +213,44 @@ async function uploadChunked(file: File, opts: UploadOptions): Promise<UploadedF
     const done = await withRetry(
       // `{}` rather than no body: the api client always sends Content-Type: application/json, and the
       // server rejects an empty JSON body.
-      () => api.post<UploadedFile>(`/api/files/uploads/${uploadId}/complete`, {}, { signal }),
+      () => api.post<UploadedFile>(`/api/files/uploads/${uploadId}/complete?progressId=${progress.progressId}`, {}, { signal }),
       signal,
     );
-    opts.onProgress?.(100);
+    progress.done();
     return done.data;
   } catch (err) {
     // Free the server-side chunks right away instead of waiting for the 24h sweep.
     api.delete(`/api/files/uploads/${uploadId}`).catch(() => {});
     throw err;
   }
+}
+
+/** A file picked in a composer but not uploaded yet: it only goes to storage when the message is actually sent. */
+export type StagedLocalFile = UploadedFile & { localFile?: File };
+
+export const isLocalFile = (a: unknown): a is StagedLocalFile & { localFile: File } =>
+  typeof File !== 'undefined' && !!a && (a as StagedLocalFile).localFile instanceof File;
+
+/** Holds a picked file in the browser only (nothing is sent to the server). `fileUrl` is a local preview URL. */
+export function stageLocalFile(file: File, opts: { workspaceId?: string; channelId?: string; uploaderId?: string }): StagedLocalFile {
+  return {
+    workspaceId: opts.workspaceId ?? '',
+    channelId: opts.channelId,
+    uploaderId: opts.uploaderId ?? '',
+    fileName: file.name,
+    fileKey: '',
+    fileUrl: URL.createObjectURL(file),
+    fileType: file.type || 'application/octet-stream',
+    fileSize: file.size,
+    storageProvider: 'local',
+    localFile: file,
+  };
+}
+
+/** Frees the preview URL of a local file that was removed or sent. */
+export function releaseLocalFile(a: unknown) {
+  const url = (a as StagedLocalFile | null | undefined)?.fileUrl;
+  if (isLocalFile(a) && url?.startsWith('blob:')) URL.revokeObjectURL(url);
 }
 
 /**
