@@ -86,6 +86,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   // Profile edit
   const [displayName, setDisplayName] = useState(user.displayName);
   const [username, setUsername] = useState(user.username);
+  const [jobTitle, setJobTitle] = useState(user.jobTitle ?? '');
   // null = no photo (initials are shown)
   const [avatarUrl, setAvatarUrl] = useState<string | null>(user.avatarUrl ?? null);
   const [isUploading, setIsUploading] = useState(false);
@@ -122,6 +123,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     // Start from the saved profile, not a draft left by an earlier Cancel
     setDisplayName(user.displayName);
     setUsername(user.username);
+    setJobTitle(user.jobTitle ?? '');
     setAvatarUrl(user.avatarUrl ?? null);
     setTab('overview');
     setEditing(true);
@@ -157,7 +159,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     resetMessages();
     setIsSaving(true);
     try {
-      const res = await api.patch('/api/auth/me', { displayName, username, avatarUrl });
+      const res = await api.patch('/api/auth/me', { displayName, username, avatarUrl, jobTitle: jobTitle.trim() || null });
       setAuth(res.data.user, res.data.accessToken);
       setSuccess('Profile updated');
       setEditing(false);
@@ -378,7 +380,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           {tab === 'overview' && editing && (
             <form onSubmit={handleSaveProfile} className="max-w-[720px] rounded-[14px] border p-5 flex flex-col gap-4" style={cardStyle}>
-              <CardHeading title="Edit profile" subtitle="Photo, name and username" />
+              <CardHeading title="Edit profile" subtitle="Photo, name, username and job title" />
               <div>
                 <span className={fieldLabel} style={{ color: 'var(--theme-text-muted)' }}>
                   Photo
@@ -422,6 +424,20 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     style={inputStyle}
                   />
                 </div>
+              </div>
+              <div>
+                <label htmlFor="profile-job-title" className={fieldLabel} style={{ color: 'var(--theme-text-muted)' }}>
+                  Job title <span style={{ fontWeight: 400 }}>(optional)</span>
+                </label>
+                <input
+                  id="profile-job-title"
+                  maxLength={60}
+                  placeholder="e.g. Software Developer"
+                  value={jobTitle}
+                  onChange={(e) => setJobTitle(e.target.value)}
+                  className={inputClass}
+                  style={inputStyle}
+                />
               </div>
               <div>
                 <label htmlFor="profile-email" className={fieldLabel} style={{ color: 'var(--theme-text-muted)' }}>

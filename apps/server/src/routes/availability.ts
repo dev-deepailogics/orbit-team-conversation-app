@@ -1,5 +1,6 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
-import { prisma } from '@orbit/db';
+import { Prisma, prisma } from '@orbit/db';
+import { z } from 'zod';
 import { SOCKET_EVENTS } from '@orbit/types';
 import { availabilityViewersRoom, canViewUserAvailability, getWorkspaceAccess } from '../services/permissions.js';
 import { audit } from '../services/audit.js';
@@ -57,43 +58,98 @@ export async function broadcastAvailability(
   }
 }
 
+// Auto check-out time for a session that started on `date`: 04:00 AM PKT of the following morning (23:00 UTC that day).
+const autoCheckoutTime = (date: string) => new Date(`${date}T23:00:00.000Z`);
+
+const minutesBetween = (from: Date, to: Date) => Math.max(0, Math.round((to.getTime() - from.getTime()) / 60000));
+
+type Tx = Prisma.TransactionClient;
+
+/**
+ * Runs `fn` while holding a per-user lock, so two requests from the same person (a double click, two tabs, two
+ * devices) run one after the other instead of both reading the same state and both writing.
+ */
+async function withUserLock<T>(userId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`availability:${userId}`}))`;
+      return fn(tx);
+    },
+    { timeout: 10_000 },
+  );
+}
+
+/**
+ * The person's running session, whatever day it started on. A shift that began in the evening is still theirs after
+ * midnight, so "today's record" is the wrong thing to look up for check-out, breaks or status.
+ */
+const findOpenSession = (tx: Tx | typeof prisma, userId: string) =>
+  tx.userAvailability.findFirst({
+    where: { userId, isAvailable: true, offTime: null },
+    include: { breaks: { orderBy: { createdAt: 'asc' } } },
+    orderBy: { createdAt: 'desc' },
+  });
+
+/** Closes every break of a session that is still open, at `at`. Returns the minutes of those breaks. */
+async function closeOpenBreaks(tx: Tx, breaks: { id: string; breakStartTime: Date; availableAfterBreak: Date | null }[], at: Date) {
+  let minutes = 0;
+  for (const b of breaks) {
+    if (b.availableAfterBreak) continue;
+    const dur = minutesBetween(new Date(b.breakStartTime), at);
+    await tx.availabilityBreak.update({ where: { id: b.id }, data: { availableAfterBreak: at, breakDurationMinutes: dur } });
+    minutes += dur;
+  }
+  return minutes;
+}
+
+const breakStartSchema = z.object({
+  reason: z.string().trim().max(100, 'Break reason must be 100 characters or fewer').optional(),
+});
+
 // Scheduled / on-demand Auto Checkout for any employee who forgot to check out (equivalent to 4:00 AM PKT Firebase Cloud Function)
 export async function performAutoCheckoutBackfill(fastify?: FastifyInstance) {
   try {
     const today = getTodayString();
-    const dangling = await prisma.userAvailability.findMany({
+    const now = new Date();
+    const candidates = await prisma.userAvailability.findMany({
       where: {
         isAvailable: true,
         offTime: null,
         date: { lt: today },
       },
-      include: { breaks: true },
+      select: { id: true, userId: true, date: true },
     });
-
+    // A shift that crossed midnight may keep running until 04:00 AM PKT; only close what is past that.
+    const dangling = candidates.filter((c) => autoCheckoutTime(c.date).getTime() <= now.getTime());
     if (dangling.length === 0) return;
 
-    for (const rec of dangling) {
-      const totalBreaks = rec.breaks.reduce((acc, b) => acc + (b.breakDurationMinutes || 0), 0);
-      const start = new Date(rec.availableTime);
-      // Auto-off time set to 23:00 UTC (04:00 AM PKT of the following morning)
-      const autoOff = new Date(`${rec.date}T23:00:00.000Z`);
-      const grossMinutes = Math.max(0, Math.round((autoOff.getTime() - start.getTime()) / 60000));
-      const netMins = Math.max(0, grossMinutes - totalBreaks);
+    for (const cand of dangling) {
+      const updated = await withUserLock(cand.userId, async (tx) => {
+        // Re-read under the lock: the person may have checked out in the meantime.
+        const rec = await tx.userAvailability.findUnique({ where: { id: cand.id }, include: { breaks: true } });
+        if (!rec || !rec.isAvailable || rec.offTime) return null;
 
-      const updated = await prisma.userAvailability.update({
-        where: { id: rec.id },
-        data: {
-          offTime: autoOff,
-          isAvailable: false,
-          isOnBreak: false,
-          isAutoCheckedOut: true,
-          totalWorkingMinutes: netMins,
-          updatedAt: autoOff,
-        },
-        include: { breaks: true },
+        const autoOff = autoCheckoutTime(rec.date);
+        // A break still open at auto check-out ends there, so that time is break time, not work time.
+        await closeOpenBreaks(tx, rec.breaks, autoOff);
+        const refreshed = await tx.availabilityBreak.findMany({ where: { availabilityId: rec.id } });
+        const totalBreaks = refreshed.reduce((acc, b) => acc + (b.breakDurationMinutes || 0), 0);
+        const netMins = Math.max(0, minutesBetween(new Date(rec.availableTime), autoOff) - totalBreaks);
+
+        return tx.userAvailability.update({
+          where: { id: rec.id },
+          data: {
+            offTime: autoOff,
+            isAvailable: false,
+            isOnBreak: false,
+            isAutoCheckedOut: true,
+            totalWorkingMinutes: netMins,
+            updatedAt: autoOff,
+          },
+          include: { breaks: true },
+        });
       });
-
-      await broadcastAvailability(fastify, rec.userId, updated);
+      if (updated) await broadcastAvailability(fastify, cand.userId, updated);
     }
   } catch (err) {
     console.error('Error running performAutoCheckoutBackfill:', err);
@@ -104,23 +160,24 @@ export async function performAutoCheckoutBackfill(fastify?: FastifyInstance) {
 // User.status / USER_STATUS_CHANGE is owned by the socket layer and means "connected to Orbit",
 // so these routes must never write it.
 export const availabilityRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
+  // Auto check-out also runs on a timer, so forgotten sessions close at 04:00 AM PKT even when nobody opens a report.
+  const sweep = setInterval(() => void performAutoCheckoutBackfill(fastify), 10 * 60_000);
+  sweep.unref();
+  fastify.addHook('onClose', async () => clearInterval(sweep));
+
   // 1. Get Current Availability Status for authenticated user
   fastify.get('/current', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const userPayload = request.user as { id: string };
     const today = getTodayString();
 
-    const record = await prisma.userAvailability.findFirst({
-      where: {
-        userId: userPayload.id,
-        date: today,
-      },
-      include: {
-        breaks: {
-          orderBy: { createdAt: 'asc' },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    // A shift still running from before midnight wins over "today's" (possibly empty) record.
+    const record =
+      (await findOpenSession(prisma, userPayload.id)) ??
+      (await prisma.userAvailability.findFirst({
+        where: { userId: userPayload.id, date: today },
+        include: { breaks: { orderBy: { createdAt: 'asc' } } },
+        orderBy: { createdAt: 'desc' },
+      }));
 
     return reply.send({
       availability: record || null,
@@ -128,62 +185,63 @@ export const availabilityRoutes: FastifyPluginAsync = async (fastify: FastifyIns
     });
   });
 
-  // 2. Check-In / Start Working (Available)
+  // 2. Check-In / Start Working (Available). Safe to repeat: checking in while already working changes nothing.
   fastify.post('/checkin', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const userPayload = request.user as { id: string; username: string };
     const today = getTodayString();
     const now = new Date();
 
-    let record = await prisma.userAvailability.findFirst({
-      where: {
-        userId: userPayload.id,
-        date: today,
-      },
-      include: {
-        breaks: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    if (!record) {
-      // First check-in today: create new record
-      record = await prisma.userAvailability.create({
-        data: {
-          userId: userPayload.id,
-          date: today,
-          availableTime: now,
-          isAvailable: true,
-          isOnBreak: false,
-          isAutoCheckedOut: false,
-        },
-        include: { breaks: true },
-      });
-    } else {
-      // Checking in after having checked out earlier today: convert the gap into an auto-break
-      if (record.offTime) {
-        const gapMinutes = Math.max(0, Math.round((now.getTime() - new Date(record.offTime).getTime()) / 60000));
-        await prisma.availabilityBreak.create({
-          data: {
-            availabilityId: record.id,
-            breakReason: 'Off Time Update',
-            breakStartTime: record.offTime,
-            availableAfterBreak: now,
-            breakDurationMinutes: gapMinutes,
-          },
+    const record = await withUserLock(userPayload.id, async (tx) => {
+      // Already working (including a shift that started before midnight): just make sure no break is left open.
+      const open = await findOpenSession(tx, userPayload.id);
+      if (open) {
+        if (!open.isOnBreak && open.breaks.every((b) => b.availableAfterBreak)) return open;
+        await closeOpenBreaks(tx, open.breaks, now);
+        return tx.userAvailability.update({
+          where: { id: open.id },
+          data: { isOnBreak: false },
+          include: { breaks: { orderBy: { createdAt: 'asc' } } },
         });
       }
 
-      record = await prisma.userAvailability.update({
-        where: { id: record.id },
-        data: {
-          offTime: null,
-          isAvailable: true,
-          isOnBreak: false,
-          isAutoCheckedOut: false,
-        },
-        include: { breaks: true },
+      const todays = await tx.userAvailability.findFirst({
+        where: { userId: userPayload.id, date: today },
+        orderBy: { createdAt: 'desc' },
       });
-    }
+
+      if (!todays) {
+        // First check-in today: create new record
+        return tx.userAvailability.create({
+          data: {
+            userId: userPayload.id,
+            date: today,
+            availableTime: now,
+            isAvailable: true,
+            isOnBreak: false,
+            isAutoCheckedOut: false,
+          },
+          include: { breaks: { orderBy: { createdAt: 'asc' } } },
+        });
+      }
+
+      // Checking in after having checked out earlier today: convert the gap into an auto-break
+      if (todays.offTime) {
+        await tx.availabilityBreak.create({
+          data: {
+            availabilityId: todays.id,
+            breakReason: 'Off Time Update',
+            breakStartTime: todays.offTime,
+            availableAfterBreak: now,
+            breakDurationMinutes: minutesBetween(new Date(todays.offTime), now),
+          },
+        });
+      }
+      return tx.userAvailability.update({
+        where: { id: todays.id },
+        data: { offTime: null, isAvailable: true, isOnBreak: false, isAutoCheckedOut: false },
+        include: { breaks: { orderBy: { createdAt: 'asc' } } },
+      });
+    });
 
     await broadcastAvailability(fastify, userPayload.id, record);
 
@@ -193,159 +251,93 @@ export const availabilityRoutes: FastifyPluginAsync = async (fastify: FastifyIns
   // 3. Take a Break
   fastify.post('/break/start', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const userPayload = request.user as { id: string };
-    const { reason } = (request.body as { reason?: string }) || {};
-    const breakReason = reason || 'Short Break';
-    const today = getTodayString();
+    const parsed = breakStartSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.errors[0].message });
+    }
+    const breakReason = parsed.data.reason || 'Short Break';
     const now = new Date();
 
-    const record = await prisma.userAvailability.findFirst({
-      where: {
-        userId: userPayload.id,
-        date: today,
-        isAvailable: true,
-      },
-      orderBy: { createdAt: 'desc' },
+    const result = await withUserLock(userPayload.id, async (tx) => {
+      const record = await findOpenSession(tx, userPayload.id);
+      if (!record) return { error: 'Cannot take a break without checking in first.' } as const;
+      if (record.isOnBreak) return { error: 'Already on break.' } as const;
+
+      await tx.availabilityBreak.create({
+        data: { availabilityId: record.id, breakReason, breakStartTime: now },
+      });
+      const updated = await tx.userAvailability.update({
+        where: { id: record.id },
+        data: { isOnBreak: true },
+        include: { breaks: true },
+      });
+      return { updated } as const;
     });
 
-    if (!record) {
-      return reply.status(400).send({ error: 'Cannot take a break without checking in first.' });
-    }
+    if ('error' in result) return reply.status(400).send({ error: result.error });
 
-    if (record.isOnBreak) {
-      return reply.status(400).send({ error: 'Already on break.' });
-    }
+    await broadcastAvailability(fastify, userPayload.id, result.updated);
 
-    // Append new break record
-    await prisma.availabilityBreak.create({
-      data: {
-        availabilityId: record.id,
-        breakReason,
-        breakStartTime: now,
-      },
-    });
-
-    const updated = await prisma.userAvailability.update({
-      where: { id: record.id },
-      data: { isOnBreak: true },
-      include: { breaks: true },
-    });
-
-    await broadcastAvailability(fastify, userPayload.id, updated);
-
-    return reply.send({ success: true, availability: updated, serverTime: now.toISOString() });
+    return reply.send({ success: true, availability: result.updated, serverTime: now.toISOString() });
   });
 
   // 4. Available After Break (Resume Working)
   fastify.post('/break/resume', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const userPayload = request.user as { id: string };
-    const today = getTodayString();
     const now = new Date();
 
-    const record = await prisma.userAvailability.findFirst({
-      where: {
-        userId: userPayload.id,
-        date: today,
-        isAvailable: true,
-        isOnBreak: true,
-      },
-      include: {
-        breaks: {
-          where: { availableAfterBreak: null },
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-        },
-      },
-      orderBy: { createdAt: 'desc' },
+    const result = await withUserLock(userPayload.id, async (tx) => {
+      const record = await findOpenSession(tx, userPayload.id);
+      const openBreaks = record?.breaks.filter((b) => !b.availableAfterBreak) ?? [];
+      if (!record || !record.isOnBreak || openBreaks.length === 0) {
+        return { error: 'No open break found to resume from.' } as const;
+      }
+      await closeOpenBreaks(tx, openBreaks, now);
+      const updated = await tx.userAvailability.update({
+        where: { id: record.id },
+        data: { isOnBreak: false },
+        include: { breaks: true },
+      });
+      return { updated } as const;
     });
 
-    if (!record || record.breaks.length === 0) {
-      return reply.status(400).send({ error: 'No open break found to resume from.' });
-    }
+    if ('error' in result) return reply.status(400).send({ error: result.error });
 
-    const openBreak = record.breaks[0];
-    const durationMinutes = Math.max(
-      1,
-      Math.round((now.getTime() - new Date(openBreak.breakStartTime).getTime()) / 60000)
-    );
+    await broadcastAvailability(fastify, userPayload.id, result.updated);
 
-    // Close the break
-    await prisma.availabilityBreak.update({
-      where: { id: openBreak.id },
-      data: {
-        availableAfterBreak: now,
-        breakDurationMinutes: durationMinutes,
-      },
-    });
-
-    const updated = await prisma.userAvailability.update({
-      where: { id: record.id },
-      data: { isOnBreak: false },
-      include: { breaks: true },
-    });
-
-    await broadcastAvailability(fastify, userPayload.id, updated);
-
-    return reply.send({ success: true, availability: updated, serverTime: now.toISOString() });
+    return reply.send({ success: true, availability: result.updated, serverTime: now.toISOString() });
   });
 
   // 5. Checkout (End of Shift)
   fastify.post('/checkout', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const userPayload = request.user as { id: string };
-    const today = getTodayString();
     const now = new Date();
 
-    const record = await prisma.userAvailability.findFirst({
-      where: {
-        userId: userPayload.id,
-        date: today,
-        isAvailable: true,
-      },
-      include: {
-        breaks: true,
-      },
-      orderBy: { createdAt: 'desc' },
+    const result = await withUserLock(userPayload.id, async (tx) => {
+      const record = await findOpenSession(tx, userPayload.id);
+      if (!record) return { error: 'No active session found to checkout.' } as const;
+
+      // Auto-close any pending break if open
+      await closeOpenBreaks(tx, record.breaks, now);
+      const breaks = await tx.availabilityBreak.findMany({ where: { availabilityId: record.id } });
+      const totalBreakMinutes = breaks.reduce((acc, b) => acc + (b.breakDurationMinutes || 0), 0);
+
+      // Net working minutes calculation: (Now - AvailableTime) - Sum(Breaks)
+      const netWorkingMinutes = Math.max(0, minutesBetween(new Date(record.availableTime), now) - totalBreakMinutes);
+
+      const updated = await tx.userAvailability.update({
+        where: { id: record.id },
+        data: { offTime: now, isAvailable: false, isOnBreak: false, totalWorkingMinutes: netWorkingMinutes },
+        include: { breaks: true },
+      });
+      return { updated } as const;
     });
 
-    if (!record) {
-      return reply.status(400).send({ error: 'No active session found to checkout.' });
-    }
+    if ('error' in result) return reply.status(400).send({ error: result.error });
 
-    // Auto-close any pending break if open
-    let totalBreakMinutes = 0;
-    for (const b of record.breaks) {
-      if (!b.availableAfterBreak) {
-        const dur = Math.max(1, Math.round((now.getTime() - new Date(b.breakStartTime).getTime()) / 60000));
-        await prisma.availabilityBreak.update({
-          where: { id: b.id },
-          data: { availableAfterBreak: now, breakDurationMinutes: dur },
-        });
-        totalBreakMinutes += dur;
-      } else {
-        totalBreakMinutes += b.breakDurationMinutes;
-      }
-    }
+    await broadcastAvailability(fastify, userPayload.id, result.updated);
 
-    // Net working minutes calculation: (Now - AvailableTime) - Sum(Breaks)
-    const totalElapsedMinutes = Math.max(
-      0,
-      Math.round((now.getTime() - new Date(record.availableTime).getTime()) / 60000)
-    );
-    const netWorkingMinutes = Math.max(0, totalElapsedMinutes - totalBreakMinutes);
-
-    const updated = await prisma.userAvailability.update({
-      where: { id: record.id },
-      data: {
-        offTime: now,
-        isAvailable: false,
-        isOnBreak: false,
-        totalWorkingMinutes: netWorkingMinutes,
-      },
-      include: { breaks: true },
-    });
-
-    await broadcastAvailability(fastify, userPayload.id, updated);
-
-    return reply.send({ success: true, availability: updated, serverTime: now.toISOString() });
+    return reply.send({ success: true, availability: result.updated, serverTime: now.toISOString() });
   });
 
   // 6. Get Workspace Team Availability (for Organization Control panel)
@@ -373,6 +365,7 @@ export const availabilityRoutes: FastifyPluginAsync = async (fastify: FastifyIns
             email: true,
             avatarUrl: true,
             status: true,
+            jobTitle: true,
           },
         },
       },
@@ -383,10 +376,12 @@ export const availabilityRoutes: FastifyPluginAsync = async (fastify: FastifyIns
     // 1. Run auto checkout backfill for any dangling unclosed sessions from previous days
     await performAutoCheckoutBackfill(fastify);
 
+    // Today's records plus any shift still running from before midnight (open until its 04:00 AM PKT auto check-out),
+    // so someone working past midnight still shows as working.
     const todayAvailabilities = await prisma.userAvailability.findMany({
       where: {
         userId: { in: userIds },
-        date: today,
+        OR: [{ date: today }, { isAvailable: true, offTime: null }],
       },
       include: {
         breaks: {
@@ -397,10 +392,11 @@ export const availabilityRoutes: FastifyPluginAsync = async (fastify: FastifyIns
     });
 
     const availabilityMap = new Map<string, (typeof todayAvailabilities)[number]>();
+    // A running shift wins over a same-day record; otherwise the newest record of today (list is newest first).
+    const isRunning = (r: (typeof todayAvailabilities)[number]) => r.isAvailable && !r.offTime;
     for (const rec of todayAvailabilities) {
-      if (!availabilityMap.has(rec.userId)) {
-        availabilityMap.set(rec.userId, rec);
-      }
+      const have = availabilityMap.get(rec.userId);
+      if (!have || (isRunning(rec) && !isRunning(have))) availabilityMap.set(rec.userId, rec);
     }
 
     // Members not checked in today: their most recent past session as latestSession.
@@ -453,8 +449,16 @@ export const availabilityRoutes: FastifyPluginAsync = async (fastify: FastifyIns
       return reply.status(403).send({ error: 'You can only view your own availability' });
     }
 
-    const currentYear = year ? parseInt(year, 10) : new Date().getFullYear();
-    const currentMonth = month ? parseInt(month, 10) : new Date().getMonth() + 1;
+    // Default to the current month in Pakistan time (the day key the records are stored under).
+    const todayKey = getTodayString();
+    const currentYear = year !== undefined ? Number(year) : Number(todayKey.slice(0, 4));
+    const currentMonth = month !== undefined ? Number(month) : Number(todayKey.slice(5, 7));
+    if (
+      !Number.isInteger(currentYear) || currentYear < 2000 || currentYear > 2100 ||
+      !Number.isInteger(currentMonth) || currentMonth < 1 || currentMonth > 12
+    ) {
+      return reply.status(400).send({ error: 'year must be 2000-2100 and month must be 1-12' });
+    }
 
     const monthStr = currentMonth.toString().padStart(2, '0');
     const prefix = `${currentYear}-${monthStr}`;

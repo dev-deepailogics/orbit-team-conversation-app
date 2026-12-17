@@ -14,6 +14,8 @@ export interface UserProfile {
   status: UserStatus;
   customStatusText: string | null;
   customStatusEmoji: string | null;
+  /** Self-set job title; null when the member has not added one. */
+  jobTitle?: string | null;
   /** False for provider (e.g. Microsoft) sessions and accounts without a password. */
   canChangePassword?: boolean;
   anonEmoji?: string | null;

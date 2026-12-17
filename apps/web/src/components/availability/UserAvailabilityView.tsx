@@ -18,6 +18,7 @@ import {
   UserMinus,
   Loader2,
 } from "@/components/ui/icons";
+import { downloadCsvBlobAsXlsx } from "../../lib/spreadsheetDownload";
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 
 interface UserAvailabilityViewProps {
@@ -35,12 +36,91 @@ interface TeamMemberItem {
     email: string;
     avatarUrl?: string;
     status?: string;
+    jobTitle?: string | null;
     role?: string;
   };
   role: string;
   availability: UserAvailabilityRecord | null;
   latestSession?: UserAvailabilityRecord | null;
 }
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+/** Today's date in Pakistan time (YYYY-MM-DD), the same day key the server stores records under. */
+const pktDateKey = (): string =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi" }).format(new Date());
+
+/** "2026-12-17" -> "December 17, 2026" (or "Dec 17" when short), with no timezone shifting. */
+const prettyDate = (key: string, short = false): string => {
+  const [y, m, d] = key.split("-").map(Number);
+  if (!y || !m || !d) return key;
+  const name = MONTH_NAMES[m - 1];
+  return short ? `${name.slice(0, 3)} ${d}` : `${name} ${d}, ${y}`;
+};
+
+const formatMins = (minutes: number): string => {
+  const safe = Math.max(0, Math.round(minutes));
+  return `${Math.floor(safe / 60)}h ${safe % 60}m`;
+};
+
+interface DayTotals {
+  grossMins: number;
+  breakMins: number;
+  netMins: number;
+}
+
+/**
+ * One place for a day's numbers, so the calendar, the Today card and the detail popup always agree.
+ * A break that is still open counts up to now (or to check-out), so time on break is never counted as work.
+ */
+const computeDay = (rec: UserAvailabilityRecord | null | undefined, nowMs: number): DayTotals => {
+  if (!rec?.availableTime) return { grossMins: 0, breakMins: 0, netMins: 0 };
+  const startMs = new Date(rec.availableTime).getTime();
+  const endMs = rec.offTime ? new Date(rec.offTime).getTime() : nowMs;
+  const minsBetween = (a: number, b: number) => Math.max(0, Math.round((b - a) / 60000));
+
+  const breakMins = (rec.breaks || []).reduce((sum, b) => {
+    if (b.availableAfterBreak) return sum + (b.breakDurationMinutes || 0);
+    return sum + minsBetween(new Date(b.breakStartTime).getTime(), endMs);
+  }, 0);
+
+  // A finished day keeps the server's stored net figure; the gross time is rebuilt from it so the sums add up.
+  if (rec.offTime && rec.totalWorkingMinutes > 0) {
+    return { grossMins: rec.totalWorkingMinutes + breakMins, breakMins, netMins: rec.totalWorkingMinutes };
+  }
+  const grossMins = minsBetween(startMs, endMs);
+  return { grossMins, breakMins, netMins: Math.max(0, grossMins - breakMins) };
+};
+
+type MemberStatus = "working" | "break" | "done" | "none";
+const memberStatus = (rec: UserAvailabilityRecord | null | undefined): MemberStatus => {
+  if (!rec) return "none";
+  if (rec.isOnBreak) return "break";
+  if (rec.isAvailable && !rec.offTime) return "working";
+  return rec.offTime ? "done" : "none";
+};
+/** Minutes of one break; a break still open counts up to now (or to check-out). */
+const breakMinutes = (b: { breakStartTime: string; availableAfterBreak?: string | null; breakDurationMinutes: number }, rec: UserAvailabilityRecord | null | undefined, nowMs: number): number => {
+  if (b.availableAfterBreak) return b.breakDurationMinutes || 0;
+  const end = rec?.offTime ? new Date(rec.offTime).getTime() : nowMs;
+  return Math.max(0, Math.round((end - new Date(b.breakStartTime).getTime()) / 60000));
+};
+
+const STATUS_LABEL: Record<MemberStatus, string> = {
+  working: "Working",
+  break: "On break",
+  done: "Checked out",
+  none: "Not checked in",
+};
+const STATUS_DOT: Record<MemberStatus, string> = {
+  working: "bg-emerald-500",
+  break: "bg-amber-500",
+  done: "bg-blue-400",
+  none: "bg-slate-400",
+};
 
 export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
   workspace,
@@ -57,25 +137,29 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
   );
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string>("");
+  const [canViewTeam, setCanViewTeam] = useState<boolean>(false);
+  // "Today" as the server sees it (PKT), and a clock that ticks so running sessions stay live.
+  const [todayKey, setTodayKey] = useState<string>(pktDateKey);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Calendar State
-  const [currentYear, setCurrentYear] = useState<number>(
-    new Date().getFullYear(),
-  );
-  const [currentMonth, setCurrentMonth] = useState<number>(
-    new Date().getMonth() + 1,
-  ); // 1-12
+  // Calendar State (opens on the current PKT month)
+  const [currentYear, setCurrentYear] = useState<number>(() => Number(pktDateKey().slice(0, 4)));
+  const [currentMonth, setCurrentMonth] = useState<number>(() => Number(pktDateKey().slice(5, 7))); // 1-12
   const [monthRecords, setMonthRecords] = useState<UserAvailabilityRecord[]>(
     [],
   );
   const [isLoadingMonth, setIsLoadingMonth] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string>("");
+  const [historyReload, setHistoryReload] = useState<number>(0);
 
-  // Selected date modal (Image 3)
+  // Selected date modal
   const [selectedRecordForModal, setSelectedRecordForModal] =
     useState<UserAvailabilityRecord | null>(null);
   const [modalDateLabel, setModalDateLabel] = useState<string>("");
   const [showDetailModal, setShowDetailModal] = useState<boolean>(false);
   const [isKicking, setIsKicking] = useState<boolean>(false);
+  const [isExporting, setIsExporting] = useState<boolean>(false);
 
   // Check if current logged-in user can kick members (Super Admin or Workspace Owner/Admin)
   const myMemberItem = teamMembers.find((m) => m.user.id === currentUser?.id);
@@ -85,30 +169,31 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
     myMemberItem?.role === "OWNER" ||
     myMemberItem?.role === "ADMIN";
 
-  const fetchTeam = async () => {
+  // `silent` refreshes (the 60s poll) keep the current selection and never flash the loading screen.
+  const fetchTeam = async (silent = false) => {
     try {
-      setIsLoading(true);
+      if (!silent) setIsLoading(true);
       const res = await api.get(`/api/availability/team/${workspace.id}`);
       const all: TeamMemberItem[] = res.data.team || [];
+      const viewTeam = Boolean(res.data.permissions?.viewTeamAvailability);
       // Employees only get their own availability; Owner/Admin/Manager/HR see everyone.
-      const list = res.data.permissions?.viewTeamAvailability
-        ? all
-        : all.filter((m) => m.user.id === currentUser?.id);
+      const list = viewTeam ? all : all.filter((m) => m.user.id === currentUser?.id);
       setTeamMembers(list);
+      setCanViewTeam(viewTeam);
+      setLoadError("");
+      if (typeof res.data.date === "string") setTodayKey(res.data.date);
 
-      // Auto-select initial user, current logged-in user, or first user
-      if (list.length > 0) {
-        if (initialUserId && list.some((m) => m.user.id === initialUserId)) {
-          setSelectedUserId(initialUserId);
-        } else {
-          const selfMatch = list.find((m) => m.user.id === currentUser?.id);
-          setSelectedUserId(selfMatch ? selfMatch.user.id : list[0].user.id);
-        }
-      }
-    } catch (err) {
+      setSelectedUserId((prev) => {
+        if (list.some((m) => m.user.id === prev)) return prev;
+        if (initialUserId && list.some((m) => m.user.id === initialUserId)) return initialUserId;
+        const selfMatch = list.find((m) => m.user.id === currentUser?.id);
+        return selfMatch ? selfMatch.user.id : list[0]?.user.id || "";
+      });
+    } catch (err: any) {
       console.error("Failed to load team availability:", err);
+      if (!silent) setLoadError(err?.response?.data?.error || "Could not load availability. Please try again.");
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   };
 
@@ -128,7 +213,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
       alert(
         `Successfully removed ${memberToKick.user.displayName} from ${workspace.name}.`,
       );
-      await fetchTeam();
+      await fetchTeam(true);
     } catch (err: any) {
       alert(
         err.response?.data?.error || "Failed to remove member from workspace",
@@ -138,51 +223,55 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
     }
   };
 
-  // 1. Fetch Workspace Team List
+  // 1. Fetch Workspace Team List, then keep it fresh (a minute tick for running sessions, a refetch each minute).
   useEffect(() => {
     fetchTeam();
+    const id = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      setNowMs(Date.now());
+      fetchTeam(true);
+    }, 60_000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace.id, currentUser?.id]);
 
   // Selected Member Object
   const selectedMember =
     teamMembers.find((m) => m.user.id === selectedUserId) || teamMembers[0];
+  const activeUserId = selectedMember?.user.id || "";
 
-  // 2. Fetch History Calendar records when selected user or month changes
+  // 2. Fetch History Calendar records when selected user or month changes.
+  // Old data is cleared first and a late reply for a previous user/month is ignored, so one person's days never show under another's name.
   useEffect(() => {
-    if (!selectedUserId || activeTab !== "history") return;
-
-    const fetchHistory = async () => {
-      try {
-        setIsLoadingMonth(true);
-        const res = await api.get(
-          `/api/availability/history/${selectedUserId}?year=${currentYear}&month=${currentMonth}`,
-        );
-        setMonthRecords(res.data.records || []);
-      } catch (err) {
+    if (!activeUserId || activeTab !== "history") return;
+    let cancelled = false;
+    setMonthRecords([]);
+    setHistoryError("");
+    setIsLoadingMonth(true);
+    api
+      .get(`/api/availability/history/${activeUserId}?year=${currentYear}&month=${currentMonth}`)
+      .then((res) => {
+        if (!cancelled) setMonthRecords(res.data.records || []);
+      })
+      .catch((err) => {
         console.error("Failed to load history calendar:", err);
-      } finally {
-        setIsLoadingMonth(false);
-      }
+        if (!cancelled) setHistoryError(err?.response?.data?.error || "Could not load this month.");
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingMonth(false);
+      });
+    return () => {
+      cancelled = true;
     };
-
-    fetchHistory();
-  }, [selectedUserId, currentYear, currentMonth, activeTab]);
+  }, [activeUserId, currentYear, currentMonth, activeTab, historyReload]);
 
   // Calendar Math
-  const monthNames = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-  ];
+  const monthNames = MONTH_NAMES;
+  const todayYear = Number(todayKey.slice(0, 4));
+  const todayMonth = Number(todayKey.slice(5, 7));
+  const todayDay = Number(todayKey.slice(8, 10));
+  const isCurrentMonthView = currentYear === todayYear && currentMonth === todayMonth;
+  const isFutureMonthBlocked = currentYear > todayYear || (currentYear === todayYear && currentMonth >= todayMonth);
 
   const handlePrevMonth = () => {
     if (currentMonth === 1) {
@@ -194,6 +283,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
   };
 
   const handleNextMonth = () => {
+    if (isFutureMonthBlocked) return;
     if (currentMonth === 12) {
       setCurrentMonth(1);
       setCurrentYear((prev) => prev + 1);
@@ -223,10 +313,15 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
     recordsByDate.set(r.date, r);
   });
 
-  // Calculate stats for today
+  // Today's record for the selected person
   const todayRecord = selectedMember?.availability;
-  const isAvailableToday = todayRecord?.isAvailable ?? false;
-  const isOnBreakToday = todayRecord?.isOnBreak ?? false;
+  const todayStatus = memberStatus(todayRecord);
+  const todayTotals = computeDay(todayRecord, nowMs);
+
+  // Team headline numbers (only meaningful when you can see the whole team)
+  const workingCount = teamMembers.filter((m) => memberStatus(m.availability) === "working").length;
+  const onBreakCount = teamMembers.filter((m) => memberStatus(m.availability) === "break").length;
+  const notInCount = teamMembers.filter((m) => memberStatus(m.availability) === "none").length;
 
   // Filtered members by search query
   const filteredMembers = teamMembers.filter((m) => {
@@ -245,55 +340,47 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
     const monthStr = currentMonth.toString().padStart(2, "0");
     const dateKey = `${currentYear}-${monthStr}-${dayStr}`;
 
-    const rec = recordsByDate.get(dateKey);
-    const dateFormatted = `${monthNames[currentMonth - 1]} ${dayNumber}, ${currentYear}`;
-    setModalDateLabel(dateFormatted);
-
-    if (rec) {
-      setSelectedRecordForModal(rec);
-    } else {
-      // Empty mock/null record for day without check-in
-      setSelectedRecordForModal(null);
-    }
+    setModalDateLabel(prettyDate(dateKey));
+    setSelectedRecordForModal(recordsByDate.get(dateKey) ?? null);
     setShowDetailModal(true);
   };
 
-  // Helper formatting minutes
-  const formatMins = (minutes: number) => {
-    const h = Math.floor(minutes / 60);
-    const m = minutes % 60;
-    return `${h}h ${m}m`;
-  };
+  const modalTotals = computeDay(selectedRecordForModal, nowMs);
 
-  // Helper calculating effective working minutes dynamically
-  const getEffectiveWorkingMinutes = (
-    rec: UserAvailabilityRecord | null | undefined,
-  ): number => {
-    if (!rec) return 0;
-    const breaks = rec.breaks || [];
-    const breakMins = breaks.reduce(
-      (acc, b) => acc + (b.breakDurationMinutes || 0),
-      0,
-    );
+  // Close the detail popup with Escape
+  useEffect(() => {
+    if (!showDetailModal) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setShowDetailModal(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showDetailModal]);
 
-    if (rec.totalWorkingMinutes && rec.totalWorkingMinutes > 0) {
-      return rec.totalWorkingMinutes;
+  // Export the attendance sheet (Excel) for the month on screen. People who can see the team export the
+  // selected person; everyone else gets their own sheet (the server enforces this either way).
+  const handleExport = async () => {
+    if (isExporting || !activeUserId) return;
+    const mm = String(currentMonth).padStart(2, "0");
+    const from = `${currentYear}-${mm}-01`;
+    const lastDay = `${currentYear}-${mm}-${String(daysInMonth).padStart(2, "0")}`;
+    const to = lastDay > todayKey ? todayKey : lastDay;
+    if (from > todayKey) {
+      alert("There is nothing to export for a future month.");
+      return;
     }
-
-    if (rec.availableTime && rec.offTime) {
-      const startMs = new Date(rec.availableTime).getTime();
-      const endMs = new Date(rec.offTime).getTime();
-      const grossMins = Math.max(0, Math.round((endMs - startMs) / 60000));
-      return Math.max(0, grossMins - breakMins);
+    try {
+      setIsExporting(true);
+      const res = await api.get(`/api/reports/${workspace.id}/attendance`, {
+        params: { from, to, ...(canViewTeam ? { userIds: activeUserId } : {}) },
+        responseType: "blob",
+      });
+      const who = (selectedMember?.user.username || "user").replace(/[^a-z0-9._-]/gi, "_");
+      await downloadCsvBlobAsXlsx(res.data, `attendance-${workspace.slug}-${who}-${from}_to_${to}.xlsx`, "Attendance");
+    } catch (err) {
+      console.error("Attendance export failed:", err);
+      alert("Could not export the attendance sheet. Please try again.");
+    } finally {
+      setIsExporting(false);
     }
-
-    if (rec.availableTime && rec.isAvailable) {
-      const startMs = new Date(rec.availableTime).getTime();
-      const grossMins = Math.max(0, Math.round((Date.now() - startMs) / 60000));
-      return Math.max(0, grossMins - breakMins);
-    }
-
-    return 0;
   };
 
   return (
@@ -340,14 +427,14 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
           </span>
 
           <button
-            onClick={() => {
-              alert("Exporting availability sheet (CSV/Excel)...");
-            }}
-            className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white shadow-sm transition hover:opacity-90"
-            style={{ backgroundColor: "var(--theme-primary)" }}
+            onClick={handleExport}
+            disabled={isExporting || !activeUserId}
+            title={`Download ${selectedMember?.user.displayName ?? "the"} attendance for ${monthNames[currentMonth - 1]} ${currentYear} (Excel)`}
+            className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold shadow-sm transition hover:opacity-90 disabled:opacity-50"
+            style={{ backgroundColor: "var(--theme-primary)", color: "var(--theme-primary-text)" }}
           >
-            <Download size={14} />
-            <span>Export Sheet</span>
+            {isExporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+            <span>{isExporting ? "Exporting…" : "Export Sheet"}</span>
           </button>
         </div>
       </div>
@@ -372,9 +459,14 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                 <Users size={16} className="text-blue-600 dark:text-blue-400" />
                 <span>Active Users ({teamMembers.length})</span>
               </div>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                ALL PRESENT
-              </span>
+              {canViewTeam && teamMembers.length > 0 && (
+                <span
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30"
+                  title={`${workingCount} working, ${onBreakCount} on break, ${notInCount} not checked in today`}
+                >
+                  {workingCount} working{onBreakCount > 0 ? ` · ${onBreakCount} on break` : ""}
+                </span>
+              )}
             </div>
 
             {/* Filter Search Box */}
@@ -400,14 +492,23 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
           <div className="flex-1 overflow-y-auto p-3 space-y-2">
             {filteredMembers.map((item) => {
               const isSelected = item.user.id === selectedMember?.user.id;
-              const isOnline =
-                item.availability?.isAvailable && !item.availability?.isOnBreak;
-              const isOnBreak = item.availability?.isOnBreak;
+              const status = memberStatus(item.availability);
+              const isOnline = status === "working";
+              const isOnBreak = status === "break";
 
               return (
                 <div
                   key={item.user.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => setSelectedUserId(item.user.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedUserId(item.user.id);
+                    }
+                  }}
                   className={`p-3 rounded-2xl border cursor-pointer transition flex items-center gap-3 ${
                     isSelected
                       ? "border-blue-500 shadow-md ring-1 ring-blue-500/50"
@@ -441,15 +542,43 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                       {item.user.email}
                     </p>
                   </div>
+                  <span
+                    className="flex items-center gap-1 text-[10px] font-semibold shrink-0 text-[var(--theme-text-muted)]"
+                    title={STATUS_LABEL[status]}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${STATUS_DOT[status]}`} />
+                    {STATUS_LABEL[status]}
+                  </span>
                 </div>
               );
             })}
+            {filteredMembers.length === 0 && (
+              <p className="text-center text-xs py-6 text-[var(--theme-text-muted)]">
+                {searchQuery.trim() ? "No one matches that search." : "No members to show."}
+              </p>
+            )}
           </div>
         </div>
 
         {/* Right Side: User Details & Attendance (Image 1 & Image 2) */}
         <div className="flex-1 overflow-y-auto p-6 sm:p-8 space-y-6">
-          {selectedMember ? (
+          {isLoading ? (
+            <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--theme-text-muted)]">
+              <Loader2 size={16} className="animate-spin" />
+              <span>Loading availability…</span>
+            </div>
+          ) : loadError ? (
+            <div className="h-full flex flex-col items-center justify-center gap-3 text-xs text-[var(--theme-text-muted)]">
+              <span>{loadError}</span>
+              <button
+                onClick={() => fetchTeam()}
+                className="px-3 py-1.5 rounded-xl border font-semibold hover:opacity-85"
+                style={{ borderColor: "var(--theme-border)", color: "var(--theme-text)" }}
+              >
+                Try again
+              </button>
+            </div>
+          ) : selectedMember ? (
             <>
               {/* Profile Header Banner */}
               <div
@@ -471,22 +600,18 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                     <div className="flex items-center gap-2 mt-1">
                       <span
                         className={`w-2 h-2 rounded-full ${
-                          isAvailableToday
+                          todayStatus === "working"
                             ? "bg-emerald-400 animate-pulse"
-                            : isOnBreakToday
+                            : todayStatus === "break"
                               ? "bg-amber-400"
-                              : "bg-slate-500"
+                              : todayStatus === "done"
+                                ? "bg-blue-400"
+                                : "bg-slate-500"
                         }`}
                       />
                       <span className="text-xs text-[var(--theme-text)]">
-                        {isAvailableToday
-                          ? "Available & Working"
-                          : isOnBreakToday
-                            ? "On Break"
-                            : todayRecord?.offTime
-                              ? "Shift Concluded"
-                              : "Offline"}{" "}
-                        • {selectedMember.user.role || "Software Developer"}
+                        {STATUS_LABEL[todayStatus]}
+                        {selectedMember.user.jobTitle?.trim() ? ` • ${selectedMember.user.jobTitle.trim()}` : ""}
                       </span>
                     </div>
                   </div>
@@ -566,7 +691,12 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                         <Clock size={16} className="text-blue-600 dark:text-blue-400" />
                         <span>Working Hours</span>
                       </div>
-                      {todayRecord?.isAvailable && !todayRecord?.offTime ? (
+                      {todayStatus === "break" ? (
+                        <span className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5 font-medium">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                          On break
+                        </span>
+                      ) : todayStatus === "working" ? (
                         <span className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 font-medium">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
                           Session in progress
@@ -590,19 +720,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                           Date
                         </span>
                         <p className="text-sm sm:text-base font-bold text-[var(--theme-text)] mt-1">
-                          {todayRecord?.availableTime
-                            ? new Date(
-                                todayRecord.availableTime,
-                              ).toLocaleDateString("en-US", {
-                                month: "long",
-                                day: "numeric",
-                                year: "numeric",
-                              })
-                            : new Date().toLocaleDateString("en-US", {
-                                month: "long",
-                                day: "numeric",
-                                year: "numeric",
-                              })}
+                          {prettyDate(todayRecord?.date ?? todayKey)}
                         </p>
                       </div>
 
@@ -625,14 +743,14 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                           className={`text-sm sm:text-base font-semibold mt-1 ${
                             todayRecord?.offTime
                               ? "text-[var(--theme-text)]"
-                              : todayRecord?.isAvailable
+                              : todayStatus === "working" || todayStatus === "break"
                                 ? "text-emerald-600 dark:text-emerald-400"
                                 : "text-[var(--theme-text-muted)]"
                           }`}
                         >
                           {todayRecord?.offTime
                             ? fmtTime(todayRecord.offTime)
-                            : todayRecord?.isAvailable
+                            : todayStatus === "working" || todayStatus === "break"
                               ? "Still Active"
                               : "—"}
                         </p>
@@ -645,11 +763,9 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                         <p className="text-sm sm:text-base font-bold text-blue-600 dark:text-blue-400 mt-1">
                           {todayRecord ? (
                             <>
-                              {formatMins(
-                                getEffectiveWorkingMinutes(todayRecord),
-                              )}{" "}
+                              {formatMins(todayTotals.netMins)}{" "}
                               <span className="text-xs font-normal text-[var(--theme-text-muted)]">
-                                {todayRecord.isAvailable && !todayRecord.offTime
+                                {!todayRecord.offTime
                                   ? "(Net Working Time - ongoing)"
                                   : "(Net Working Time)"}
                               </span>
@@ -666,52 +782,14 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                     {/* Calculation Summary Box */}
                     {todayRecord ? (
                       <div className="pt-4 border-t border-[var(--theme-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        {(() => {
-                          const breaks = todayRecord?.breaks || [];
-                          const breakMins = breaks.reduce(
-                            (acc, b) => acc + (b.breakDurationMinutes || 0),
-                            0,
-                          );
-
-                          let grossMins = 0;
-                          if (
-                            todayRecord?.availableTime &&
-                            todayRecord?.offTime
-                          ) {
-                            const startMs = new Date(
-                              todayRecord.availableTime,
-                            ).getTime();
-                            const endMs = new Date(
-                              todayRecord.offTime,
-                            ).getTime();
-                            grossMins = Math.max(
-                              0,
-                              Math.round((endMs - startMs) / 60000),
-                            );
-                          } else if (todayRecord?.availableTime) {
-                            const startMs = new Date(
-                              todayRecord.availableTime,
-                            ).getTime();
-                            grossMins = Math.max(
-                              0,
-                              Math.round((Date.now() - startMs) / 60000),
-                            );
-                          }
-
-                          const computedNetMins = Math.max(
-                            0,
-                            grossMins - breakMins,
-                          );
-
-                          return (
-                            <>
+                        <>
                               <div className="space-y-1 text-xs text-[var(--theme-text)]">
                                 <div className="flex items-center gap-4">
                                   <span className="text-[var(--theme-text-muted)]">
                                     Total Time:
                                   </span>
                                   <strong className="text-[var(--theme-text)]">
-                                    {formatMins(grossMins)}
+                                    {formatMins(todayTotals.grossMins)}
                                   </strong>
                                 </div>
                                 <div className="flex items-center gap-4">
@@ -719,7 +797,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                                     Break Time:
                                   </span>
                                   <strong className="text-[var(--theme-text)]">
-                                    {formatMins(breakMins)}
+                                    {formatMins(todayTotals.breakMins)}
                                   </strong>
                                 </div>
                               </div>
@@ -729,14 +807,12 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                                   Calculation:
                                 </span>
                                 <span className="font-mono font-bold text-blue-700 dark:text-blue-200">
-                                  {formatMins(grossMins)} –{" "}
-                                  {formatMins(breakMins)} ={" "}
-                                  {formatMins(computedNetMins)}
+                                  {formatMins(todayTotals.grossMins)} –{" "}
+                                  {formatMins(todayTotals.breakMins)} ={" "}
+                                  {formatMins(todayTotals.netMins)}
                                 </span>
                               </div>
                             </>
-                          );
-                        })()}
                       </div>
                     ) : (
                       <div className="pt-3 border-t border-[var(--theme-border)] flex items-center justify-between text-xs text-[var(--theme-text-muted)]">
@@ -745,12 +821,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                           <span className="text-[11px] text-[var(--theme-text-muted)]">
                             Last active on{" "}
                             <strong className="text-[var(--theme-text)]">
-                              {new Date(
-                                selectedMember.latestSession.availableTime,
-                              ).toLocaleDateString("en-US", {
-                                month: "short",
-                                day: "numeric",
-                              })}
+                              {prettyDate(selectedMember.latestSession.date, true)}
                             </strong>
                           </span>
                         )}
@@ -780,11 +851,11 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                               {fmtTime(todayRecord.availableTime)}
                             </strong>
                             <span className="text-[var(--theme-text)]">
-                              Logged into workspace via Orbit Desktop / Web
+                              Checked in
                             </span>
                           </div>
                           <span className="text-[var(--theme-text-muted)] text-[11px]">
-                            System Verified
+                            Check-in
                           </span>
                         </div>
 
@@ -804,7 +875,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                                 <span className="capitalize text-amber-700 dark:text-amber-300 font-medium">
                                   {b.breakReason}
                                 </span>{" "}
-                                ({b.breakDurationMinutes} mins)
+                                ({breakMinutes(b, todayRecord, nowMs)} mins)
                               </span>
                             </div>
                             <span className="text-[var(--theme-text-muted)] text-[11px]">
@@ -828,8 +899,8 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                             </strong>
                             <span className="text-[var(--theme-text)]">
                               {todayRecord.offTime
-                                ? `Checked out (Total Net: ${formatMins(getEffectiveWorkingMinutes(todayRecord))})`
-                                : "Status set to Available & Working"}
+                                ? `Checked out (Total Net: ${formatMins(todayTotals.netMins)})`
+                                : "Currently working"}
                             </span>
                           </div>
                           <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-[11px]">
@@ -844,11 +915,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                         <div className="p-4 rounded-xl bg-[var(--theme-bg-app)] border border-[var(--theme-border)] text-xs text-[var(--theme-text-muted)] flex items-center justify-between">
                           <span>
                             No attendance recorded for today (
-                            {new Date().toLocaleDateString("en-US", {
-                              month: "long",
-                              day: "numeric",
-                              year: "numeric",
-                            })}
+                            {prettyDate(todayRecord?.date ?? todayKey)}
                             ).
                           </span>
                           <button
@@ -894,6 +961,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                       <div className="flex items-center gap-2 self-start sm:self-auto">
                         <button
                           onClick={handlePrevMonth}
+                          aria-label="Previous month"
                           className="p-1.5 rounded-lg border hover:bg-[var(--theme-bg-surface-hover)] transition"
                           style={{ borderColor: "var(--theme-border)" }}
                         >
@@ -904,13 +972,33 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                         </span>
                         <button
                           onClick={handleNextMonth}
-                          className="p-1.5 rounded-lg border hover:bg-[var(--theme-bg-surface-hover)] transition"
+                          disabled={isFutureMonthBlocked}
+                          aria-label="Next month"
+                          className="p-1.5 rounded-lg border hover:bg-[var(--theme-bg-surface-hover)] transition disabled:opacity-30 disabled:cursor-not-allowed"
                           style={{ borderColor: "var(--theme-border)" }}
                         >
                           <ChevronRight size={16} />
                         </button>
                       </div>
                     </div>
+
+                    {historyError && (
+                      <div className="mb-4 flex items-center justify-between gap-3 px-3 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-600 dark:text-rose-300">
+                        <span>{historyError}</span>
+                        <button
+                          onClick={() => setHistoryReload((n) => n + 1)}
+                          className="font-semibold underline"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+                    {isLoadingMonth && (
+                      <div className="mb-3 flex items-center gap-2 text-xs text-[var(--theme-text-muted)]">
+                        <Loader2 size={13} className="animate-spin" />
+                        <span>Loading {monthNames[currentMonth - 1]}…</span>
+                      </div>
+                    )}
 
                     {/* Day-of-week Headers (M, T, W, T, F, S, S) */}
                     <div className="grid grid-cols-7 gap-2.5 mb-2 text-center text-xs font-semibold text-[var(--theme-text-muted)]">
@@ -944,23 +1032,30 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                         const record = recordsByDate.get(dateKey);
 
                         // Check if today
-                        const isCurrentDay =
-                          dayNum === new Date().getDate() &&
-                          currentMonth === new Date().getMonth() + 1 &&
-                          currentYear === new Date().getFullYear();
+                        const isCurrentDay = dateKey === todayKey;
+                        const isFutureDay = dateKey > todayKey;
 
                         const hasShift = Boolean(record);
-                        const durationMins = getEffectiveWorkingMinutes(record);
+                        const durationMins = computeDay(record, nowMs).netMins;
 
                         return (
                           <div
                             key={dateKey}
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`${prettyDate(dateKey)}${hasShift ? ", " + formatMins(durationMins) + " worked" : ", no attendance"}`}
                             onClick={() => handleDayClick(dayNum)}
-                            className={`h-16 sm:h-20 p-2 rounded-xl border flex flex-col justify-between cursor-pointer transition transform hover:scale-[1.02] shadow-xs ${
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                handleDayClick(dayNum);
+                              }
+                            }}
+                            className={`h-16 sm:h-20 p-2 rounded-xl border flex flex-col justify-between cursor-pointer transition transform hover:scale-[1.02] shadow-xs ${isFutureDay ? "opacity-50 " : ""}${
                               isCurrentDay
                                 ? "bg-blue-600 text-white border-blue-400 shadow-md ring-2 ring-blue-400/50"
                                 : hasShift
-                                  ? "bg-emerald-950/30 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-900/40"
+                                  ? "bg-emerald-500/15 border-emerald-500/40 text-[var(--theme-text)] hover:bg-emerald-500/25"
                                   : "bg-[var(--theme-bg-app)] border-[var(--theme-border)] text-[var(--theme-text-muted)] hover:bg-[var(--theme-bg-surface-hover)]"
                             }`}
                           >
@@ -969,7 +1064,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                                 {dayNum}
                               </span>
                               {isCurrentDay && (
-                                <span className="text-[9px] font-bold px-1 rounded bg-[var(--theme-bg-surface-hover)]">
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/25 text-white">
                                   Today
                                 </span>
                               )}
@@ -1004,8 +1099,14 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
 
       {/* 3. Modern Availability Details Modal (IMAGE 3 & Detailed Break History) */}
       {showDetailModal && (
-        <div className="fixed inset-0 bg-black/35 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
+        <div
+          className="fixed inset-0 bg-black/35 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150"
+          onMouseDown={(e) => e.target === e.currentTarget && setShowDetailModal(false)}
+        >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Availability details for ${modalDateLabel}`}
             className="w-full max-w-xl rounded-3xl border shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 flex flex-col max-h-[90vh]"
             style={{
               backgroundColor: "var(--theme-bg-surface)",
@@ -1014,7 +1115,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
             }}
           >
             {/* Header: Coral / Crimson Red Pill Header */}
-            <div className="bg-gradient-to-r from-[#F43F5E] via-[#EF4444] to-[#E11D48] px-6 py-4 flex items-center justify-between text-white shadow-sm shrink-0">
+            <div className="px-6 py-4 flex items-center justify-between shadow-sm shrink-0" style={{ backgroundColor: "var(--theme-primary)", color: "var(--theme-primary-text)" }}>
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-white">
                   <Calendar size={16} />
@@ -1023,7 +1124,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                   <h3 className="text-sm sm:text-base font-bold tracking-wide">
                     Availability Details - {modalDateLabel}
                   </h3>
-                  <p className="text-[11px] text-[var(--theme-text)]/80">
+                  <p className="text-[11px] opacity-80">
                     {selectedMember?.user.displayName} •{" "}
                     {selectedMember?.user.email}
                   </p>
@@ -1031,7 +1132,8 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
               </div>
               <button
                 onClick={() => setShowDetailModal(false)}
-                className="w-8 h-8 rounded-full bg-[var(--theme-bg-surface-hover)] hover:bg-[var(--theme-bg-surface-hover)] flex items-center justify-center text-[var(--theme-text)] transition"
+                aria-label="Close"
+                className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center transition"
               >
                 <X size={16} />
               </button>
@@ -1040,21 +1142,17 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
             {/* Modal Scrollable Body */}
             <div className="p-6 space-y-6 overflow-y-auto">
               {/* Top 3 KPI Summary Cards */}
-              <div className="grid grid-cols-3 gap-3 p-4 rounded-2xl bg-gradient-to-b from-[#F0F9FF] to-[#E0F2FE]/40 border border-[#BAE6FD]/80 shadow-xs">
+              <div className="grid grid-cols-3 gap-3 p-4 rounded-2xl bg-[var(--theme-bg-app)] border border-[var(--theme-border)] shadow-xs">
                 {/* 1. Net Working Hours */}
                 <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-[#0284C7] flex items-center justify-center text-white shrink-0 shadow-sm">
+                  <div className="w-11 h-11 rounded-2xl bg-[var(--theme-primary)] flex items-center justify-center text-white shrink-0 shadow-sm">
                     <Clock size={19} />
                   </div>
                   <div>
-                    <strong className="text-sm sm:text-base text-[#0C4A6E] block font-bold leading-tight">
-                      {selectedRecordForModal
-                        ? formatMins(
-                            getEffectiveWorkingMinutes(selectedRecordForModal),
-                          )
-                        : "0h 0m"}
+                    <strong className="text-sm sm:text-base text-[var(--theme-text)] block font-bold leading-tight">
+                      {formatMins(modalTotals.netMins)}
                     </strong>
-                    <span className="text-[10px] font-bold text-[#0369A1] tracking-wider uppercase mt-0.5 block">
+                    <span className="text-[10px] font-bold text-[var(--theme-primary)] tracking-wider uppercase mt-0.5 block">
                       Net Working Hours
                     </span>
                   </div>
@@ -1062,14 +1160,14 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
 
                 {/* 2. Breaks Taken */}
                 <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-[#0284C7] flex items-center justify-center text-white shrink-0 shadow-sm">
+                  <div className="w-11 h-11 rounded-2xl bg-[var(--theme-primary)] flex items-center justify-center text-white shrink-0 shadow-sm">
                     <Coffee size={19} />
                   </div>
                   <div>
-                    <strong className="text-sm sm:text-base text-[#0C4A6E] block font-bold leading-tight">
+                    <strong className="text-sm sm:text-base text-[var(--theme-text)] block font-bold leading-tight">
                       {selectedRecordForModal?.breaks?.length || 0}
                     </strong>
-                    <span className="text-[10px] font-bold text-[#0369A1] tracking-wider uppercase mt-0.5 block">
+                    <span className="text-[10px] font-bold text-[var(--theme-primary)] tracking-wider uppercase mt-0.5 block">
                       Breaks Taken
                     </span>
                   </div>
@@ -1077,14 +1175,14 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
 
                 {/* 3. Status */}
                 <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-[#0284C7] flex items-center justify-center text-white shrink-0 shadow-sm">
+                  <div className="w-11 h-11 rounded-2xl bg-[var(--theme-primary)] flex items-center justify-center text-white shrink-0 shadow-sm">
                     <CheckCircle2 size={19} />
                   </div>
                   <div>
-                    <strong className="text-sm sm:text-base text-[#0C4A6E] block font-bold leading-tight">
-                      {selectedRecordForModal?.offTime ? "Completed" : "Active"}
+                    <strong className="text-sm sm:text-base text-[var(--theme-text)] block font-bold leading-tight">
+                      {!selectedRecordForModal ? "No record" : selectedRecordForModal.offTime ? "Completed" : "Active"}
                     </strong>
-                    <span className="text-[10px] font-bold text-[#0369A1] tracking-wider uppercase mt-0.5 block">
+                    <span className="text-[10px] font-bold text-[var(--theme-primary)] tracking-wider uppercase mt-0.5 block">
                       Status
                     </span>
                   </div>
@@ -1093,18 +1191,18 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
 
               {/* Time Details Section */}
               <div className="space-y-3">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-[#475569]">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--theme-text-muted)]">
                   Time Details
                 </h4>
 
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0]">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-[var(--theme-bg-app)] border border-[var(--theme-border)]">
                   <div className="space-y-3 flex-1">
                     <div className="grid grid-cols-2 gap-4">
                       <div>
                         <span className="text-[10px] uppercase font-bold text-[var(--theme-text-muted)] block tracking-wide">
                           Start Time:
                         </span>
-                        <strong className="text-sm font-bold text-[#0F172A] mt-0.5 block">
+                        <strong className="text-sm font-bold text-[var(--theme-text)] mt-0.5 block">
                           {selectedRecordForModal?.availableTime
                             ? fmtTime(selectedRecordForModal.availableTime)
                             : "—"}
@@ -1115,7 +1213,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                         <span className="text-[10px] uppercase font-bold text-[var(--theme-text-muted)] block tracking-wide">
                           End Time:
                         </span>
-                        <strong className="text-sm font-bold text-[#0F172A] mt-0.5 block">
+                        <strong className="text-sm font-bold text-[var(--theme-text)] mt-0.5 block">
                           {selectedRecordForModal?.offTime
                             ? fmtTime(selectedRecordForModal.offTime)
                             : "—"}
@@ -1125,48 +1223,14 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                   </div>
 
                   {/* Sky Blue Summary Calculation Box */}
-                  <div className="p-4 rounded-2xl bg-[#F0F9FF] border border-[#BAE6FD] min-w-[210px] space-y-2 text-xs shadow-xs">
-                    {(() => {
-                      const netWorkingMinutes =
-                        selectedRecordForModal?.totalWorkingMinutes || 0;
-                      const breaks = selectedRecordForModal?.breaks || [];
-                      const totalBreakMin = breaks.reduce(
-                        (acc, b) => acc + (b.breakDurationMinutes || 0),
-                        0,
-                      );
-
-                      let grossMinutes = 0;
-                      if (
-                        selectedRecordForModal?.availableTime &&
-                        selectedRecordForModal?.offTime
-                      ) {
-                        const startMs = new Date(
-                          selectedRecordForModal.availableTime,
-                        ).getTime();
-                        const endMs = new Date(
-                          selectedRecordForModal.offTime,
-                        ).getTime();
-                        grossMinutes = Math.max(
-                          0,
-                          Math.round((endMs - startMs) / 60000),
-                        );
-                      } else {
-                        grossMinutes = netWorkingMinutes + totalBreakMin;
-                      }
-
-                      const finalNetMinutes = Math.max(
-                        0,
-                        grossMinutes - totalBreakMin,
-                      );
-
-                      return (
-                        <>
+                  <div className="p-4 rounded-2xl bg-[var(--theme-bg-app)] border border-[var(--theme-border)] min-w-[210px] space-y-2 text-xs shadow-xs">
+                    <>
                           <div className="flex items-center justify-between gap-3">
                             <span className="text-[10px] font-bold uppercase text-[var(--theme-text-muted)]">
                               Total Time:
                             </span>
-                            <strong className="text-xs font-bold text-[#0F172A]">
-                              {formatMins(grossMinutes)}
+                            <strong className="text-xs font-bold text-[var(--theme-text)]">
+                              {formatMins(modalTotals.grossMins)}
                             </strong>
                           </div>
 
@@ -1174,31 +1238,29 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                             <span className="text-[10px] font-bold uppercase text-[var(--theme-text-muted)]">
                               Break Time:
                             </span>
-                            <strong className="text-xs font-bold text-[#0F172A]">
-                              {formatMins(totalBreakMin)}
+                            <strong className="text-xs font-bold text-[var(--theme-text)]">
+                              {formatMins(modalTotals.breakMins)}
                             </strong>
                           </div>
 
-                          <div className="pt-1.5 border-t border-[#BAE6FD] flex items-center justify-between gap-3">
-                            <span className="text-[10px] font-bold uppercase text-[#0369A1]">
+                          <div className="pt-1.5 border-t border-[var(--theme-border)] flex items-center justify-between gap-3">
+                            <span className="text-[10px] font-bold uppercase text-[var(--theme-primary)]">
                               Net Working Time:
                             </span>
-                            <strong className="text-xs font-bold text-[#0284C7]">
-                              {formatMins(finalNetMinutes)}
+                            <strong className="text-xs font-bold text-[var(--theme-primary)]">
+                              {formatMins(modalTotals.netMins)}
                             </strong>
                           </div>
                         </>
-                      );
-                    })()}
                   </div>
                 </div>
               </div>
 
               {/* Enhanced Break History Section with Detailed Cards */}
-              <div className="pt-2 border-t border-[#E2E8F0] space-y-3">
+              <div className="pt-2 border-t border-[var(--theme-border)] space-y-3">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-[#1E293B] flex items-center gap-1.5">
-                    <Coffee size={14} className="text-[#0284C7]" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--theme-text)] flex items-center gap-1.5">
+                    <Coffee size={14} className="text-[var(--theme-primary)]" />
                     <span>Break History</span>
                   </h4>
                   {selectedRecordForModal?.breaks &&
@@ -1223,37 +1285,37 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                       const endTime = b.availableAfterBreak
                         ? fmtTime(b.availableAfterBreak)
                         : "In progress";
-                      const duration = b.breakDurationMinutes || 0;
+                      const duration = breakMinutes(b, selectedRecordForModal, nowMs);
                       const reasonName = b.breakReason || "Break";
 
                       return (
                         <div
                           key={b.id || idx}
-                          className="p-4 rounded-2xl bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#BAE6FD] shadow-xs hover:shadow-sm transition space-y-2.5"
+                          className="p-4 rounded-2xl bg-[var(--theme-bg-surface)] border border-[var(--theme-border)] hover:border-[var(--theme-primary)] shadow-xs hover:shadow-sm transition space-y-2.5"
                         >
                           {/* Break Title Header & Duration Pill */}
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2">
-                              <div className="w-7 h-7 rounded-lg bg-[#E0F2FE] flex items-center justify-center text-[#0284C7]">
+                              <div className="w-7 h-7 rounded-lg bg-[var(--theme-bg-surface-hover)] flex items-center justify-center text-[var(--theme-primary)]">
                                 <Coffee size={14} />
                               </div>
-                              <span className="font-bold text-xs text-[#0F172A]">
+                              <span className="font-bold text-xs text-[var(--theme-text)]">
                                 Break {idx + 1}
                               </span>
                             </div>
 
-                            <span className="px-3 py-1 rounded-full text-xs font-bold text-[#0284C7] bg-[#F0F9FF] border border-[#BAE6FD]">
+                            <span className="px-3 py-1 rounded-full text-xs font-bold text-[var(--theme-primary)] bg-[var(--theme-bg-app)] border border-[var(--theme-border)]">
                               {duration} min
                             </span>
                           </div>
 
                           {/* Detailed Start, End, and Reason Rows (Matching user design) */}
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs text-[#475569]">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs text-[var(--theme-text-muted)]">
                             <div>
                               <span className="text-[10px] uppercase font-bold text-[var(--theme-text-muted)] block">
                                 Start:
                               </span>
-                              <strong className="text-xs text-[#0F172A]">
+                              <strong className="text-xs text-[var(--theme-text)]">
                                 {startTime}
                               </strong>
                             </div>
@@ -1262,7 +1324,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                               <span className="text-[10px] uppercase font-bold text-[var(--theme-text-muted)] block">
                                 End:
                               </span>
-                              <strong className="text-xs text-[#0F172A]">
+                              <strong className="text-xs text-[var(--theme-text)]">
                                 {endTime}
                               </strong>
                             </div>
@@ -1271,7 +1333,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                               <span className="text-[10px] uppercase font-bold text-[var(--theme-text-muted)] block">
                                 Reason:
                               </span>
-                              <span className="font-semibold capitalize text-[#0284C7]">
+                              <span className="font-semibold capitalize text-[var(--theme-primary)]">
                                 {reasonName}
                               </span>
                             </div>
@@ -1281,7 +1343,7 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                     })}
                   </div>
                 ) : (
-                  <div className="py-8 rounded-2xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] flex flex-col items-center justify-center text-center text-[var(--theme-text-muted)] text-xs">
+                  <div className="py-8 rounded-2xl border border-dashed border-[var(--theme-border)] bg-[var(--theme-bg-app)] flex flex-col items-center justify-center text-center text-[var(--theme-text-muted)] text-xs">
                     <Coffee
                       size={32}
                       className="opacity-35 mb-2 text-[var(--theme-text-muted)]"
@@ -1295,10 +1357,10 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
             </div>
 
             {/* Modal Bottom Footer */}
-            <div className="px-6 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-end shrink-0">
+            <div className="px-6 py-3.5 border-t border-[var(--theme-border)] bg-[var(--theme-bg-app)] flex items-center justify-end shrink-0">
               <button
                 onClick={() => setShowDetailModal(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#E2E8F0] hover:bg-[#CBD5E1] text-[#1E293B] transition"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--theme-bg-surface-hover)] hover:opacity-80 text-[var(--theme-text)] transition"
               >
                 Close
               </button>

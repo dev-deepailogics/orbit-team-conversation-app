@@ -6,6 +6,7 @@ import { api } from "../../lib/api";
 import {
   ArrowLeft, CalendarCheck, ChevronLeft, ChevronRight, Download, FolderKanban, Shield, Table,
 } from "@/components/ui/icons";
+import { downloadCsvBlobAsXlsx } from "../../lib/spreadsheetDownload";
 import { DateRangePicker } from "./DateRangePicker";
 import { PickerItem, ReportPicker } from "./ReportPicker";
 
@@ -195,12 +196,7 @@ export function ReportsView({ workspace, members, onBack }: Props) {
         params: { from, to, ...filterParams },
         responseType: "blob",
       });
-      const url = URL.createObjectURL(res.data);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${report.key}-${workspace.slug}-${from}_to_${to}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
+      await downloadCsvBlobAsXlsx(res.data, `${report.key}-${workspace.slug}-${from}_to_${to}.xlsx`, report.title);
     } catch (err) {
       console.error("Report download failed:", err);
       alert("Could not download the report. Please try again.");
@@ -236,7 +232,7 @@ export function ReportsView({ workspace, members, onBack }: Props) {
         </button>
         <h1 className="text-2xl font-bold tracking-tight text-[var(--theme-text)]">Reports</h1>
         <p className="text-xs mt-1" style={{ color: "var(--theme-text-muted)" }}>
-          Pick a report, a date range and the people to include. View it here or download it as CSV (opens in Excel).
+          Pick a report, a date range and the people to include. View it here or download it as an Excel sheet.
         </p>
       </div>
 
@@ -346,7 +342,7 @@ export function ReportsView({ workspace, members, onBack }: Props) {
                 style={control}
               >
                 <Download size={13} />
-                <span>{isDownloading ? "Preparing…" : "Download CSV"}</span>
+                <span>{isDownloading ? "Preparing…" : "Download Excel"}</span>
               </button>
               {rangeError && <span className="w-full text-xs text-red-600 dark:text-red-400">{rangeError}</span>}
             </div>
