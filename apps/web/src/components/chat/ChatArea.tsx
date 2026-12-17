@@ -11,6 +11,7 @@ import {
   Smile,
   SmilePlus,
   Send,
+  Mic,
   MessageSquare,
   X,
   FileText,
@@ -88,6 +89,8 @@ import { MessageChangeNote } from "./MessageChangeNote";
 import { PendingMessageRow } from "./PendingMessageRow";
 import { MessageRowsSkeleton } from "./MessageRowsSkeleton";
 import { sendMessage } from "../../lib/outbox";
+import { VoiceRecorderBar } from "./VoiceRecorderBar";
+import { isVoiceRecordingSupported, type VoiceClip } from "../../lib/useVoiceRecorder";
 // Anonymous-feed warm accent (Figma amber/600); text uses a darker mix so it stays readable on any theme.
 const ANON_WARM = "#D97706";
 const ANON_WARM_TEXT = "color-mix(in srgb, #D97706 70%, var(--theme-text))";
@@ -285,6 +288,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   );
   const [showEmoji, setShowEmoji] = useState(false);
   const [showPollModal, setShowPollModal] = useState(false);
+  // Voice messages: the recorder replaces the text box while open. Anonymous channels don't offer it (a voice gives you away).
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  useEffect(() => setVoiceSupported(isVoiceRecordingSupported()), []);
+  // A recording belongs to the conversation it was started in: moving to another one drops it
+  useEffect(() => setVoiceOpen(false), [channel.id]);
   // A poll is started for one conversation; switching away (e.g. via a notification) drops the half-written one
   useEffect(() => setShowPollModal(false), [channel.id]);
   const [activeEmojiMessageId, setActiveEmojiMessageId] = useState<
@@ -712,6 +721,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setReplyingToMessage(null);
     setShowEmoji(false);
     // Your own message always scrolls into view
+    requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }));
+  };
+
+  // A recorded clip goes out as a message of its own (sent at once, like a text message), leaving any typed text and
+  // attached files in the composer untouched.
+  const handleSendVoice = (clip: VoiceClip) => {
+    if (!currentUser) return;
+    if (messagesFrom === "bots") onChangeMessagesFrom?.("people");
+    const staged = {
+      ...stageLocalFile(clip.file, { workspaceId: channel.workspaceId, channelId: channel.id, uploaderId: currentUser.id }),
+      isVoiceMessage: true,
+      durationMs: clip.durationMs,
+      waveform: clip.waveform,
+    };
+    sendMessage({ channelId: channel.id, content: "", attachments: [staged as any], quotedMessage: replyingToMessage });
+    setReplyingToMessage(null);
+    setVoiceOpen(false);
     requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }));
   };
 
@@ -2709,7 +2735,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     </div>
                   )}
 
+                  {/* Voice recorder (takes the editor's place while open; the editor stays mounted so nothing typed is lost) */}
+                  {voiceOpen && (
+                    <VoiceRecorderBar
+                      key={channel.id}
+                      onSend={handleSendVoice}
+                      onClose={() => {
+                        setVoiceOpen(false);
+                        setTimeout(() => editorRef.current?.focus(), 50);
+                      }}
+                    />
+                  )}
                   {/* Live WYSIWYG In-Place Rich Text Editor */}
+                  <div className={voiceOpen ? "hidden" : undefined}>
                   <RichTextEditor
                     key={channel.id}
                     ref={editorRef}
@@ -2732,6 +2770,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     onPasteFiles={handlePasteFiles}
                     onSubmit={() => handleSendMessage()}
                   />
+                  </div>
 
                   {/* Action Bar */}
                   <div className="flex items-center gap-0.5 px-2.5 pb-2.5 rounded-b-xl">
@@ -2780,6 +2819,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         onClick: () => setShowPollModal(true),
                         active: showPollModal,
                       },
+                      ...(voiceSupported && !channel.isAnonymous
+                        ? [
+                            {
+                              title: "Record a voice message",
+                              Icon: Mic,
+                              onClick: () => setVoiceOpen(true),
+                              active: voiceOpen,
+                            },
+                          ]
+                        : []),
                       {
                         title: "Record a screen clip (Loom-style)",
                         Icon: Video,

@@ -15,6 +15,10 @@ export interface UploadedFile {
   fileSize: number;
   storageProvider: string;
   uploader?: { id: string; username: string; displayName: string; avatarUrl?: string | null } | null;
+  /** Set on a recorded voice message (see VOICE_MESSAGE_LIMITS). Plain uploads leave these out. */
+  isVoiceMessage?: boolean;
+  durationMs?: number | null;
+  waveform?: number[];
 }
 
 export interface UploadOptions {

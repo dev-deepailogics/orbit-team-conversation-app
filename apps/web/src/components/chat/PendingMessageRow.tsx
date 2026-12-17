@@ -1,11 +1,12 @@
 import React from 'react';
-import { Loader2, Paperclip, RotateCcw, Trash2, AlertTriangle } from '@/components/ui/icons';
+import { Loader2, Mic, Paperclip, RotateCcw, Trash2, AlertTriangle } from '@/components/ui/icons';
 import type { PendingMessage } from '../../stores/chatStore';
 import { discardMessage, retryMessage, useUploadProgress } from '../../lib/outbox';
 import { Avatar } from '../project/projectViewUtils';
 import { DANGER } from '../channel/modalKit';
 import { AnonAvatar } from './AnonAvatar';
 import { MarkdownRenderer, type MentionMember } from './MarkdownRenderer';
+import { formatDuration } from '../../lib/voice';
 
 interface PendingMessageRowProps {
   pending: PendingMessage;
@@ -96,8 +97,8 @@ export const PendingMessageRow: React.FC<PendingMessageRowProps> = ({
                   className="relative overflow-hidden h-7 max-w-[260px] px-2 rounded-md border flex items-center gap-1.5 text-xs"
                   style={{ borderColor: 'var(--theme-border)', color: 'var(--theme-text)' }}
                 >
-                  <Paperclip size={12} className="shrink-0" />
-                  <span className="truncate">{a.fileName}</span>
+                  {a.isVoiceMessage ? <Mic size={12} className="shrink-0" /> : <Paperclip size={12} className="shrink-0" />}
+                  <span className="truncate">{a.isVoiceMessage ? `Voice message · ${formatDuration(a.durationMs ?? 0)}` : a.fileName}</span>
                   {percent !== undefined && percent < 100 && (
                     <span className="tabular-nums shrink-0 font-semibold" style={{ color: 'var(--theme-primary)' }}>
                       {percent}%

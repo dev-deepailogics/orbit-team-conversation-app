@@ -30,12 +30,15 @@ import './globals.css';
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://orbit.chat'),
+  metadataBase: new URL('https://zerorbits.com'),
   manifest: '/manifest.webmanifest',
-  icons: { icon: '/icon-192.png', apple: '/icon-192.png' },
+  icons: {
+    icon: [{ url: '/brand/pinwheel-color.svg', type: 'image/svg+xml' }, { url: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
+    apple: '/apple-icon.png',
+  },
   title: {
-    default: 'Orbit - All-in-One Team Collaboration Workspace',
-    template: '%s | Orbit',
+    default: 'Zerorbit - All-in-One Team Collaboration Workspace',
+    template: '%s | Zerorbit',
   },
   description:
     'The unified team collaboration workspace. Chat channels, interactive canvas whiteboard, agile ticket boards, rich collaborative docs, team availability, and calling.',
@@ -50,18 +53,18 @@ export const metadata: Metadata = {
     'team chat',
     'voice and video calling',
   ],
-  authors: [{ name: 'Orbit Core Team' }],
+  authors: [{ name: 'Zerorbit Core Team' }],
   openGraph: {
-    title: 'Orbit - All-in-One Team Collaboration Workspace',
+    title: 'Zerorbit - All-in-One Team Collaboration Workspace',
     description:
       'All-in-one team workspace: channels, interactive whiteboard canvas, project tickets, collaborative documents, team availability, and calling.',
-    url: 'https://orbit.chat',
-    siteName: 'Orbit',
+    url: 'https://zerorbits.com',
+    siteName: 'Zerorbit',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Orbit - All-in-One Team Collaboration Workspace',
+    title: 'Zerorbit - All-in-One Team Collaboration Workspace',
     description:
       'All-in-one team workspace: channels, interactive whiteboard canvas, project tickets, collaborative documents, team availability, and calling.',
   },

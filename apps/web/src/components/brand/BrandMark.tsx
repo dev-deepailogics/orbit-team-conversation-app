@@ -23,13 +23,13 @@ export const BrandPinwheel: React.FC<{
   />
 );
 
-/** "orbit" wordmark: Lato Black, lowercase, tight tracking (guideline lockup). */
+/** "zerorbit" wordmark: Lato Black, lowercase, tight tracking (guideline lockup). */
 export const Wordmark: React.FC<{
   size: number;
   tracking: number;
   color?: string;
   children?: React.ReactNode;
-}> = ({ size, tracking, color = "var(--theme-text)", children = "orbit" }) => (
+}> = ({ size, tracking, color = "var(--theme-text)", children = "zerorbit" }) => (
   <span
     className="whitespace-nowrap leading-[normal]"
     style={{ fontFamily: "'Lato', sans-serif", fontWeight: 900, fontSize: size, letterSpacing: tracking, color }}

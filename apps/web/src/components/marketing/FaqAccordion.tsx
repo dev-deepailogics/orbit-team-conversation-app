@@ -13,27 +13,27 @@ interface FaqItem {
 const FAQ_ITEMS: FaqItem[] = [
   {
     category: 'Self-Hosting',
-    question: 'Can I self-host Orbit on any VPS or bare-metal server?',
+    question: 'Can I self-host Zerorbit on any VPS or bare-metal server?',
     answer:
-      'Yes, 100%. Orbit is distributed with a complete Docker Compose file that spins up Fastify, PostgreSQL 16, Redis 7, and the WebRTC media calling engine in a single network. A standard 2 vCPU / 4GB RAM VPS on Hetzner, DigitalOcean, or AWS handles hundreds of concurrent team members with ease.',
+      'Yes, 100%. Zerorbit is distributed with a complete Docker Compose file that spins up Fastify, PostgreSQL 16, Redis 7, and the WebRTC media calling engine in a single network. A standard 2 vCPU / 4GB RAM VPS on Hetzner, DigitalOcean, or AWS handles hundreds of concurrent team members with ease.',
   },
   {
     category: 'Migration',
-    question: 'How compatible is Orbit with existing Slack bots and webhooks?',
+    question: 'How compatible is Zerorbit with existing Slack bots and webhooks?',
     answer:
-      'Orbit provides a Slack-compatible Bearer token engine (xoxb- tokens) and implements the standard /chat.postMessage endpoints. Your GitHub actions, Sentry alerts, CI/CD pipelines, and custom scripts can point directly to Orbit without changing their payload structures.',
+      'Zerorbit provides a Slack-compatible Bearer token engine (xoxb- tokens) and implements the standard /chat.postMessage endpoints. Your GitHub actions, Sentry alerts, CI/CD pipelines, and custom scripts can point directly to Zerorbit without changing their payload structures.',
   },
   {
     category: 'Audio & Video',
-    question: 'How does Orbit achieve ultra-low latency audio/video calling?',
+    question: 'How does Zerorbit achieve ultra-low latency audio/video calling?',
     answer:
-      'Rather than using unscalable mesh peer-to-peer connections or expensive third-party proprietary clouds, Orbit bundles a self-hosted WebRTC calling engine. This provides adaptive bitrate distribution, active speaker detection, and sub-50ms peer latency even across multi-party screen shares.',
+      'Rather than using unscalable mesh peer-to-peer connections or expensive third-party proprietary clouds, Zerorbit bundles a self-hosted WebRTC calling engine. This provides adaptive bitrate distribution, active speaker detection, and sub-50ms peer latency even across multi-party screen shares.',
   },
   {
     category: 'Security & Privacy',
-    question: 'Does Orbit send any telemetry or conversation logs back to your servers?',
+    question: 'Does Zerorbit send any telemetry or conversation logs back to your servers?',
     answer:
-      'Zero. Unlike commercial cloud chat applications that log telemetry, parse message contents for ad profiles, or train proprietary LLMs, Orbit does not include any analytics trackers, third-party beacons, or telemetry backdoors. Your messages live exclusively on your PostgreSQL database.',
+      'Zero. Unlike commercial cloud chat applications that log telemetry, parse message contents for ad profiles, or train proprietary LLMs, Zerorbit does not include any analytics trackers, third-party beacons, or telemetry backdoors. Your messages live exclusively on your PostgreSQL database.',
   },
   {
     category: 'Sovereignty',
@@ -45,7 +45,7 @@ const FAQ_ITEMS: FaqItem[] = [
     category: 'Clients',
     question: 'Are there desktop and mobile applications available?',
     answer:
-      'Yes! Orbit is designed with responsive Progressive Web App (PWA) architecture and also supports dedicated wrappers for macOS, Linux, and Windows, alongside an iOS and Android React Native mobile codebase.',
+      'Yes! Zerorbit is designed with responsive Progressive Web App (PWA) architecture and also supports dedicated wrappers for macOS, Linux, and Windows, alongside an iOS and Android React Native mobile codebase.',
   },
 ];
 

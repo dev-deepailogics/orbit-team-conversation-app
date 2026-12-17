@@ -7,7 +7,7 @@ export default function robots(): MetadataRoute.Robots {
       allow: '/',
       disallow: ['/app', '/admin', '/share/'],
     },
-    sitemap: 'https://orbit.chat/sitemap.xml',
+    sitemap: 'https://zerorbits.com/sitemap.xml',
   };
 }
 

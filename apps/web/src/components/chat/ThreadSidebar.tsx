@@ -4,7 +4,7 @@ import { CopyMessageButton } from './CopyMessageButton';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Avatar } from '@/components/project/projectViewUtils';
 import { Message, UserProfile, Channel } from '@orbit/types';
-import { X, Send, CornerUpLeft, Smile, SmilePlus, Type, Paperclip, FileText, Loader2, Pencil, Trash2, ChevronDown, ListChecks } from '@/components/ui/icons';
+import { X, Send, Mic, CornerUpLeft, Smile, SmilePlus, Type, Paperclip, FileText, Loader2, Pencil, Trash2, ChevronDown, ListChecks } from '@/components/ui/icons';
 import { addTodoFromMessage } from '../../lib/todos';
 import { api } from '../../lib/api';
 import { discardStagedUpload } from '../../lib/stagedUploads';
@@ -27,6 +27,8 @@ import { MessageChangeNote } from './MessageChangeNote';
 import { MessageRowsSkeleton } from './MessageRowsSkeleton';
 import { PendingMessageRow } from './PendingMessageRow';
 import { sendMessage } from '../../lib/outbox';
+import { VoiceRecorderBar } from './VoiceRecorderBar';
+import { isVoiceRecordingSupported, type VoiceClip } from '../../lib/useVoiceRecorder';
 import { useResizableSidebar, ResizableSidebarOptions } from '../layout/useResizableSidebar';
 
 // Shared by the panel and its loading skeleton so both open at the width the user last dragged it to
@@ -128,6 +130,12 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   const [isUploading, setIsUploading] = useState(false);
   const [activeEmojiMessageId, setActiveEmojiMessageId] = useState<string | null>(null);
   const [showComposerEmoji, setShowComposerEmoji] = useState(false);
+  // Voice replies: the recorder replaces the text box while open (not offered in anonymous threads: a voice gives you away)
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  useEffect(() => setVoiceSupported(isVoiceRecordingSupported()), []);
+  // A recording belongs to the thread it was started in
+  useEffect(() => setVoiceOpen(false), [parentMessage.id]);
   const [topEmojis, setTopEmojis] = useState<string[]>(['👍', '❤️', '🔥', '🎉', '🚀']);
   const [showFormatting, setShowFormatting] = useState(true);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -453,6 +461,31 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
     setThreadAttachments([]);
     setReplyingToMessage(null);
     setShowComposerEmoji(false);
+    requestAnimationFrame(() => repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
+  };
+
+  // A recorded clip goes out as a reply of its own, leaving any typed text and attached files in the composer untouched.
+  const handleSendVoice = (clip: VoiceClip) => {
+    if (!currentUser) return;
+    const staged = {
+      ...stageLocalFile(clip.file, {
+        workspaceId: currentWorkspace?.id,
+        channelId: parentMessage.channelId || undefined,
+        uploaderId: currentUser.id,
+      }),
+      isVoiceMessage: true,
+      durationMs: clip.durationMs,
+      waveform: clip.waveform,
+    };
+    sendMessage({
+      channelId: parentMessage.channelId,
+      parentMessageId: parentMessage.id,
+      content: '',
+      attachments: [staged as any],
+      quotedMessage: replyingToMessage,
+    });
+    setReplyingToMessage(null);
+    setVoiceOpen(false);
     requestAnimationFrame(() => repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
   };
 
@@ -1134,6 +1167,17 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
             </div>
           )}
 
+          {voiceOpen && (
+            <VoiceRecorderBar
+              key={parentMessage.id}
+              onSend={handleSendVoice}
+              onClose={() => {
+                setVoiceOpen(false);
+                setTimeout(() => editorRef.current?.focus(), 50);
+              }}
+            />
+          )}
+          <div className={voiceOpen ? 'hidden' : undefined}>
           <RichTextEditor
             key={parentMessage.id}
             ref={editorRef}
@@ -1150,6 +1194,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
             onSubmit={() => handleSendReply()}
             onPasteFiles={(files) => handleIncomingFiles(files, showCompressModal)}
           />
+          </div>
           <div className="flex items-center justify-between px-2 py-1.5 bg-[var(--theme-bg-app)] border-t border-[var(--theme-border)] rounded-b-lg">
             <div className="flex items-center gap-1">
               <input
@@ -1183,6 +1228,20 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                     <X size={12} />
                   </button>
                 </span>
+              )}
+
+              {voiceSupported && !isParentAnon && (
+                <button
+                  type="button"
+                  onClick={() => setVoiceOpen(true)}
+                  title="Record a voice message"
+                  aria-label="Record a voice message"
+                  className={`p-1 rounded transition ${
+                    voiceOpen ? 'bg-[var(--theme-bg-surface-hover)] text-[var(--theme-text)]' : 'text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)]'
+                  }`}
+                >
+                  <Mic size={14} />
+                </button>
               )}
 
               <button

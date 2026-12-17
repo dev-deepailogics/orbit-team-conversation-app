@@ -121,7 +121,7 @@ export function ContactView() {
               <ShieldCheck className="w-5 h-5 text-indigo-600 dark:text-cyan-400 shrink-0 mt-0.5" />
               <div>
                 <strong className="text-slate-900 dark:text-white block mb-0.5">Enterprise Security & Compliance:</strong>
-                Looking to deploy Orbit across your enterprise organization with custom compliance, data sovereignty, and priority support? Reach out to our dedicated support team.
+                Looking to deploy Zerorbit across your enterprise organization with custom compliance, data sovereignty, and priority support? Reach out to our dedicated support team.
               </div>
             </div>
           </div>
@@ -140,7 +140,7 @@ export function ContactView() {
             <span>FREQUENTLY ASKED QUESTIONS</span>
           </div>
           <h2 className="font-display font-black text-3xl sm:text-4xl text-slate-900 dark:text-white tracking-tight">
-            Common questions about Orbit
+            Common questions about Zerorbit
           </h2>
         </div>
 

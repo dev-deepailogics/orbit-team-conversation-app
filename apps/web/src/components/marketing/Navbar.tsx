@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { motion, AnimatePresence, useScroll, useMotionValueEvent } from 'framer-motion';
 import {
-  Layers,
   Menu,
   X,
   ArrowRight,
@@ -14,6 +13,7 @@ import {
   Github,
 } from '@/components/ui/icons';
 import { ThemeToggle } from './ThemeToggle';
+import { Lockup } from '@/components/brand/BrandMark';
 
 interface NavLinkItem {
   label: string;
@@ -80,19 +80,10 @@ export function Navbar() {
           {/* Logo */}
           <Link
             href="/"
-            className="flex items-center gap-2.5 group focus:outline-none"
-            aria-label="Orbit Home"
+            className="flex items-center gap-2.5 group focus:outline-none text-slate-900 dark:text-white"
+            aria-label="Zerorbit Home"
           >
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-cyan-400 p-[1px] shadow-lg shadow-indigo-500/20 group-hover:shadow-indigo-500/40 transition-shadow">
-              <div className="w-full h-full bg-white dark:bg-zinc-950 rounded-[11px] flex items-center justify-center">
-                <Layers className="w-5 h-5 text-indigo-500 dark:text-indigo-400 group-hover:scale-110 transition-transform" />
-              </div>
-            </div>
-            <div className="flex flex-col">
-              <span className="font-display font-black text-xl tracking-tight text-slate-900 dark:text-white">
-                ORBIT
-              </span>
-            </div>
+            <Lockup mark={36} color="currentColor" />
           </Link>
 
           {/* Desktop Nav Links */}
@@ -149,7 +140,7 @@ export function Navbar() {
             >
               <span className="absolute inset-0 bg-gradient-to-r from-indigo-500 via-purple-500 to-cyan-400 rounded-full animate-gradient opacity-90 group-hover:opacity-100 transition-opacity" />
               <span className="relative px-4 py-2 rounded-full bg-indigo-600 text-white dark:bg-zinc-950 dark:text-white flex items-center gap-1.5 group-hover:bg-opacity-90 transition-all font-semibold shadow-sm">
-                <span>Open Orbit</span>
+                <span>Open Zerorbit</span>
                 <ArrowRight className="w-4 h-4 text-cyan-200 dark:text-cyan-400 group-hover:translate-x-0.5 transition-transform" />
               </span>
             </Link>

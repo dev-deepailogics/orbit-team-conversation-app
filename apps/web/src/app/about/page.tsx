@@ -4,12 +4,12 @@ import { AboutView } from '@/components/marketing/AboutView';
 export const metadata: Metadata = {
   title: 'About & Manifesto',
   description:
-    'Why we built Orbit: Bringing data sovereignty, ultra-low latency, and modern design back to team communication.',
+    'Why we built Zerorbit: Bringing data sovereignty, ultra-low latency, and modern design back to team communication.',
   openGraph: {
-    title: 'About & Manifesto | Orbit',
+    title: 'About & Manifesto | Zerorbit',
     description:
-      'Why we built Orbit: Bringing data sovereignty, ultra-low latency, and modern design back to team communication.',
-    url: 'https://orbit.chat/about',
+      'Why we built Zerorbit: Bringing data sovereignty, ultra-low latency, and modern design back to team communication.',
+    url: 'https://zerorbits.com/about',
   },
 };
 

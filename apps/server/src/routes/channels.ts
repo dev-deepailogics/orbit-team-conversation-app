@@ -4,7 +4,7 @@ import { SOCKET_EVENTS, type MessageSource } from "@orbit/types";
 import { z } from "zod";
 import { audit } from "../services/audit.js";
 import { emitToPublicChannel, workspaceGuestsRoom } from "../services/permissions.js";
-import { applyAttachments, prepareAttachments } from "../services/attachments.js";
+import { applyAttachments, attachmentInputSchema, prepareAttachments } from "../services/attachments.js";
 import { deleteUnusedFiles, fileKeyFromUrl } from "../services/storedFiles.js";
 import {
   ACTIVITY_CHANNEL,
@@ -60,19 +60,7 @@ const postMessageSchema = z
   .object({
     content: z.string().optional().default(""),
     quotedMessageId: z.string().optional(),
-    attachments: z
-      .array(
-        z.object({
-          id: z.string().optional(),
-          fileUrl: z.string(),
-          fileName: z.string(),
-          fileType: z.string(),
-          fileSize: z.number(),
-          fileKey: z.string().optional(),
-          storageProvider: z.string().optional(),
-        }),
-      )
-      .optional(),
+    attachments: z.array(attachmentInputSchema).optional(),
     // A poll is a message of its own: its content is generated, and it carries no attachments or quote
     poll: pollInputSchema.optional(),
     // The sender's own id for the message it is showing as "sending"; echoed back (response and broadcast) so it can
