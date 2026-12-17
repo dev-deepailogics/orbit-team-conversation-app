@@ -1,4 +1,5 @@
 import { FastifyInstance, FastifyPluginOptions, FastifyRequest } from "fastify";
+import { randomBytes } from "crypto";
 import { z } from "zod";
 import fs from "fs";
 import { prisma } from "@orbit/db";
@@ -795,13 +796,25 @@ export async function mailRoutes(
   );
 }
 
-function renderOAuthCallbackPage(payload: {
-  status: "success" | "error";
-  provider: string;
-  email?: string;
-  accountId?: string;
-  error?: string;
-}) {
+function escapeHtmlText(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sendOAuthCallbackPage(
+  reply: any,
+  payload: {
+    status: "success" | "error";
+    provider: string;
+    email?: string;
+    accountId?: string;
+    error?: string;
+  }
+) {
   const clientOrigin = getClientOrigin();
   const redirectParams = new URLSearchParams({
     view: "mail",
@@ -812,31 +825,47 @@ function renderOAuthCallbackPage(payload: {
   if (payload.error) redirectParams.set("mailOAuthError", payload.error);
   const fallbackUrl = `${clientOrigin}/app?${redirectParams.toString()}`;
 
+  const nonce = randomBytes(16).toString("base64");
   const safeJson = JSON.stringify({
     type: "orbit-mail-oauth",
     ...payload,
   }).replace(/</g, "\\u003c");
   const safeOrigin = JSON.stringify(clientOrigin);
   const safeFallbackUrl = JSON.stringify(fallbackUrl);
+  const escapedFallbackHref = escapeHtmlText(fallbackUrl);
+  const escapedError = payload.error ? escapeHtmlText(payload.error) : "";
 
-  return `<!DOCTYPE html>
+  // Override Helmet's default-src 'none' CSP for this HTML callback page with a strict per-response nonce
+  reply.header(
+    "Content-Security-Policy",
+    `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`
+  );
+  reply.header("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  reply.header("Cache-Control", "no-store");
+
+  const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <title>Orbit Webmail</title>
-  <style>
+  <style nonce="${nonce}">
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #090d16; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
-    .box { text-align: center; padding: 24px 32px; border-radius: 16px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); max-width: 380px; }
+    .box { text-align: center; padding: 24px 32px; border-radius: 16px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); max-width: 420px; }
     h2 { margin: 0 0 8px; font-size: 16px; }
-    p { margin: 0; font-size: 13px; color: #94a3b8; }
+    p { margin: 0; font-size: 13px; color: #94a3b8; line-height: 1.5; }
+    .err { margin-top: 10px; font-size: 12px; color: #fca5a5; word-break: break-word; }
+    a { display: inline-block; margin-top: 14px; font-size: 12px; color: #34d399; text-decoration: none; }
+    a:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
   <div class="box">
     <h2>${payload.status === "success" ? "Email account connected!" : "Could not connect email account"}</h2>
     <p>${payload.status === "success" ? "Syncing your inbox now. This window will close automatically..." : "Returning to Orbit..."}</p>
+    ${escapedError ? `<p class="err">${escapedError}</p>` : ""}
+    <a href="${escapedFallbackHref}">Return to Orbit</a>
   </div>
-  <script>
+  <script nonce="${nonce}">
     (function () {
       var msg = ${safeJson};
       var origin = ${safeOrigin};
@@ -852,6 +881,8 @@ function renderOAuthCallbackPage(payload: {
   </script>
 </body>
 </html>`;
+
+  return reply.type("text/html; charset=utf-8").send(html);
 }
 
 export async function handleMailOAuthCallback(
@@ -868,40 +899,28 @@ export async function handleMailOAuthCallback(
   const { code, state, error, error_description } = query;
 
   if (error) {
-    return reply
-      .type("text/html")
-      .send(
-        renderOAuthCallbackPage({
-          status: "error",
-          provider,
-          error: error_description || error,
-        })
-      );
+    return sendOAuthCallbackPage(reply, {
+      status: "error",
+      provider,
+      error: error_description || error,
+    });
   }
 
   if (!code || !state) {
-    return reply
-      .type("text/html")
-      .send(
-        renderOAuthCallbackPage({
-          status: "error",
-          provider,
-          error: "Missing authorization code or state.",
-        })
-      );
+    return sendOAuthCallbackPage(reply, {
+      status: "error",
+      provider,
+      error: "Missing authorization code or state.",
+    });
   }
 
   const pending = consumePendingOAuthState(state, provider);
   if (!pending) {
-    return reply
-      .type("text/html")
-      .send(
-        renderOAuthCallbackPage({
-          status: "error",
-          provider,
-          error: "Authorization session expired or invalid. Please try again.",
-        })
-      );
+    return sendOAuthCallbackPage(reply, {
+      status: "error",
+      provider,
+      error: "Authorization session expired or invalid. Please try again.",
+    });
   }
 
   try {
@@ -968,27 +987,19 @@ export async function handleMailOAuthCallback(
     // Kick off initial inbox sync immediately
     await queueMailSync(account.id);
 
-    return reply
-      .type("text/html")
-      .send(
-        renderOAuthCallbackPage({
-          status: "success",
-          provider,
-          email: account.email,
-          accountId: account.id,
-        })
-      );
+    return sendOAuthCallbackPage(reply, {
+      status: "success",
+      provider,
+      email: account.email,
+      accountId: account.id,
+    });
   } catch (err: any) {
     fastify.log.error(err, `Mail OAuth callback failed for ${provider}`);
-    return reply
-      .type("text/html")
-      .send(
-        renderOAuthCallbackPage({
-          status: "error",
-          provider,
-          error: err.message || "Failed to complete OAuth connection.",
-        })
-      );
+    return sendOAuthCallbackPage(reply, {
+      status: "error",
+      provider,
+      error: err.message || "Failed to complete OAuth connection.",
+    });
   }
 }
 

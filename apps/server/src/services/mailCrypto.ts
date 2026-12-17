@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "crypto";
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "crypto";
 
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12; // 96 bits recommended for GCM
@@ -22,14 +22,22 @@ function getEncryptionKey(): Buffer {
     }
   }
 
+  // In production, if MAIL_ENCRYPTION_KEY is not explicitly provided, derive a dedicated
+  // 32-byte AES-256-GCM key from JWT_SECRET via HKDF-SHA256 (same pattern as secretBox.ts).
+  const jwtSecret = process.env.JWT_SECRET?.trim();
   if (process.env.NODE_ENV === "production") {
+    if (jwtSecret && jwtSecret.length >= 16) {
+      return Buffer.from(
+        hkdfSync("sha256", jwtSecret, "orbit", "orbit-mail-credentials-v1", 32)
+      );
+    }
     throw new Error(
       "MAIL_ENCRYPTION_KEY is required in production. Must be a 32-byte key (64 hex characters)."
     );
   }
 
   // Consistent dev fallback key based on server secret if available, or static dev key
-  const fallback = process.env.JWT_SECRET || "orbit_default_mail_dev_secret_key_32_bytes!!";
+  const fallback = jwtSecret || "orbit_default_mail_dev_secret_key_32_bytes!!";
   return Buffer.from(fallback.padEnd(32, "0").slice(0, 32), "utf-8");
 }
 
