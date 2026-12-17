@@ -4,7 +4,7 @@ import { prisma, Prisma } from '@orbit/db';
 import { POLL_LIMITS, SOCKET_EVENTS } from '@orbit/types';
 import { z } from 'zod';
 import { audit } from '../services/audit.js';
-import { applyAttachments, prepareAttachments } from '../services/attachments.js';
+import { applyAttachments, attachmentInputSchema, prepareAttachments } from '../services/attachments.js';
 import { quotedMessageInclude, verifyMessageAccess, verifyQuotable, verifyWorkspaceMember, visibleChannelsWhere } from '../utils/security.js';
 import { handleMessageMentions } from '../services/mentionService.js';
 import { emitPerViewer, getOrCreateAnonProfile, sanitizeMessageForViewer } from '../services/anonymousService.js';
@@ -52,15 +52,7 @@ const FILE_TYPE_WHERE: Record<string, Prisma.AttachmentWhereInput[]> = {
 const threadReplySchema = z.object({
   content: z.string().optional().default(''),
   quotedMessageId: z.string().optional(),
-  attachments: z.array(z.object({
-    id: z.string().optional(),
-    fileUrl: z.string(),
-    fileName: z.string(),
-    fileType: z.string(),
-    fileSize: z.number(),
-    fileKey: z.string().optional(),
-    storageProvider: z.string().optional(),
-  })).optional(),
+  attachments: z.array(attachmentInputSchema).optional(),
   // Echoed back so the sender can swap its "sending" placeholder for the reply (see the channel message route)
   clientId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
 }).refine((data) => (data.content && data.content.trim().length > 0) || (data.attachments && data.attachments.length > 0), {

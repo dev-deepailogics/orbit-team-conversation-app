@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/icons';
 import { downloadHref, fileHref } from '@/lib/fileUrls';
 import { FilePreviewModal } from './FilePreviewModal';
+import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
 const fileTypeLabel = (fileName: string, category: string) => {
   const ext = fileName.includes('.') ? fileName.split('.').pop()!.toUpperCase() : '';
@@ -113,11 +114,12 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
   const activeAttachments = attachments.filter((a) => !a.isDeleted);
   if (activeAttachments.length === 0) return null;
 
+  // A voice message is always shown by the voice player, whatever its file is called.
   const images = activeAttachments.filter(
-    (a) => getFileCategory(a.fileType, a.fileName) === 'image' && !failedImageIds[a.id]
+    (a) => !a.isVoiceMessage && getFileCategory(a.fileType, a.fileName) === 'image' && !failedImageIds[a.id]
   );
   const nonImages = activeAttachments.filter(
-    (a) => getFileCategory(a.fileType, a.fileName) !== 'image' || failedImageIds[a.id]
+    (a) => a.isVoiceMessage || getFileCategory(a.fileType, a.fileName) !== 'image' || failedImageIds[a.id]
   );
 
   const getFullFileUrl = fileHref;
@@ -239,9 +241,32 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
         </div>
       )}
 
+      {/* 2a. Voice messages */}
+      {nonImages
+        .filter((a) => a.isVoiceMessage)
+        .map((voice) => (
+          <VoiceMessagePlayer
+            key={voice.id}
+            src={voice.fileUrl}
+            durationMs={voice.durationMs ?? 0}
+            waveform={voice.waveform}
+            trailing={
+              <a
+                href={getDownloadUrl(voice)}
+                download={voice.fileName}
+                title="Download voice message"
+                aria-label="Download voice message"
+                className="shrink-0 -mr-1 p-1.5 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded-lg transition"
+              >
+                <Download size={14} />
+              </a>
+            }
+          />
+        ))}
+
       {/* 2. Audio & Video Player Cards */}
       {nonImages
-        .filter((a) => ['video', 'audio'].includes(getFileCategory(a.fileType, a.fileName)))
+        .filter((a) => !a.isVoiceMessage && ['video', 'audio'].includes(getFileCategory(a.fileType, a.fileName)))
         .map((media) => {
           const category = getFileCategory(media.fileType, media.fileName);
           return (
@@ -293,7 +318,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
 
       {/* 3. Document, Archive, Code & Generic File Cards: click to preview (FilePreviewModal) */}
       {nonImages
-        .filter((a) => !['video', 'audio'].includes(getFileCategory(a.fileType, a.fileName)))
+        .filter((a) => !a.isVoiceMessage && !['video', 'audio'].includes(getFileCategory(a.fileType, a.fileName)))
         .map((file) => {
           const category = getFileCategory(file.fileType, file.fileName);
           return (

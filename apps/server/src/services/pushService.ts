@@ -227,7 +227,9 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
 
   // Give attachments created right after the message a moment to land, so the push can say "Sent an attachment".
   await new Promise((resolve) => setTimeout(resolve, 500));
-  const attachments = await prisma.attachment.count({ where: { messageId: msg.id } });
+  const sentFiles = await prisma.attachment.findMany({ where: { messageId: msg.id }, select: { isVoiceMessage: true }, take: 20 });
+  const attachments = sentFiles.length;
+  const isVoice = sentFiles.some((f) => f.isVoiceMessage);
 
   const isDM = msg.channel.type === 'DIRECT' || msg.channel.type === 'GROUP_DIRECT';
   const sender = msg.channel.isAnonymous
@@ -236,7 +238,7 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
   const where = isDM ? '' : ` in #${msg.channel.name}`;
   const title = msg.parentMessageId ? `${sender} replied in a thread${where}` : `${sender}${where}`;
   const text = content.trim();
-  const bodyText = text ? text.slice(0, 160) : attachments ? 'Sent an attachment' : 'New message';
+  const bodyText = text ? text.slice(0, 160) : isVoice ? 'Sent a voice message' : attachments ? 'Sent an attachment' : 'New message';
 
   // A tap opens the conversation (an override can point elsewhere, e.g. at the message someone was mentioned in).
   // Thread replies open the thread itself (the web app reads ?threadId= on load) and stack per thread, like mobile.

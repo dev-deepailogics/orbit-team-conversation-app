@@ -200,10 +200,38 @@ export interface Attachment {
   fileSize: number;
   storageProvider?: string;
   isDeleted?: boolean;
+  /** True for a recorded voice message: an audio file with the fields below. */
+  isVoiceMessage?: boolean;
+  /** Length of a voice message in milliseconds (the audio file itself has no reliable duration). */
+  durationMs?: number | null;
+  /** Loudness of a voice message, `VOICE_MESSAGE_LIMITS.waveformBars` values 0-100, for drawing its waveform. */
+  waveform?: number[];
   createdAt: string;
   updatedAt?: string;
   uploader?: UserProfile;
 }
+
+/** What the browser sends along with a recorded clip so the server can mark its attachment as a voice message. */
+export interface VoiceMessageMeta {
+  durationMs: number;
+  waveform: number[];
+}
+
+/**
+ * Voice-message limits, shared by the recorder (browser) and the message routes (server) so the two can never
+ * disagree. Opus at the recorder's bitrate is ~0.25 MB a minute, so the byte cap leaves ample headroom.
+ */
+export const VOICE_MESSAGE_LIMITS = {
+  /** Recording stops by itself at this length. */
+  maxDurationMs: 10 * 60 * 1000,
+  /** Anything shorter is treated as an accidental tap and dropped. */
+  minDurationMs: 800,
+  maxBytes: 25 * 1024 * 1024,
+  /** Number of loudness values stored per message. */
+  waveformBars: 48,
+  /** Target bitrate for the recorder: plenty for speech, keeps files small. */
+  bitsPerSecond: 32_000,
+} as const;
 
 /**
  * Screen-recording limits, shared by the recorder (browser) and the upload route (server) so the

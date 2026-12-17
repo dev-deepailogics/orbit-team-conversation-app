@@ -4,6 +4,7 @@ import { api } from './api';
 import { discardStagedUpload } from './stagedUploads';
 import { isLocalFile, releaseLocalFile, uploadFile } from './fileUpload';
 import { loadOutbox, saveOutbox } from './drafts';
+import { MIN_BAR } from './voice';
 import { useChatStore, type PendingMessage } from '../stores/chatStore';
 
 /**
@@ -46,6 +47,16 @@ const newClientId = () =>
     ? crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 
+/** The voice-message fields of a staged clip, to carry onto the uploaded file that replaces it. */
+const voiceFields = (a: { isVoiceMessage?: boolean; durationMs?: number | null; waveform?: number[] }) =>
+  a.isVoiceMessage ? { isVoiceMessage: true, durationMs: a.durationMs, waveform: a.waveform } : {};
+
+/** An attachment as the server expects it: a voice message also names its length and waveform in `voice`. */
+const toWire = (a: PendingMessage['attachments'][number]) =>
+  a.isVoiceMessage && a.durationMs
+    ? { ...a, voice: { durationMs: Math.round(a.durationMs), waveform: a.waveform?.length ? a.waveform : [MIN_BAR] } }
+    : a;
+
 const findPending = (clientId: string) => useChatStore.getState().pendingMessages.find((p) => p.clientId === clientId);
 
 async function deliver(pending: PendingMessage) {
@@ -69,14 +80,14 @@ async function deliver(pending: PendingMessage) {
         onProgress: (percent) => setProgress(pending.clientId, i, percent),
       });
       releaseLocalFile(local);
-      attachments = attachments.map((a, j) => (j === i ? (uploaded as any) : a));
+      attachments = attachments.map((a, j) => (j === i ? ({ ...uploaded, ...voiceFields(a) } as any) : a));
       useChatStore.getState().updatePending(pending.clientId, { attachments });
     }
     const res = await api.post<Message>(
       url,
       {
         content: pending.content,
-        attachments,
+        attachments: attachments.map(toWire),
         quotedMessageId: pending.quotedMessage?.id,
         clientId: pending.clientId,
       },

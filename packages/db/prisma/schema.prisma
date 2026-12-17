@@ -307,6 +307,10 @@ model Attachment {
   fileSize        Int
   storageProvider String    @default("LOCAL")
   isDeleted       Boolean   @default(false)
+  // Voice messages: an ordinary audio file plus its length and loudness bars (see VOICE_MESSAGE_LIMITS).
+  isVoiceMessage  Boolean   @default(false)
+  durationMs      Int?
+  waveform        Int[]     @default([])
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
