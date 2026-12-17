@@ -42,7 +42,9 @@ import { canvasRoutes } from "./routes/canvases.js";
 import { documentRoutes } from "./routes/documents.js";
 import { avatarRoutes } from "./routes/avatar.js";
 import { todoRoutes } from "./routes/todos.js";
+import { mailRoutes, mailOAuthCallbackRoutes } from "./routes/mail.js";
 import { registerPushMiddleware } from "./services/pushService.js";
+import { initMailQueues } from "./services/mailQueue.js";
 import { initFileSession } from "./services/fileAccess.js";
 import { driveRoutes } from "./routes/drive.js";
 import { audit, pruneAuditLogs } from "./services/audit.js";
@@ -161,6 +163,7 @@ const intFromEnv = (name: string, fallback: number) => {
 
 async function bootstrap() {
   const fastify: FastifyInstance = Fastify({
+    bodyLimit: 35 * 1024 * 1024, // 35 MB to allow up to ~25 MB email attachments in base64
     logger: {
       level: process.env.NODE_ENV === "production" ? "info" : "debug",
     },
@@ -306,6 +309,7 @@ async function bootstrap() {
   fastify.decorate("io", io);
   setupSocketServer(fastify, io);
   registerPushMiddleware(io);
+  initMailQueues(io);
 
   // Health Check
   fastify.get("/api/health", async () => {
@@ -342,6 +346,8 @@ async function bootstrap() {
   await fastify.register(documentRoutes, { prefix: "/api/documents" });
   await fastify.register(avatarRoutes, { prefix: "/api/avatar" });
   await fastify.register(todoRoutes, { prefix: "/api/todos" });
+  await fastify.register(mailOAuthCallbackRoutes, { prefix: "/api/mail" });
+  await fastify.register(mailRoutes, { prefix: "/api/mail" });
 
   // Start Server
 

@@ -1,7 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import { refreshAccessToken } from './api';
 
-const SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL || 'http://localhost:4000';
+const SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL || 'http://127.0.0.1:4000';
 
 let socket: Socket | null = null;
 let currentWorkspaceId: string | undefined;

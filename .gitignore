@@ -54,10 +54,15 @@ upload/
 # Desktop build output & release binaries
 release/
 **/release/
+apps/desktop/release/
 *.app/
 *.dmg
 *.exe
+*.deb
+*.AppImage
+*.blockmap
 *.zip
+
 # Raw security-scan output (may contain partial secret matches). Archive as evidence; do not commit.
 security/sast/reports/raw/
 security/dast/reports/raw/

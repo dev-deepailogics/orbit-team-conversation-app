@@ -49,6 +49,7 @@ import { VideoLibraryView } from "@/components/video/VideoLibraryView";
 import { RecorderOverlay } from "@/components/recording/RecorderOverlay";
 import { useRecorderStore } from "@/stores/recorderStore";
 import { ProjectDocsView } from "@/components/project/ProjectDocsView";
+import { WebmailView } from "@/components/mail/WebmailView";
 import { ShareDocumentModal } from "@/components/project/ShareDocumentModal";
 import { useTeamPresence } from "@/components/availability/useTeamPresence";
 import { useLiveUserStatus } from "@/components/channel/useLiveUserStatus";
@@ -209,6 +210,7 @@ export default function AppDashboard() {
   const [showOrgControl, setShowOrgControl] = useState(false);
   const [showCanvasHub, setShowCanvasHub] = useState(false);
   const [showDocsHub, setShowDocsHub] = useState(false);
+  const [showMailHub, setShowMailHub] = useState(false);
   const [showProjectsPanel, setShowProjectsPanel] = useState(false);
   const [showVideoLibrary, setShowVideoLibrary] = useState(false);
   const recorderState = useRecorderStore((s) => s);
@@ -402,6 +404,7 @@ export default function AppDashboard() {
       let targetSection: string | null = null;
       let targetIsOrgControl = false;
       let targetDocs: { docId: string | null } | null = null;
+      let targetMail = false;
       let targetCanvas: { canvasId: string | null } | null = null;
       let targetVideos = false;
       let targetThreadId: string | null = null;
@@ -414,6 +417,9 @@ export default function AppDashboard() {
 
         if (urlView === "org-control" || urlView === "organization-control") {
           targetIsOrgControl = true;
+        }
+        if (urlView === "mail" || urlView === "webmail") {
+          targetMail = true;
         }
         if (urlView === "docs") targetDocs = { docId: urlParams.get("docId") };
         if (urlView === "canvas") targetCanvas = { canvasId: urlParams.get("canvasId") };
@@ -442,9 +448,10 @@ export default function AppDashboard() {
         if (channel) await handleSelectChannel(channel);
         if (targetChannel && targetThreadId) openThreadById(targetThreadId);
       }
-      // Docs, Canvas and Videos open on top of the default channel so Home has somewhere to go back to
+      // Docs, Canvas, Mail and Videos open on top of the default channel so Home has somewhere to go back to
       if (!targetIsOrgControl) {
-        if (targetDocs) handleOpenDocs(targetDocs.docId);
+        if (targetMail) handleOpenMail();
+        else if (targetDocs) handleOpenDocs(targetDocs.docId);
         else if (targetCanvas) openCanvasHub(targetCanvas.canvasId);
         else if (targetVideos) openVideoLibrary();
       }
@@ -508,6 +515,7 @@ export default function AppDashboard() {
     setShowOrgControl(false);
     setShowCanvasHub(false);
     setShowDocsHub(false);
+    setShowMailHub(false);
     setShowProjectsPanel(false);
     setShowVideoLibrary(false);
     setCurrentProject(null);
@@ -567,6 +575,7 @@ export default function AppDashboard() {
     setShowOrgControl(false);
     setShowCanvasHub(false);
     setShowDocsHub(false);
+    setShowMailHub(false);
     setShowVideoLibrary(false);
     // A board is always shown with the Projects list beside it, however it was opened
     // (sidebar, search, URL, Organization Control).
@@ -580,6 +589,7 @@ export default function AppDashboard() {
     setShowOrgControl(true);
     setShowCanvasHub(false);
     setShowDocsHub(false);
+    setShowMailHub(false);
     setShowProjectsPanel(false);
     setShowVideoLibrary(false);
     setCurrentProject(null);
@@ -707,6 +717,7 @@ export default function AppDashboard() {
   // 4d. Docs: workspace-level, own URL (?view=docs&docId=...)
   const handleOpenDocs = (docId: string | null = null) => {
     setShowCanvasHub(false);
+    setShowMailHub(false);
     setShowOrgControl(false);
     setShowProjectsPanel(false);
     setShowVideoLibrary(false);
@@ -720,11 +731,22 @@ export default function AppDashboard() {
     setShowDocsHub(true);
   };
 
+  const handleOpenMail = () => {
+    setShowCanvasHub(false);
+    setShowDocsHub(false);
+    setShowOrgControl(false);
+    setShowProjectsPanel(false);
+    setShowVideoLibrary(false);
+    setCurrentProject(null);
+    setShowMailHub(true);
+  };
+
   // Home: close every feature view (incl. an open board) and show the channel. Every "close" or
   // "back" path uses this, so the rail, the sidebar and the main area always agree.
   const goHome = () => {
     setShowCanvasHub(false);
     setShowDocsHub(false);
+    setShowMailHub(false);
     setShowOrgControl(false);
     setShowProjectsPanel(false);
     setShowVideoLibrary(false);
@@ -746,6 +768,7 @@ export default function AppDashboard() {
     // No boards yet: show the (empty) list with its "create" action over the current channel.
     setShowCanvasHub(false);
     setShowDocsHub(false);
+    setShowMailHub(false);
     setShowOrgControl(false);
     setShowVideoLibrary(false);
     setShowProjectsPanel(true);
@@ -756,6 +779,7 @@ export default function AppDashboard() {
   const openVideoLibrary = () => {
     setShowCanvasHub(false);
     setShowDocsHub(false);
+    setShowMailHub(false);
     setShowOrgControl(false);
     setShowProjectsPanel(false);
     setCurrentProject(null);
@@ -764,6 +788,7 @@ export default function AppDashboard() {
 
   const openCanvasHub = (canvasId: string | null = selectedCanvasId) => {
     setShowDocsHub(false);
+    setShowMailHub(false);
     setShowOrgControl(false);
     setShowProjectsPanel(false);
     setShowVideoLibrary(false);
@@ -1312,25 +1337,27 @@ export default function AppDashboard() {
   const canvasActive = showCanvasHub && !!currentWorkspace;
   const viewUrl = !currentWorkspace
     ? null
-    : docsActive // same order as the main area picks what to show
-      ? currentDocument
-        ? `?view=docs&docId=${currentDocument.id}`
-        : "?view=docs"
-      : canvasActive
-        ? selectedCanvasId
-          ? `?view=canvas&canvasId=${selectedCanvasId}`
-          : "?view=canvas"
-        : showVideoLibrary
-          ? "?view=videos"
-          : showOrgControl
-            ? "?view=org-control"
-            : currentProject
-              ? activeSection && activeSection !== "board"
-                ? `?projectId=${currentProject.id}&section=${encodeURIComponent(activeSection)}`
-                : `?projectId=${currentProject.id}`
-              : currentChannel
-                ? `?channelId=${currentChannel.id}`
-                : "";
+    : showMailHub // same order as the main area picks what to show
+      ? "?view=mail"
+      : docsActive
+        ? currentDocument
+          ? `?view=docs&docId=${currentDocument.id}`
+          : "?view=docs"
+        : canvasActive
+          ? selectedCanvasId
+            ? `?view=canvas&canvasId=${selectedCanvasId}`
+            : "?view=canvas"
+          : showVideoLibrary
+            ? "?view=videos"
+            : showOrgControl
+              ? "?view=org-control"
+              : currentProject
+                ? activeSection && activeSection !== "board"
+                  ? `?projectId=${currentProject.id}&section=${encodeURIComponent(activeSection)}`
+                  : `?projectId=${currentProject.id}`
+                : currentChannel
+                  ? `?channelId=${currentChannel.id}`
+                  : "";
   // The first sync after loading tidies the address in place (drops one-off parameters such as ?threadId=), and so does
   // the sync after Back / Forward (when the entry named something that can't be opened any more: a deleted channel,
   // another workspace's). Every other change is a new entry.
@@ -1367,6 +1394,7 @@ export default function AppDashboard() {
       if (!docId) setCurrentDocument(null); // back from a doc to the list
       return;
     }
+    if (view === "mail" || view === "webmail") return handleOpenMail();
     if (view === "canvas") return openCanvasHub(params.get("canvasId"));
     if (view === "videos") return openVideoLibrary();
     const projectId = params.get("projectId");
@@ -1404,7 +1432,9 @@ export default function AppDashboard() {
       setShowBotPortal(true);
     },
     onLogout: logout,
-    activeFeature: canvasActive
+    activeFeature: showMailHub
+      ? ("mail" as const)
+      : canvasActive
         ? ("canvas" as const)
         : docsActive
           ? ("docs" as const)
@@ -1415,6 +1445,9 @@ export default function AppDashboard() {
               : ("home" as const),
     // Every rail item switches sidebar AND main area together; clicking the active one goes Home.
     onGoHome: currentWorkspace ? goHome : undefined,
+    onOpenMail: currentWorkspace
+      ? () => (showMailHub ? goHome() : handleOpenMail())
+      : undefined,
     onOpenCanvas: currentWorkspace
       ? () => (canvasActive ? goHome() : openCanvasHub())
       : undefined,
@@ -1456,7 +1489,7 @@ export default function AppDashboard() {
               }}
             />
             {/* Show Channels & DMs / Projects / Canvas / Docs sidebar */}
-            {currentWorkspace && !showOrgControl && !showVideoLibrary && (
+            {currentWorkspace && !showOrgControl && !showMailHub && !showVideoLibrary && (
               <ChannelSidebar
                 workspace={currentWorkspace}
                 channels={channels}
@@ -1569,7 +1602,7 @@ export default function AppDashboard() {
       </div>
 
       {/* 2. Channels & Members / Projects / Canvas / Docs Sidebar (Desktop) */}
-      {currentWorkspace && !showOrgControl && !showVideoLibrary && (
+      {currentWorkspace && !showOrgControl && !showMailHub && !showVideoLibrary && (
         <div className="hidden md:flex shrink-0 h-full">
           <ChannelSidebar
             workspace={currentWorkspace}
@@ -1740,6 +1773,8 @@ export default function AppDashboard() {
             </div>
           </div>
         </div>
+      ) : showMailHub && currentWorkspace ? (
+        <WebmailView />
       ) : docsActive && currentWorkspace ? (
         <ProjectDocsView
           workspaceId={currentWorkspace.id}

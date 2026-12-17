@@ -21,6 +21,7 @@ import {
   LogOut,
   ChevronRight,
   ChevronDown,
+  Mail,
   Video,
 } from '@/components/ui/icons';
 import { api } from '../../lib/api';
@@ -36,12 +37,13 @@ interface WorkspaceSidebarProps {
   currentUser?: UserProfile | null;
   onSelectWorkspace: (workspace: Workspace) => void;
   onWorkspaceCreated: (workspace: Workspace) => void;
-  activeFeature?: 'home' | 'canvas' | 'docs' | 'projects' | 'video' | null;
+  activeFeature?: 'home' | 'canvas' | 'docs' | 'projects' | 'mail' | 'video' | null;
   // Handlers are undefined when the feature has no target (no channel / no project)
   onGoHome?: () => void;
   onOpenCanvas?: () => void;
   onOpenDocs?: () => void;
   onOpenProjects?: () => void;
+  onOpenMail?: () => void;
   onOpenVideoLibrary?: () => void;
   onOpenBotPortal?: () => void;
   members?: any[];
@@ -62,6 +64,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
   onOpenCanvas,
   onOpenDocs,
   onOpenProjects,
+  onOpenMail,
   onOpenVideoLibrary,
   onOpenBotPortal,
   members = [],
@@ -201,6 +204,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
             { key: 'canvas', label: 'Canvas', Icon: Canvas, onClick: onOpenCanvas },
             { key: 'docs', label: 'Docs', Icon: FileText, onClick: onOpenDocs },
             { key: 'projects', label: 'Projects', Icon: Board, onClick: onOpenProjects },
+            { key: 'mail', label: 'Mail', Icon: Mail, onClick: onOpenMail },
             { key: 'video', label: 'Videos', Icon: Video, onClick: onOpenVideoLibrary },
           ] as const).map(({ key, label, Icon, onClick }) => {
             const isActive = activeFeature === key;
