@@ -4,6 +4,8 @@ import { prisma } from "@orbit/db";
 import { SOCKET_EVENTS } from "@orbit/types";
 import { z } from "zod";
 import { sendTicketBotNotification } from "../services/systemBot.js";
+import { audit, diffFields } from "../services/auditService.js";
+import { ticketQaSummaries } from "../services/qaMetrics.js";
 
 // Ticket images are files the user uploaded with /api/files/upload, which records each upload when it happens, so
 // there is nothing to create here. (This used to create records for any storage path a client named, which let someone
@@ -54,19 +56,32 @@ const reorderColumnsSchema = z.object({
   ),
 });
 
+const columnCategory = z.enum(["TODO", "IN_PROGRESS", "DONE"]);
+
 const createColumnSchema = z.object({
   name: z.string().min(1).max(50),
+  // Whether tickets in this column count as open or done (QA reports)
+  category: columnCategory.optional(),
   color: z.string().optional().default("#6B7280"),
   orderIndex: z.number().int().optional(),
 });
 
 const updateColumnSchema = z.object({
   name: z.string().min(1).max(50).optional(),
+  category: columnCategory.optional(),
   color: z.string().optional(),
   orderIndex: z.number().int().optional(),
 });
 
 const TICKET_TYPES = ["TASK", "BUG", "STORY", "EPIC"] as const;
+
+// QA fields shared by ticket create/update (type comes from TICKET_TYPES)
+const ticketQaFields = {
+  severity: z.enum(["CRITICAL", "MAJOR", "MINOR", "TRIVIAL"]).optional().nullable(),
+  parentId: z.string().uuid().optional().nullable(),
+  sprintId: z.string().uuid().optional().nullable(),
+  releaseId: z.string().uuid().optional().nullable(),
+};
 
 /** "Sara", "Sara and Ali", "Sara, Ali and Omar". */
 const joinNames = (names: string[]) =>
@@ -109,6 +124,7 @@ const createTicketSchema = z.object({
     .optional()
     .nullable(),
   images: z.any().optional().nullable(),
+  ...ticketQaFields,
 });
 
 const updateTicketSchema = z.object({
@@ -133,6 +149,7 @@ const updateTicketSchema = z.object({
   storyPoints: z.number().optional().nullable(),
   notes: z.string().optional().nullable(),
   testPlan: z.string().optional().nullable(),
+  ...ticketQaFields,
 });
 
 const moveTicketSchema = z.object({
@@ -155,6 +172,41 @@ const ticketListInclude = {
 const recentTicketOrder: Array<
   { orderIndex: "desc" } | { createdAt: "desc" } | { id: "desc" }
 > = [{ orderIndex: "desc" }, { createdAt: "desc" }, { id: "desc" }];
+
+// Parent/sprint/release must belong to the same project; severity only applies to defects (BUG tickets).
+async function qaTicketData(
+  projectId: string,
+  data: {
+    type?: string;
+    severity?: string | null;
+    parentId?: string | null;
+    sprintId?: string | null;
+    releaseId?: string | null;
+  },
+  ticketId?: string,
+): Promise<{ error: string } | { data: Record<string, unknown> }> {
+  const out: Record<string, unknown> = {};
+  if (data.parentId) {
+    if (data.parentId === ticketId) return { error: "A ticket cannot be its own parent" };
+    const parent = await prisma.ticket.findFirst({ where: { id: data.parentId, projectId } });
+    if (!parent) return { error: "Parent ticket not found in this project" };
+  }
+  if (data.sprintId && !(await prisma.sprint.findFirst({ where: { id: data.sprintId, projectId } })))
+    return { error: "Sprint not found in this project" };
+  if (data.releaseId && !(await prisma.release.findFirst({ where: { id: data.releaseId, projectId } })))
+    return { error: "Release not found in this project" };
+  for (const key of ["type", "severity", "parentId", "sprintId", "releaseId"] as const) {
+    if (data[key] !== undefined) out[key] = data[key];
+  }
+  if (data.type && data.type !== "BUG") out.severity = null;
+  return { data: out };
+}
+
+// Kanban card QA badges (linked tests / passing / open bugs).
+async function withQaSummary<T extends { id: string }>(tickets: T[]) {
+  const summaries = await ticketQaSummaries(tickets.map((t) => t.id));
+  return tickets.map((t) => (summaries[t.id] ? { ...t, qaSummary: summaries[t.id] } : t));
+}
 
 // Returns the error to send, or null when the user may view the project.
 export async function projectAccessError(
@@ -401,10 +453,10 @@ export const projectRoutes: FastifyPluginAsync = async (
 
       // Default Kanban columns: Todo, Inprogress, In review, Done
       const defaultColumns = [
-        { name: "Todo", color: "#3B82F6", orderIndex: 0 },
-        { name: "Inprogress", color: "#F59E0B", orderIndex: 1 },
-        { name: "In review", color: "#8B5CF6", orderIndex: 2 },
-        { name: "Done", color: "#10B981", orderIndex: 3 },
+        { name: "Todo", color: "#3B82F6", orderIndex: 0, category: "TODO" as const },
+        { name: "Inprogress", color: "#F59E0B", orderIndex: 1, category: "IN_PROGRESS" as const },
+        { name: "In review", color: "#8B5CF6", orderIndex: 2, category: "IN_PROGRESS" as const },
+        { name: "Done", color: "#10B981", orderIndex: 3, category: "DONE" as const },
       ];
 
       const project = await prisma.project.create({
@@ -426,6 +478,8 @@ export const projectRoutes: FastifyPluginAsync = async (
           columns: {
             create: defaultColumns,
           },
+          // The creator manages the project (project roles: see utils/projectAccess.ts)
+          memberRoles: { create: { userId, role: "MANAGER" } },
         },
         include: {
           creator: {
@@ -528,7 +582,15 @@ export const projectRoutes: FastifyPluginAsync = async (
       const denied = await projectAccessError(project, userId);
       if (denied) return reply.status(denied.status).send({ error: denied.error });
 
-      return reply.send(project);
+      // One query for every ticket on the board, not one per column.
+      const summaries = await ticketQaSummaries(
+        project.columns.flatMap((c) => c.tickets.map((t) => t.id)),
+      );
+      const columns = project.columns.map((c) => ({
+        ...c,
+        tickets: c.tickets.map((t) => (summaries[t.id] ? { ...t, qaSummary: summaries[t.id] } : t)),
+      }));
+      return reply.send({ ...project, columns });
     },
   );
 
@@ -569,7 +631,7 @@ export const projectRoutes: FastifyPluginAsync = async (
         include: ticketListInclude,
       });
 
-      return reply.send(tickets);
+      return reply.send(await withQaSummary(tickets));
     },
   );
 
@@ -618,6 +680,29 @@ export const projectRoutes: FastifyPluginAsync = async (
             error: `A project named "${parseResult.data.name.trim()}" already exists in this workspace`,
           });
         }
+      }
+
+      // Keep project roles in step with the assigned-employees picker: newly picked users join as DEVELOPER,
+      // unpicked DEVELOPERs are removed. Explicit roles (MANAGER, QA_LEAD, TESTER, VIEWER) are left alone.
+      if (Array.isArray(parseResult.data.assignedEmployees)) {
+        const pickedIds = (parseResult.data.assignedEmployees as any[])
+          .map((e) => (e && typeof e === "object" ? e.uid : null))
+          .filter((id): id is string => typeof id === "string");
+        const validIds = (
+          await prisma.workspaceMember.findMany({
+            where: { workspaceId: project.workspaceId, userId: { in: pickedIds } },
+            select: { userId: true },
+          })
+        ).map((m) => m.userId);
+        await prisma.$transaction([
+          prisma.projectMemberRole.deleteMany({
+            where: { projectId, role: "DEVELOPER", userId: { notIn: validIds } },
+          }),
+          prisma.projectMemberRole.createMany({
+            data: validIds.map((uid) => ({ projectId, userId: uid, role: "DEVELOPER" as const })),
+            skipDuplicates: true,
+          }),
+        ]);
       }
 
       const updated = await prisma.project.update({
@@ -712,7 +797,7 @@ export const projectRoutes: FastifyPluginAsync = async (
           .send({ error: parseResult.error.errors[0].message });
       }
 
-      const { name, color, orderIndex } = parseResult.data;
+      const { name, color, orderIndex, category } = parseResult.data;
 
       const count = await prisma.projectColumn.count({ where: { projectId } });
       const colOrder = orderIndex !== undefined ? orderIndex : count;
@@ -723,6 +808,7 @@ export const projectRoutes: FastifyPluginAsync = async (
           name,
           color,
           orderIndex: colOrder,
+          ...(category ? { category } : {}),
         },
         include: {
           tickets: true,
@@ -772,6 +858,14 @@ export const projectRoutes: FastifyPluginAsync = async (
         where: { id: columnId },
         data: parseResult.data,
       });
+
+      // Re-categorising a column changes which of its tickets count as resolved.
+      if (parseResult.data.category) {
+        await prisma.ticket.updateMany({
+          where: { columnId },
+          data: { resolvedAt: parseResult.data.category === "DONE" ? new Date() : null },
+        });
+      }
 
       fastify.io
         .to(`workspace:${project.workspaceId}`)
@@ -904,6 +998,8 @@ export const projectRoutes: FastifyPluginAsync = async (
 
       const { columnId, title, description, priority, type, dueDate, assignees, images } =
         parseResult.data;
+      const qa = await qaTicketData(projectId, parseResult.data);
+      if ("error" in qa) return reply.status(400).send({ error: qa.error });
       const assigneeId =
         parseResult.data.assigneeId ?? assignees?.[0]?.uid ?? null;
 
@@ -963,6 +1059,8 @@ export const projectRoutes: FastifyPluginAsync = async (
             assignees: assignees ?? undefined,
             images: images ?? undefined,
             events: initialEvents,
+            ...qa.data,
+            ...(column.category === "DONE" ? { resolvedAt: new Date() } : {}),
           },
           include: {
             creator: {
@@ -986,6 +1084,8 @@ export const projectRoutes: FastifyPluginAsync = async (
         });
       });
 
+
+      await audit({ projectId, entityType: "TICKET", entityId: ticket.id, actorId: userId, action: "CREATED" });
 
       const targetUserIds = [
         ...new Set([
@@ -1042,8 +1142,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       });
       if (!membership) return reply.status(403).send({ error: "Unauthorized" });
 
-      const existingTicket = await prisma.ticket.findUnique({
-        where: { id: ticketId },
+      const existingTicket = await prisma.ticket.findFirst({
+        where: { id: ticketId, projectId },
         include: { column: true },
       });
       if (!existingTicket)
@@ -1055,6 +1155,9 @@ export const projectRoutes: FastifyPluginAsync = async (
           .status(400)
           .send({ error: parseResult.error.errors[0].message });
       }
+
+      const qa = await qaTicketData(projectId, parseResult.data, ticketId);
+      if ("error" in qa) return reply.status(400).send({ error: qa.error });
 
       const {
         columnId,
@@ -1095,11 +1198,15 @@ export const projectRoutes: FastifyPluginAsync = async (
 
       const editedFields = describeTicketEdits(existingTicket, parseResult.data);
       let movedToColumnName: string | null = null;
+      let resolvedAt: Date | null | undefined;
 
       if (columnId && columnId !== existingTicket.columnId) {
-        const targetColumn = await prisma.projectColumn.findUnique({
-          where: { id: columnId },
+        const targetColumn = await prisma.projectColumn.findFirst({
+          where: { id: columnId, projectId },
         });
+        if (!targetColumn) return reply.status(400).send({ error: "Invalid column ID" });
+        resolvedAt =
+          targetColumn.category === "DONE" ? (existingTicket.resolvedAt ?? new Date()) : null;
         movedToColumnName = targetColumn?.name ?? null;
         const actor = await prisma.user.findUnique({
           where: { id: userId },
@@ -1146,6 +1253,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       if (storyPoints !== undefined) dataToUpdate.storyPoints = storyPoints;
       if (notes !== undefined) dataToUpdate.notes = notes;
       if (testPlan !== undefined) dataToUpdate.testPlan = testPlan;
+      Object.assign(dataToUpdate, qa.data);
+      if (resolvedAt !== undefined) dataToUpdate.resolvedAt = resolvedAt;
       if (
         updatedEvents.length >
         (Array.isArray(existingTicket.events)
@@ -1153,6 +1262,19 @@ export const projectRoutes: FastifyPluginAsync = async (
           : 0)
       ) {
         dataToUpdate.events = updatedEvents;
+      }
+
+      const { events: _events, ...auditable } = dataToUpdate;
+      const changes = diffFields(existingTicket, auditable);
+      if (changes) {
+        await audit({
+          projectId,
+          entityType: "TICKET",
+          entityId: ticketId,
+          actorId: userId,
+          action: "columnId" in changes ? "STATUS_CHANGED" : "UPDATED",
+          changes,
+        });
       }
 
       const updated = await prisma.ticket.update({
@@ -1275,8 +1397,8 @@ export const projectRoutes: FastifyPluginAsync = async (
       });
       if (!membership) return reply.status(403).send({ error: "Unauthorized" });
 
-      const existingTicket = await prisma.ticket.findUnique({
-        where: { id: ticketId },
+      const existingTicket = await prisma.ticket.findFirst({
+        where: { id: ticketId, projectId },
         include: { column: true },
       });
       if (!existingTicket)
@@ -1330,6 +1452,12 @@ export const projectRoutes: FastifyPluginAsync = async (
           columnId: newColumnId,
           orderIndex: newOrderIndex,
           events: updatedEvents,
+          ...(isColumnChanged
+            ? {
+                resolvedAt:
+                  targetColumn.category === "DONE" ? (existingTicket.resolvedAt ?? new Date()) : null,
+              }
+            : {}),
         },
         include: {
           creator: {
@@ -1351,6 +1479,17 @@ export const projectRoutes: FastifyPluginAsync = async (
           column: true,
         },
       });
+
+      if (isColumnChanged) {
+        await audit({
+          projectId,
+          entityType: "TICKET",
+          entityId: ticketId,
+          actorId: userId,
+          action: "STATUS_CHANGED",
+          changes: { columnId: { from: previousColumnId, to: newColumnId } },
+        });
+      }
 
       // If moved to a new column, notify respective members via Orbit Bot!
       if (isColumnChanged) {
@@ -1423,11 +1562,12 @@ export const projectRoutes: FastifyPluginAsync = async (
       });
       if (!membership) return reply.status(403).send({ error: "Unauthorized" });
 
-      const ticket = await prisma.ticket.findUnique({
-        where: { id: ticketId },
+      const ticket = await prisma.ticket.findFirst({
+        where: { id: ticketId, projectId },
       });
       if (!ticket) return reply.status(404).send({ error: "Ticket not found" });
 
+      await audit({ projectId, entityType: "TICKET", entityId: ticketId, actorId: userId, action: "DELETED", changes: { title: { from: ticket.title, to: null } } });
       await prisma.ticket.delete({ where: { id: ticketId } });
 
       fastify.io

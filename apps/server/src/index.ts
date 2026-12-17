@@ -40,6 +40,7 @@ import {
 } from "./routes/availability.js";
 import { canvasRoutes } from "./routes/canvases.js";
 import { documentRoutes } from "./routes/documents.js";
+import { qaRoutes } from "./routes/qa/index.js";
 import { avatarRoutes } from "./routes/avatar.js";
 import { todoRoutes } from "./routes/todos.js";
 import { mailRoutes, mailOAuthCallbackRoutes } from "./routes/mail.js";
@@ -337,6 +338,7 @@ async function bootstrap() {
   await fastify.register(recordingRoutes, { prefix: "/api/recordings" });
   await fastify.register(adminRoutes, { prefix: "/api/admin" });
   await fastify.register(projectRoutes, { prefix: "/api/projects" });
+  await fastify.register(qaRoutes, { prefix: "/api/projects" });
   await fastify.register(pushRoutes, { prefix: "/api/push" });
   await fastify.register(availabilityRoutes, { prefix: "/api/availability" });
   await fastify.register(driveRoutes, { prefix: "/api" });
