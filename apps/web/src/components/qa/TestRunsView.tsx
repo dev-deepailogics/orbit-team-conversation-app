@@ -151,7 +151,10 @@ const PlanDetail: React.FC<{ projectId: string; planId: string; members: Workspa
   const [ask, confirmEl] = useConfirm();
   const [error, setError] = useState<string | null>(null);
   const p = plan.data;
-  const activeCycle = cycleId ?? p?.cycles[0]?.id ?? null;
+  // A just-created (or just-deleted) cycle may not be in the list yet: fall back to the first one
+  // until the reload brings it in, rather than rendering a cycle that isn't there.
+  const activeCycleRow = p?.cycles.find((c) => c.id === cycleId) ?? p?.cycles[0] ?? null;
+  const activeCycle = activeCycleRow?.id ?? null;
 
   const removePlan = async () => {
     if (!(await ask('Delete this plan with all its cycles and results?', { title: 'Delete test plan' }))) return;
@@ -205,7 +208,7 @@ const PlanDetail: React.FC<{ projectId: string; planId: string; members: Workspa
         </div>
       )}
 
-      {activeCycle && <CycleRuns key={activeCycle} projectId={projectId} cycle={p.cycles.find((c) => c.id === activeCycle)!} members={members} canQa={canQa} onOpenRun={onOpenRun} onChanged={plan.reload} />}
+      {activeCycleRow && <CycleRuns key={activeCycleRow.id} projectId={projectId} cycle={activeCycleRow} members={members} canQa={canQa} onOpenRun={onOpenRun} onChanged={plan.reload} planHasScope={(p?.items?.length ?? 0) > 0} />}
 
       {confirmEl}
       {modal === 'edit' && <PlanModal projectId={projectId} members={members} plan={p} onClose={() => setModal(null)} onSaved={() => { setModal(null); plan.reload(); }} />}
@@ -337,7 +340,7 @@ const CycleModal: React.FC<{ projectId: string; planId: string; members: Workspa
   );
 };
 
-const CycleRuns: React.FC<{ projectId: string; cycle: TestCycle; members: WorkspaceMember[]; canQa: boolean; onOpenRun: (id: string) => void; onChanged: () => void }> = ({ projectId, cycle, members, canQa, onOpenRun, onChanged }) => {
+const CycleRuns: React.FC<{ projectId: string; cycle: TestCycle; members: WorkspaceMember[]; canQa: boolean; onOpenRun: (id: string) => void; onChanged: () => void; planHasScope?: boolean }> = ({ projectId, cycle, members, canQa, onOpenRun, onChanged, planHasScope = true }) => {
   const runs = useQa<RunRow[]>(projectId, `/test-runs?cycleId=${cycle.id}`);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [showAll, setShowAll] = useState(false);
@@ -393,7 +396,7 @@ const CycleRuns: React.FC<{ projectId: string; cycle: TestCycle; members: Worksp
         </div>
       )}
       <ErrorText error={error || runs.error} />
-      {runs.loading ? <Loading /> : !rows.length ? <p className="text-xs p-4 opacity-60">No runs in this cycle.</p> : (
+      {runs.loading ? <Loading /> : !rows.length ? <p className="text-xs p-4 opacity-60">{planHasScope ? 'No runs in this cycle. Click Sync to add runs for the tests in this plan.' : 'No runs yet because this plan has no tests. Click "Edit scope" at the top, add test cases, then click Sync here.'}</p> : (
         <div className="divide-y" style={{ borderColor: 'var(--theme-border)' }}>
           {rows.map((r) => (
             <div key={r.id} className="flex items-center gap-2 px-3 py-2 text-xs hover:bg-black/[0.03] dark:hover:bg-white/[0.03]" style={{ borderColor: 'var(--theme-border)' }}>

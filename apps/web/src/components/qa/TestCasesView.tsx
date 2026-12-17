@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { AuditLogEntry, TestCase, TestCaseVersion, TestFolder, TestStep, TicketPriority } from '@orbit/types';
 import { ArrowDown, ArrowUp, Copy, Folder, FolderPlus, Link2, Paperclip, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { api } from '../../lib/api';
@@ -239,20 +239,30 @@ const TestCaseEditor: React.FC<{
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const formFrom = (d: CaseDetail | null) => ({
+    title: d?.title ?? '',
+    folderId: d?.folderId ?? defaultFolderId ?? '',
+    priority: d?.priority ?? ('MEDIUM' as TicketPriority),
+    status: d?.status ?? 'DRAFT',
+    description: d?.description ?? '',
+    preconditions: d?.latest.preconditions ?? '',
+    steps: d?.latest.steps?.length ? d.latest.steps : [{ action: '', expectedResult: '' }],
+    changeNote: '',
+  });
+
   // Initialise the form once data is available (or immediately for a new case).
-  if (!form && (!caseId || detail.data)) {
-    const d = detail.data;
-    setForm({
-      title: d?.title ?? '',
-      folderId: d?.folderId ?? defaultFolderId ?? '',
-      priority: d?.priority ?? 'MEDIUM',
-      status: d?.status ?? 'DRAFT',
-      description: d?.description ?? '',
-      preconditions: d?.latest.preconditions ?? '',
-      steps: d?.latest.steps?.length ? d.latest.steps : [{ action: '', expectedResult: '' }],
-      changeNote: '',
-    });
-  }
+  if (!form && (!caseId || detail.data)) setForm(formFrom(detail.data));
+
+  // After a save, keep what the user typed until the freshly saved copy arrives, then show that
+  // (it carries the server's step ids and new version). Reseeding straight away would show the stale copy.
+  const [reseed, setReseed] = useState(false);
+  useEffect(() => {
+    if (reseed && detail.data) {
+      setForm(formFrom(detail.data));
+      setReseed(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail.data]);
 
   const save = async () => {
     if (!form) return;
@@ -272,7 +282,7 @@ const TestCaseEditor: React.FC<{
       const res = caseId
         ? await api.patch(qaPath(projectId, `/test-cases/${caseId}`), body)
         : await api.post(qaPath(projectId, '/test-cases'), { ...body, requirementIds: newReqs.map((r) => r.id) });
-      setForm(null);
+      setReseed(true);
       detail.reload();
       onSaved(res.data.id);
     } catch (err) {
