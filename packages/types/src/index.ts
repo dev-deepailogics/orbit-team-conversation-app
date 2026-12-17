@@ -121,6 +121,8 @@ export interface ThemeConfig {
 export interface WorkspaceSettings {
   defaultTheme?: ThemeConfig;
   allowMemberThemeCustomization?: boolean;
+  // Default for photos/videos members attach; each upload can still be switched. Missing = 'compressed'.
+  uploadQuality?: 'compressed' | 'hd';
   [key: string]: any;
 }
 

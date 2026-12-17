@@ -15,9 +15,11 @@ import { Text } from '@/components/ui/text';
 import { cn } from '@/lib/utils';
 import { htmlToMarkdown } from '../htmlToMarkdown';
 import { useAttachments } from '../hooks/useAttachments';
+import { canCompress } from '../services/compressMedia';
 import type { StagedAttachment } from '../services/chatApi';
 import { formatBytes, isImage } from '../utils';
 import { AttachSheet } from './AttachSheet';
+import { ImageEditor } from './ImageEditor';
 
 interface Props {
   channelId: string;
@@ -52,6 +54,9 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
   const [showLink, setShowLink] = useState(false);
   const [showAttach, setShowAttach] = useState(false);
   const attachments = useAttachments(channelId);
+  // Key of the photo open in the editor (looked up each render so HD changes show there too).
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const editing = attachments.files.find(f => f.key === editingKey) ?? null;
   // iOS can't present the picker until the sheet's modal has finished dismissing (see Sheet's onDismiss).
   const pendingPick = useRef<() => void>(undefined);
   const typing = useRef(false);
@@ -137,6 +142,16 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
         onChangeText={e => handleChangeText(e.nativeEvent.value)}
         onChangeState={e => setState(e.nativeEvent)}
         onChangeSelection={e => setSelection(e.nativeEvent)}
+        // The editor saves pasted images to temp file:// paths; stage them like picked photos.
+        onPasteImages={e =>
+          attachments.add(
+            e.nativeEvent.images.map(img => ({
+              uri: img.uri,
+              name: img.uri.split('/').pop() || 'pasted-image',
+              type: img.type,
+            })),
+          )
+        }
       />
       {attachments.files.length > 0 && (
         // A handful of local picks, not server data, so a plain ScrollView is fine.
@@ -144,7 +159,15 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
           {attachments.files.map(f => (
             <View key={f.key} className="h-16 justify-center overflow-hidden rounded-lg border border-border bg-muted">
               {isImage(f.type) ? (
-                <Image source={{ uri: f.uri }} className="h-16 w-16" accessibilityLabel={f.name} />
+                <Pressable
+                  onPress={() => setEditingKey(f.key)}
+                  // GIFs would lose their animation once drawn on, so they open nothing.
+                  disabled={!canCompress(f.type)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${f.name}`}
+                >
+                  <Image source={{ uri: f.uri }} className="h-16 w-16" />
+                </Pressable>
               ) : (
                 <View className="w-36 flex-row items-center gap-1.5 px-2.5">
                   <Paperclip size={14} color={colors.mutedForeground} />
@@ -163,6 +186,18 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
                 <View className="absolute inset-0 items-center justify-center bg-background/60">
                   <ActivityIndicator color={colors.foreground} size="small" />
                 </View>
+              )}
+              {canCompress(f.type) && (
+                <Pressable
+                  onPress={() => attachments.setHd(f.key, !f.hd)}
+                  hitSlop={8}
+                  className={cn('absolute left-1 top-1 h-5 justify-center rounded px-1', f.hd ? 'bg-primary' : 'bg-overlay/50')}
+                  accessibilityRole="switch"
+                  accessibilityLabel={`Send ${f.name} in HD`}
+                  accessibilityState={{ checked: f.hd }}
+                >
+                  <Text className={cn('text-2xs font-bold', f.hd ? 'text-primary-foreground' : 'text-overlay-foreground')}>HD</Text>
+                </Pressable>
               )}
               <Pressable
                 onPress={() => attachments.remove(f.key)}
@@ -215,6 +250,13 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
         }}
         onPickMedia={() => choosePicker(attachments.pickMedia)}
         onPickFiles={() => choosePicker(attachments.pickFiles)}
+      />
+      <ImageEditor
+        file={editing}
+        hd={!!editing?.hd}
+        onToggleHd={() => editing && attachments.setHd(editing.key, !editing.hd)}
+        onClose={() => setEditingKey(null)}
+        onSave={edited => editing && attachments.replace(editing.key, edited)}
       />
       <LinkSheet
         visible={showLink}

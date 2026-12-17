@@ -1,4 +1,4 @@
-import type { Channel, Workspace, WorkspaceMember, WorkspaceRole } from '@orbit/types';
+import type { Channel, Workspace, WorkspaceMember, WorkspaceRole, WorkspaceSettings } from '@orbit/types';
 import { api } from '@/lib/api';
 import type { WorkspaceDetail } from '../types';
 
@@ -51,4 +51,9 @@ export async function createChannel(
 export async function addChannelMembers(channelId: string, userIds: string[]): Promise<Channel> {
   const res = await api.post<Channel>(`/api/channels/${channelId}/members`, { userIds });
   return res.data;
+}
+
+// Admins only (the server checks). Merged into the stored settings, so send just the keys that change.
+export async function updateWorkspaceSettings(workspaceId: string, changes: WorkspaceSettings): Promise<void> {
+  await api.patch(`/api/workspaces/${workspaceId}/settings`, changes);
 }

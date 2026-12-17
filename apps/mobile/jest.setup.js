@@ -16,3 +16,7 @@ jest.mock('react-native-reanimated', () => {
     withSequence: (...steps) => steps[steps.length - 1],
   };
 });
+// Native-only (Nitro/JSI): no module under Jest. Tests never compress or draw, so empty stubs are enough.
+jest.mock('react-native-compressor', () => ({ Image: { compress: jest.fn() }, Video: { compress: jest.fn() } }));
+// Skia's own jestSetup loads CanvasKit (wasm), far more than tests that never open the image editor need.
+jest.mock('@shopify/react-native-skia', () => ({}));

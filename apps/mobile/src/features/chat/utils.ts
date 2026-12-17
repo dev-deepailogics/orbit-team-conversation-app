@@ -161,3 +161,6 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
+
+// 'IMG_1.HEIC' + 'jpg' → 'IMG_1.jpg' (compression and editing change the format, so the name has to follow).
+export const withExtension = (name: string, ext: string) => `${name.replace(/\.[^./]*$/, '') || 'file'}.${ext}`;
