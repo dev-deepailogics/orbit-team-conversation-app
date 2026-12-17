@@ -30,6 +30,9 @@ const light = {
   overlay: '#000000',
   // Icons/text on the overlay (media viewer). White in both schemes: primaryForeground is dark in dark mode.
   overlayForeground: '#FFFFFF',
+  // Mentions of you and @channel (Slack's yellow); mentions of others use accent/accentForeground.
+  highlight: '#FEF3C7',
+  highlightForeground: '#92400E',
 };
 
 export type Palette = typeof light;
@@ -61,6 +64,8 @@ const dark: Palette = {
   codeBg: '#111615',
   overlay: '#000000',
   overlayForeground: '#FFFFFF',
+  highlight: '#4A3A12',
+  highlightForeground: '#FCD34D',
 };
 
 export const palettes: Record<Scheme, Palette> = { light, dark };

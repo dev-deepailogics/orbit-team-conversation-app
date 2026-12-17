@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Platform, Pressable, ScrollView, View } from 'react-native';
-import { Paperclip, SendHorizontal, X } from '@/components/icons';
+import { AtSign, Megaphone, Paperclip, SendHorizontal, X } from '@/components/icons';
+import { Avatar } from '@/components/Avatar';
 import {
   EnrichedTextInput,
   type EnrichedTextInputInstance,
@@ -14,6 +15,7 @@ import { perScheme, useTheme } from '@/lib/theme';
 import { Text } from '@/components/ui/text';
 import { cn } from '@/lib/utils';
 import { htmlToMarkdown } from '../htmlToMarkdown';
+import { CHANNEL_MENTION, mentionLabel, mentionSuggestions, type MentionMember } from '../mentions';
 import { useAttachments } from '../hooks/useAttachments';
 import { canCompress } from '../services/compressMedia';
 import type { StagedAttachment } from '../services/chatApi';
@@ -27,7 +29,12 @@ interface Props {
   // Receives the message as markdown (may be empty when only files are attached). Resolve true when sent, so the draft is only cleared on success.
   onSend: (markdown: string, attachments: StagedAttachment[]) => Promise<boolean>;
   onTyping?: (isTyping: boolean) => void;
+  // Who can be @mentioned here (see mentionMembersOf); none turns mentions off. channelMention offers @channel first.
+  mentionMembers?: MentionMember[];
+  channelMention?: boolean;
 }
+
+const NO_MEMBERS: MentionMember[] = [];
 
 const TYPING_IDLE_MS = 3000;
 
@@ -40,7 +47,7 @@ const inputStyle = perScheme((_, scheme) => ({
   paddingBottom: 4,
 }));
 
-export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
+export function Composer({ channelId, placeholder, onSend, onTyping, mentionMembers = NO_MEMBERS, channelMention = false }: Props) {
   const { colors, scheme } = useTheme();
   const editor = useRef<EnrichedTextInputInstance>(null);
   const [state, setState] = useState<OnChangeStateEvent>();
@@ -53,6 +60,10 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
   const [isSending, setIsSending] = useState(false);
   const [showLink, setShowLink] = useState(false);
   const [showAttach, setShowAttach] = useState(false);
+  // What's typed after "@" while the editor's mention flow is open (null: closed).
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const canMention = mentionMembers.length > 0;
+  const suggestions = mentionQuery === null ? [] : mentionSuggestions(mentionMembers, mentionQuery, channelMention);
   const attachments = useAttachments(channelId);
   // Key of the photo open in the editor (looked up each render so HD changes show there too).
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -105,6 +116,12 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
     actions[format]();
   };
 
+  // Replaces the typed "@que" with a mention chip; it goes out as "@Name" (see htmlToMarkdown).
+  const pickMention = (m: MentionMember) => {
+    editor.current?.setMention('@', mentionLabel(m), { username: m.username });
+    setMentionQuery(null);
+  };
+
   const choosePicker = (launch: () => void) => {
     setShowAttach(false);
     if (Platform.OS === 'ios') pendingPick.current = launch;
@@ -124,6 +141,7 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
     if (sent) {
       editor.current?.setValue('');
       setHasText(false);
+      setMentionQuery(null);
       attachments.clear();
     }
   };
@@ -131,6 +149,39 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
   return (
     // Slack's mobile composer: full-width field on top, formatting + send on the row beneath.
     <View className="border-t border-border bg-background">
+      {suggestions.length > 0 && (
+        // At most 8 members, so a plain ScrollView. Taps must land while the keyboard is up.
+        <ScrollView className="max-h-60 border-b border-border" keyboardShouldPersistTaps="always">
+          {suggestions.map(m => {
+            const everyone = m === CHANNEL_MENTION;
+            return (
+              <Pressable
+                key={m.id ?? m.username}
+                onPress={() => pickMention(m)}
+                className="min-h-[48px] flex-row items-center gap-3 px-4 py-1.5 active:bg-muted"
+                accessibilityRole="button"
+                accessibilityLabel={`Mention ${everyone ? 'everyone in this channel' : mentionLabel(m)}`}
+              >
+                {everyone ? (
+                  <View className="h-8 w-8 items-center justify-center rounded-lg bg-muted">
+                    <Megaphone size={16} color={colors.mutedForeground} />
+                  </View>
+                ) : (
+                  <Avatar name={m.displayName || m.username} url={m.avatarUrl} className="h-8 w-8" />
+                )}
+                <View className="flex-1">
+                  <Text className="font-bold" numberOfLines={1}>
+                    {everyone ? '@channel' : m.displayName || m.username}
+                  </Text>
+                  <Text className="text-xs text-muted-foreground" numberOfLines={1}>
+                    {everyone ? m.displayName : `@${m.username}`}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      )}
       <EnrichedTextInput
         ref={editor}
         placeholder={placeholder}
@@ -152,6 +203,10 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
             })),
           )
         }
+        mentionIndicators={canMention ? ['@'] : []}
+        onStartMention={() => setMentionQuery('')}
+        onChangeMention={e => setMentionQuery(e.text)}
+        onEndMention={() => setMentionQuery(null)}
       />
       {attachments.files.length > 0 && (
         // A handful of local picks, not server data, so a plain ScrollView is fine.
@@ -222,6 +277,17 @@ export function Composer({ channelId, placeholder, onSend, onTyping }: Props) {
         >
           <Paperclip size={19} color={colors.mutedForeground} />
         </Pressable>
+        {canMention && (
+          <Pressable
+            onPress={() => editor.current?.startMention('@')}
+            hitSlop={6}
+            className="h-9 w-9 items-center justify-center rounded-lg active:bg-muted"
+            accessibilityRole="button"
+            accessibilityLabel="Mention someone"
+          >
+            <AtSign size={19} color={colors.mutedForeground} />
+          </Pressable>
+        )}
         <View className="flex-1">
           <FormatToolbar state={state} onPress={handleFormat} />
         </View>

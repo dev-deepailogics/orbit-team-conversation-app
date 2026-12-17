@@ -22,6 +22,8 @@ export const RICH_HTML_STYLE = perScheme<HtmlStyle>(c => ({
   codeblock: { color: c.foreground, borderRadius: 8, backgroundColor: c.codeBg },
   code: { color: c.destructive, backgroundColor: c.codeBg },
   a: { color: c.link, textDecorationLine: 'none' },
+  // @mention chips while typing: same colours as in the message (MarkdownText).
+  mention: { color: c.accentForeground, backgroundColor: c.accent, textDecorationLine: 'none' },
   ul: { bulletColor: c.foreground, bulletSize: 5, marginLeft: 8, gapWidth: 10 },
   ol: { gapWidth: 10, marginLeft: 8, markerColor: c.foreground },
 }));

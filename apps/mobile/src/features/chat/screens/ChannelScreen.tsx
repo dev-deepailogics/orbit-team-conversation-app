@@ -24,6 +24,7 @@ import { MessageActionsSheet } from '../components/MessageActionsSheet';
 import { MessageItem } from '../components/MessageItem';
 import { sendMessage, toggleReaction, type StagedAttachment } from '../services/chatApi';
 import { useChatStore } from '../store';
+import { mentionMembersOf } from '../mentions';
 import { typingLabel } from '../utils';
 
 export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
@@ -274,7 +275,14 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
         <Text className="h-5 px-4 text-xs text-muted-foreground" numberOfLines={1}>
           {typingText}
         </Text>
-        <Composer channelId={channelId} placeholder={direct ? `Message ${label}` : `Message ${channelPrefix(channel)}${label}`} onSend={handleSend} onTyping={handleTyping} />
+        <Composer
+          channelId={channelId}
+          placeholder={direct ? `Message ${label}` : `Message ${channelPrefix(channel)}${label}`}
+          onSend={handleSend}
+          onTyping={handleTyping}
+          mentionMembers={mentionMembersOf(channel)}
+          channelMention={!direct}
+        />
       </KeyboardAvoidingView>
 
       {!direct && (
