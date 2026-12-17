@@ -6,10 +6,10 @@ export const metadata: Metadata = {
   description:
     'Terms of service, platform licensing guidelines, and managed cloud agreements for Orbit.',
   openGraph: {
-    title: 'Terms of Service | Orbit',
+    title: 'Terms of Service | ZeroOrbits',
     description:
       'Terms of service, platform licensing guidelines, and managed cloud agreements for Orbit.',
-    url: 'https://orbit.chat/terms',
+    url: 'https://zerorbits.com/terms',
   },
 };
 

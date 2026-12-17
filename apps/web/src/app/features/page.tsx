@@ -6,10 +6,10 @@ export const metadata: Metadata = {
   description:
     'Deep dive into Orbit: Real-time channels, cursor pagination, LiveKit SFU audio/video huddles, and Slack-compatible bot token platform.',
   openGraph: {
-    title: 'Features & Architecture | Orbit',
+    title: 'Features & Architecture | ZeroOrbits',
     description:
       'Deep dive into Orbit: Real-time channels, cursor pagination, LiveKit SFU audio/video huddles, and Slack-compatible bot token platform.',
-    url: 'https://orbit.chat/features',
+    url: 'https://zerorbits.com/features',
   },
 };
 
