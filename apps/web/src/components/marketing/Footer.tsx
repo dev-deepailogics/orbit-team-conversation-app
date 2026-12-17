@@ -2,8 +2,8 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { Lockup } from '@/components/brand/BrandMark';
 import {
-  Layers,
   Github,
   Twitter,
   Disc as Discord,
@@ -37,7 +37,7 @@ const FOOTER_COLUMNS = [
   {
     title: 'Company',
     links: [
-      { label: 'About Orbit', href: '/about' },
+      { label: 'About Zerorbit', href: '/about' },
       { label: 'Manifesto', href: '/about#manifesto' },
       { label: 'Contact Us', href: 'https://wondercraftz.com/contact' },
       { label: 'Careers', href: '/about#careers' },
@@ -76,15 +76,8 @@ export function Footer() {
         {/* Top Newsletter & Brand Header */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 pb-14 border-b border-slate-200 dark:border-white/10">
           <div className="lg:col-span-5 space-y-4">
-            <Link href="/" className="inline-flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-cyan-400 p-[1px] shadow-md shadow-indigo-500/20">
-                <div className="w-full h-full bg-white dark:bg-zinc-950 rounded-[11px] flex items-center justify-center">
-                  <Layers className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
-                </div>
-              </div>
-              <span className="font-display font-black text-xl tracking-tight text-slate-900 dark:text-white">
-                ORBIT
-              </span>
+            <Link href="/" className="inline-flex items-center gap-2.5 text-slate-900 dark:text-white">
+              <Lockup mark={32} color="currentColor" />
             </Link>
 
             <p className="text-slate-600 dark:text-zinc-400 max-w-sm text-sm leading-relaxed">
@@ -155,7 +148,7 @@ export function Footer() {
         {/* Bottom Bar: Copyright & Socials */}
         <div className="pt-8 border-t border-slate-200 dark:border-white/10 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
           <div className="flex flex-wrap items-center gap-4 text-slate-500 dark:text-zinc-500">
-            <span>© {new Date().getFullYear()} Orbit Inc.</span>
+            <span>© {new Date().getFullYear()} Zerorbit Inc.</span>
             <span className="hidden sm:inline">•</span>
             <span>Crafted for engineering teams worldwide.</span>
           </div>

@@ -63,7 +63,7 @@ export function AuthShell({ title, subtitle, children }: { title: string; subtit
             <Wordmark size={52} tracking={-1} color="var(--theme-primary-text)" />
           </div>
           <p className="mt-[58px] w-[480px] text-center text-[22px] font-semibold" style={{ color: 'var(--theme-primary-text)' }}>
-            One orbit for chat, docs and boards.
+            One zerorbit for chat, docs and boards.
           </p>
           <p
             className="mt-[15px] w-[400px] text-center text-[15px]"
@@ -77,7 +77,7 @@ export function AuthShell({ title, subtitle, children }: { title: string; subtit
       {/* Form */}
       <main className="flex-1 min-w-0 flex items-center justify-center px-4 py-16">
         <div className="w-[360px] max-w-full flex flex-col">
-          <Link href="/" className="self-center" aria-label="Orbit home">
+          <Link href="/" className="self-center" aria-label="Zerorbit home">
             <Lockup mark={57.6} />
           </Link>
           <h1 className="mt-[52px] text-center text-[30px] font-bold" style={{ color: 'var(--theme-text)' }}>

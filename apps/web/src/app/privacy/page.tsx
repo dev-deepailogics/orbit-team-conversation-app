@@ -6,7 +6,7 @@ export const metadata: Metadata = {
   description:
     'Our commitment to data sovereignty: zero tracking pixels, no telemetry backdoors, and local PostgreSQL data storage.',
   openGraph: {
-    title: 'Privacy Policy & Zero-Telemetry Guarantee | ZeroOrbits',
+    title: 'Privacy Policy & Zero-Telemetry Guarantee | Zerorbit',
     description:
       'Our commitment to data sovereignty: zero tracking pixels, no telemetry backdoors, and local PostgreSQL data storage.',
     url: 'https://zerorbits.com/privacy',

@@ -25,7 +25,7 @@ export function CtaBanner() {
           </h2>
 
           <p className="mt-6 mb-8 text-base sm:text-xl text-zinc-300 max-w-2xl mx-auto leading-relaxed">
-            Eliminate per-seat SaaS subscription taxes and regain full data privacy. Spin up your dedicated Orbit node in under 60 seconds.
+            Eliminate per-seat SaaS subscription taxes and regain full data privacy. Spin up your dedicated Zerorbit node in under 60 seconds.
           </p>
 
           {/* CTAs */}

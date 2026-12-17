@@ -4,11 +4,11 @@ import { TermsView } from '@/components/marketing/TermsView';
 export const metadata: Metadata = {
   title: 'Terms of Service',
   description:
-    'Terms of service, platform licensing guidelines, and managed cloud agreements for Orbit.',
+    'Terms of service, platform licensing guidelines, and managed cloud agreements for Zerorbit.',
   openGraph: {
-    title: 'Terms of Service | ZeroOrbits',
+    title: 'Terms of Service | Zerorbit',
     description:
-      'Terms of service, platform licensing guidelines, and managed cloud agreements for Orbit.',
+      'Terms of service, platform licensing guidelines, and managed cloud agreements for Zerorbit.',
     url: 'https://zerorbits.com/terms',
   },
 };

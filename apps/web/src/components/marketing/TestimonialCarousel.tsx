@@ -7,7 +7,7 @@ import { ChevronLeft, ChevronRight, Quote, Star, ShieldCheck } from '@/component
 const TESTIMONIALS = [
   {
     quote:
-      'We replaced our $18k/month Slack enterprise contract with self-hosted Orbit on a $60 VPS. Latency dropped from 250ms to 12ms, audio and video calls never drop, and our security compliance audit was a breeze.',
+      'We replaced our $18k/month Slack enterprise contract with self-hosted Zerorbit on a $60 VPS. Latency dropped from 250ms to 12ms, audio and video calls never drop, and our security compliance audit was a breeze.',
     author: 'Marcus Vance',
     badge: 'Self-Hosted Cluster',
     stars: 5,
@@ -28,7 +28,7 @@ const TESTIMONIALS = [
   },
   {
     quote:
-      'For defense and healthcare clients requiring strict air-gapped data sovereignty, Orbit is the only team messaging platform that offers modern design without sending telemetry back to Silicon Valley.',
+      'For defense and healthcare clients requiring strict air-gapped data sovereignty, Zerorbit is the only team messaging platform that offers modern design without sending telemetry back to Silicon Valley.',
     author: 'Evelyn Reed',
     badge: 'Air-Gapped GovCloud',
     stars: 5,

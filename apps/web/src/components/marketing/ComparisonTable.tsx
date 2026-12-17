@@ -64,7 +64,7 @@ export function ComparisonTable() {
           <span>OBJECTIVE BENCHMARK</span>
         </div>
         <h2 className="font-display font-black text-3xl sm:text-5xl text-slate-900 dark:text-white tracking-tight">
-          How Orbit compares to legacy enterprise tools
+          How Zerorbit compares to legacy enterprise tools
         </h2>
         <p className="mt-4 text-base text-slate-600 dark:text-zinc-400">
           Everything included by default. No hidden per-seat paywalls, artificial message history locks, or sluggish client apps.
@@ -79,11 +79,11 @@ export function ComparisonTable() {
               <th className="py-5 px-6 font-display font-bold text-sm text-slate-600 dark:text-zinc-400 uppercase tracking-wider w-2/5">
                 Feature / Capability
               </th>
-              {/* Highlighted Orbit Column */}
+              {/* Highlighted Zerorbit Column */}
               <th className="py-5 px-6 bg-indigo-50/80 dark:bg-indigo-600/10 border-x border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-display font-black text-base w-1/5">
                 <div className="flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-cyan-500 dark:text-cyan-400" />
-                  <span>Orbit (Self-Hosted)</span>
+                  <span>Zerorbit (Self-Hosted)</span>
                 </div>
               </th>
               <th className="py-5 px-6 font-display font-semibold text-sm text-slate-600 dark:text-zinc-400 w-1/5">
@@ -110,7 +110,7 @@ export function ComparisonTable() {
                   </div>
                 </td>
 
-                {/* Orbit column */}
+                {/* Zerorbit column */}
                 <td className="py-4 px-6 bg-indigo-50/50 dark:bg-indigo-600/10 border-x border-indigo-200 dark:border-indigo-500/30 font-bold text-indigo-700 dark:text-cyan-300">
                   <div className="flex items-center gap-2">
                     <Check className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0" />
