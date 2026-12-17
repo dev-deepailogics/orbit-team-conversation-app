@@ -1,10 +1,13 @@
 'use client';
 
+import { CopyMessageButton } from './CopyMessageButton';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Avatar } from '@/components/project/projectViewUtils';
 import { Message, UserProfile, Channel } from '@orbit/types';
-import { X, Send, CornerUpLeft, Smile, SmilePlus, Type, Paperclip, FileText, Loader2, Pencil, Trash2, ChevronDown } from '@/components/ui/icons';
+import { X, Send, CornerUpLeft, Smile, SmilePlus, Type, Paperclip, FileText, Loader2, Pencil, Trash2, ChevronDown, ListChecks } from '@/components/ui/icons';
+import { addTodoFromMessage } from '../../lib/todos';
 import { api } from '../../lib/api';
+import { discardStagedUpload } from '../../lib/stagedUploads';
 import { useAnonStore } from '../../stores/anonStore';
 import { loadDraft, saveDraft, clearDraft } from '../../lib/drafts';
 import { useChatStore } from '../../stores/chatStore';
@@ -13,20 +16,64 @@ import { AnonAvatar } from './AnonAvatar';
 import { BotAvatar } from '../bot/BotAvatar';
 import { getTopEmojis, recordEmojiUsage } from '../../lib/emojiStore';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { PollCard } from './PollCard';
 import { RichTextEditor, RichTextEditorRef } from './RichTextEditor';
 import { FileAttachmentList, formatFileSize, getFileCategory } from './FileAttachmentList';
 import { CompressFileConfirmModal } from './CompressFileConfirmModal';
-import { compressFile } from '../../lib/compression';
+import { compressFile, shouldCompress } from '../../lib/compression';
+import { isUploadCancelled, partitionUploadable, releaseLocalFile, stageLocalFile, uploadErrorMessage } from '../../lib/fileUpload';
 import { useTimeFormat, formatMessageTime } from '../../lib/timeFormat';
 import { MessageChangeNote } from './MessageChangeNote';
-import { useResizableSidebar } from '../layout/useResizableSidebar';
+import { MessageRowsSkeleton } from './MessageRowsSkeleton';
+import { PendingMessageRow } from './PendingMessageRow';
+import { sendMessage } from '../../lib/outbox';
+import { useResizableSidebar, ResizableSidebarOptions } from '../layout/useResizableSidebar';
+
+// Shared by the panel and its loading skeleton so both open at the width the user last dragged it to
+const THREAD_SIDEBAR_SIZE: ResizableSidebarOptions = {
+  storageKey: 'orbit_thread_sidebar_width',
+  defaultWidth: 384,
+  minWidth: 300,
+  maxWidth: 720,
+  side: 'right',
+};
+const PANEL_CLASS =
+  'relative ml-auto h-full w-full sm:w-96 md:w-[var(--sidebar-w)] shadow-2xl md:shadow-none bg-[var(--theme-bg-surface)] border-l border-[var(--theme-border)] flex flex-col select-none';
+
+const ThreadHeader: React.FC<{ onClose: () => void }> = ({ onClose }) => (
+  <div className="h-14 border-b border-[var(--theme-border)] px-4 flex items-center justify-between">
+    <h3 className="font-bold text-[var(--theme-text)] text-sm">Thread</h3>
+    <button
+      onClick={onClose}
+      aria-label="Close thread"
+      className="p-1.5 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded-lg transition"
+    >
+      <X size={16} />
+    </button>
+  </div>
+);
+
+/** The whole panel as a skeleton, for a thread opened by id whose parent message hasn't loaded yet. */
+export const ThreadSidebarSkeleton: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const sidebar = useResizableSidebar(THREAD_SIDEBAR_SIZE);
+  return (
+    <div className={PANEL_CLASS} style={sidebar.style} aria-busy="true" aria-label="Loading thread">
+      <ThreadHeader onClose={onClose} />
+      <div className="flex-1 overflow-hidden p-4 space-y-4">
+        <div className="pb-3 border-b border-[var(--theme-border)]">
+          <MessageRowsSkeleton rows={1} />
+        </div>
+        <MessageRowsSkeleton rows={3} />
+      </div>
+    </div>
+  );
+};
 
 interface ThreadSidebarProps {
   parentMessage: Message;
   replies: Message[];
   currentUser: UserProfile | null;
   onClose: () => void;
-  onReplyAdded: (reply: Message) => void;
   members?: any[];
   onSelectUserDM?: (user: UserProfile) => void;
   onSelectChannel?: (channel: Channel) => void;
@@ -34,6 +81,8 @@ interface ThreadSidebarProps {
   hasMoreReplies?: boolean;
   isLoadingOlderReplies?: boolean;
   onLoadOlderReplies?: () => void;
+  /** The first page of replies is still loading: show placeholders instead of an empty thread. */
+  isLoadingReplies?: boolean;
 }
 
 export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
@@ -41,13 +90,13 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   replies,
   currentUser,
   onClose,
-  onReplyAdded,
   members,
   onSelectUserDM,
   onSelectChannel,
   hasMoreReplies = false,
   isLoadingOlderReplies = false,
   onLoadOlderReplies,
+  isLoadingReplies = false,
 }) => {
   const timeFormat = useTimeFormat();
   // Unsent reply for this thread, restored from this device when the composer mounts (see lib/drafts.ts).
@@ -60,16 +109,22 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   useEffect(() => {
     setContent(initialDraft ?? '');
   }, [initialDraft, draftScope]);
-  const sidebar = useResizableSidebar({
-    storageKey: 'orbit_thread_sidebar_width',
-    defaultWidth: 384,
-    minWidth: 300,
-    maxWidth: 720,
-    side: 'right',
-  });
+  const sidebar = useResizableSidebar(THREAD_SIDEBAR_SIZE);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [threadAttachments, setThreadAttachments] = useState<any[]>([]);
+  // Files attached but not sent stay with the thread they were attached in
+  const stashedAttachments = useRef(new Map<string, any[]>());
+  const attachmentsRef = useRef(threadAttachments);
+  attachmentsRef.current = threadAttachments;
+  const attachmentsThreadRef = useRef(parentMessage.id);
+  useEffect(() => {
+    const from = attachmentsThreadRef.current;
+    if (from === parentMessage.id) return;
+    stashedAttachments.current.set(from, attachmentsRef.current);
+    setThreadAttachments(stashedAttachments.current.get(parentMessage.id) ?? []);
+    stashedAttachments.current.delete(parentMessage.id);
+    attachmentsThreadRef.current = parentMessage.id;
+  }, [parentMessage.id]);
   const [isUploading, setIsUploading] = useState(false);
   const [activeEmojiMessageId, setActiveEmojiMessageId] = useState<string | null>(null);
   const [showComposerEmoji, setShowComposerEmoji] = useState(false);
@@ -84,6 +139,8 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   // Compression Confirmation State
   const [pendingCompressFiles, setPendingCompressFiles] = useState<File[]>([]);
   const [showCompressModal, setShowCompressModal] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -147,6 +204,23 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   const isParentAnon = !!parentMessage.isAnonymous;
   // The parent's reply count covers replies that haven't been loaded yet; never show fewer than are on screen
   const totalReplies = Math.max(parentMessage.replyCount ?? 0, replies.length);
+
+  // Replies sent here that the server hasn't confirmed yet (shown after the list as "sending" / "not sent")
+  const pendingMessages = useChatStore((s) => s.pendingMessages);
+  const pendingReplies = useMemo(
+    () => pendingMessages.filter((p) => p.parentMessageId === parentMessage.id),
+    [pendingMessages, parentMessage.id],
+  );
+  const myAnonProfile = useChatStore((s) =>
+    s.currentChannel?.id === parentMessage.channelId ? s.currentChannel.myAnonProfile : null,
+  );
+  const pendingAuthor = useMemo(
+    () =>
+      isParentAnon
+        ? { name: myAnonProfile?.anonName || 'Anonymous', anonEmoji: myAnonProfile?.anonEmoji || '🎭' }
+        : { name: currentUser?.displayName || 'You', avatarUrl: currentUser?.avatarUrl },
+    [isParentAnon, myAnonProfile, currentUser?.displayName, currentUser?.avatarUrl],
+  );
 
   const mentionUsers = React.useMemo(() => {
     if (isParentAnon) return [];
@@ -273,9 +347,13 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
     }
   };
 
-  const processThreadUploadFiles = async (filesToUpload: File[], shouldCompress: boolean) => {
+  // Large files go up in chunks with progress (lib/fileUpload); the paperclip area shows the percentage.
+  const processThreadUploadFiles = async (filesToUpload: File[], compress: boolean) => {
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    const targetThreadId = parentMessage.id;
     setIsUploading(true);
-    if (shouldCompress) {
+    if (compress) {
       setIsCompressing(true);
     }
 
@@ -283,32 +361,36 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
       for (let i = 0; i < filesToUpload.length; i++) {
         let file = filesToUpload[i];
 
-        if (shouldCompress) {
+        if (compress && shouldCompress(file)) {
           try {
             file = await compressFile(file);
           } catch (compErr) {
             console.error('Compression failed for thread file', file.name, compErr);
           }
         }
-
-        const formData = new FormData();
-        if (parentMessage.channelId) {
-          formData.append('channelId', parentMessage.channelId);
-        }
-        formData.append('file', file);
-
-        const channelQuery = parentMessage.channelId ? `?channelId=${encodeURIComponent(parentMessage.channelId)}` : '';
-        const res = await api.post(`/api/files/upload${channelQuery}`, formData, {
-          headers: { 'Content-Type': 'multipart/form-data' },
+        if (controller.signal.aborted) break;
+        setShowCompressModal(false);
+        // Only held in the browser for now: the file is uploaded to storage when the reply is sent
+        const staged = stageLocalFile(file, {
+          workspaceId: currentWorkspace?.id,
+          channelId: parentMessage.channelId || undefined,
+          uploaderId: currentUser?.id,
         });
-
-        if (res.data) {
-          setThreadAttachments((prev) => [...prev, res.data]);
+        if (attachmentsThreadRef.current === targetThreadId) {
+          setThreadAttachments((prev) => [...prev, staged]);
+        } else {
+          const kept = stashedAttachments.current.get(targetThreadId) ?? [];
+          stashedAttachments.current.set(targetThreadId, [...kept, staged]);
         }
       }
     } catch (err) {
-      console.error('Failed to upload thread file', err);
+      if (!isUploadCancelled(err)) {
+        console.error('Failed to upload thread file', err);
+        alert(uploadErrorMessage(err));
+      }
     } finally {
+      uploadAbortRef.current = null;
+      setUploadPercent(null);
       setIsUploading(false);
       setIsCompressing(false);
       setShowCompressModal(false);
@@ -320,13 +402,28 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
     }
   };
 
+  // Blocked or too-large files are refused right away; the "compress?" prompt only appears when useful.
+  const handleIncomingFiles = (files: File[], appendToPending = false) => {
+    const { accepted, rejected } = partitionUploadable(files);
+    if (rejected.length > 0) alert(`These files can't be uploaded:\n\n${rejected.join('\n')}`);
+    if (accepted.length === 0) return;
+    if (appendToPending) {
+      setPendingCompressFiles((prev) => [...prev, ...accepted]);
+      return;
+    }
+    if (accepted.some(shouldCompress)) {
+      setPendingCompressFiles(accepted);
+      setShowCompressModal(true);
+    } else {
+      processThreadUploadFiles(accepted, false);
+    }
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
-
-    const files = Array.from(fileList);
-    setPendingCompressFiles(files);
-    setShowCompressModal(true);
+    handleIncomingFiles(Array.from(fileList));
+    e.target.value = '';
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -334,36 +431,29 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
     setIsDragOver(false);
     const fileList = e.dataTransfer.files;
     if (!fileList || fileList.length === 0) return;
-
-    const files = Array.from(fileList);
-    setPendingCompressFiles(files);
-    setShowCompressModal(true);
+    handleIncomingFiles(Array.from(fileList));
   };
 
-  const handleSendReply = async (e?: React.FormEvent) => {
+  const handleSendReply = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const rawMarkdown = editorRef.current?.getMarkdown() || content.trim();
-    if ((!rawMarkdown.trim() && threadAttachments.length === 0) || isSubmitting || isUploading) return;
+    if ((!rawMarkdown.trim() && threadAttachments.length === 0) || isUploading) return;
 
-    setIsSubmitting(true);
-    try {
-      const res = await api.post(`/api/messages/${parentMessage.id}/replies`, {
-        content: rawMarkdown.trim(),
-        quotedMessageId: replyingToMessage?.id,
-        attachments: threadAttachments,
-      });
-      onReplyAdded(res.data);
-      editorRef.current?.clear();
-      setContent('');
-      if (currentUser) clearDraft(currentUser.id, draftScope);
-      setThreadAttachments([]);
-      setReplyingToMessage(null);
-      setShowComposerEmoji(false);
-    } catch (err) {
-      console.error('Failed to post reply', err);
-    } finally {
-      setIsSubmitting(false);
-    }
+    // Shown in the thread at once as "sending" (retry if it fails), so the composer is free straight away
+    sendMessage({
+      channelId: parentMessage.channelId,
+      parentMessageId: parentMessage.id,
+      content: rawMarkdown.trim(),
+      attachments: threadAttachments,
+      quotedMessage: replyingToMessage,
+    });
+    editorRef.current?.clear();
+    setContent('');
+    if (currentUser) clearDraft(currentUser.id, draftScope);
+    setThreadAttachments([]);
+    setReplyingToMessage(null);
+    setShowComposerEmoji(false);
+    requestAnimationFrame(() => repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
   };
 
   const scrollToMessage = (targetId: string) => {
@@ -378,31 +468,20 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   };
 
   const isParentSelf = parentMessage.isSelf || (!isParentAnon && parentMessage.userId === currentUser?.id);
-  const canEditParent = !parentMessage.isDeleted && isParentSelf; // admins can delete a message, not edit it
+  // Admins can delete a message, not edit it; a poll's text comes from its question and options, so nobody edits it
+  const canEditParent = !parentMessage.isDeleted && isParentSelf && !parentMessage.poll;
   const canDeleteParent = !parentMessage.isDeleted && (isParentSelf || isWsAdmin || isSuperAdmin);
   const revealAnon = useAnonStore((s) => s.reveal);
   const authorName = isParentAnon
-    ? (isParentSelf && !revealAnon ? 'Anonymous' : (parentMessage.anonName || 'Anonymous'))
+    ? (parentMessage.anonName || 'Anonymous')
     : (parentMessage.user?.displayName || parentMessage.bot?.name || 'Unknown');
   const parentAnonEmoji = parentMessage.anonEmoji || '🎭';
   const avatarUrl = parentMessage.user?.avatarUrl || parentMessage.bot?.avatarUrl || `/api/avatar/bottts/svg?seed=${authorName}`;
 
   return (
-    <div
-      className="relative ml-auto h-full w-full sm:w-96 md:w-[var(--sidebar-w)] shadow-2xl md:shadow-none bg-[var(--theme-bg-surface)] border-l border-[var(--theme-border)] flex flex-col select-none"
-      style={sidebar.style}
-    >
+    <div className={PANEL_CLASS} style={sidebar.style}>
       {sidebar.handle}
-      {/* Thread Header */}
-      <div className="h-14 border-b border-[var(--theme-border)] px-4 flex items-center justify-between">
-        <h3 className="font-bold text-[var(--theme-text)] text-sm">Thread</h3>
-        <button
-          onClick={onClose}
-          className="p-1.5 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded-lg transition"
-        >
-          <X size={16} />
-        </button>
-      </div>
+      <ThreadHeader onClose={onClose} />
 
       {/* Messages Scroll Area */}
       <div
@@ -498,22 +577,25 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
               </div>
             ) : (
               <>
-                <div className="text-xs text-[var(--theme-text)] mt-1 max-w-none break-words">
-                  <MarkdownRenderer
-                    content={parentMessage.content}
-                    currentUsername={currentUser?.username}
-                    onMentionClick={handleMentionClick}
-                    onChannelClick={handleChannelClick}
-                  />
-                </div>
+                {parentMessage.poll ? (
+                  <PollCard messageId={parentMessage.id} poll={parentMessage.poll} isAnonymous={isParentAnon} />
+                ) : (
+                  <div className="text-xs text-[var(--theme-text)] mt-1 max-w-none break-words">
+                    <MarkdownRenderer
+                      content={parentMessage.content}
+                      mentionMembers={mentionUsers}
+                      currentUsername={currentUser?.username}
+                      onMentionClick={handleMentionClick}
+                      onChannelClick={handleChannelClick}
+                    />
+                  </div>
+                )}
 
                 {/* Parent Message Attachments */}
                 {parentMessage.attachments && parentMessage.attachments.length > 0 && (
                   <div className="mt-2">
                     <FileAttachmentList
                       attachments={parentMessage.attachments}
-                      currentUser={currentUser}
-                      onFileDeleted={(id) => useChatStore.getState().removeAttachment(id)}
                       isThreadView
                     />
                   </div>
@@ -601,6 +683,14 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
               >
                 <CornerUpLeft size={12} />
               </button>
+              {!!parentMessage.content?.trim() && <CopyMessageButton text={parentMessage.content} size={12} />}
+              <button
+                onClick={() => addTodoFromMessage(parentMessage)}
+                title="Add to to-dos"
+                className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
+              >
+                <ListChecks size={12} />
+              </button>
               {canEditParent && (
                 <button
                   onClick={() => {
@@ -666,6 +756,8 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
           </div>
         )}
 
+        {isLoadingReplies && <MessageRowsSkeleton rows={3} />}
+
         {/* Replies List */}
         {replies.map((reply, idx) => {
           const isReplyAnon = !!reply.isAnonymous || isParentAnon;
@@ -673,7 +765,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
           const canEditReply = !reply.isDeleted && isReplySelf;
           const canDeleteReply = !reply.isDeleted && (isReplySelf || isWsAdmin || isSuperAdmin);
           const replyAuthor = isReplyAnon
-            ? (isReplySelf && !revealAnon ? 'Anonymous' : (reply.anonName || 'Anonymous'))
+            ? (reply.anonName || 'Anonymous')
             : (reply.user?.displayName || 'Unknown');
           const replyEmoji = reply.anonEmoji || '🎭';
           const replyAvatar = reply.user?.avatarUrl || `/api/avatar/bottts/svg?seed=${replyAuthor}`;
@@ -795,6 +887,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                     <div className="text-xs text-[var(--theme-text)] mt-0.5 max-w-none break-words">
                       <MarkdownRenderer
                         content={reply.content}
+                        mentionMembers={mentionUsers}
                         currentUsername={currentUser?.username}
                         onMentionClick={handleMentionClick}
                         onChannelClick={handleChannelClick}
@@ -806,8 +899,6 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                       <div className="mt-2">
                         <FileAttachmentList
                           attachments={reply.attachments}
-                          currentUser={currentUser}
-                          onFileDeleted={(id) => useChatStore.getState().removeAttachment(id)}
                           isThreadView
                         />
                       </div>
@@ -895,6 +986,14 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                   >
                     <CornerUpLeft size={12} />
                   </button>
+                  <button
+                    onClick={() => addTodoFromMessage(reply)}
+                    title="Add to to-dos"
+                    className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
+                  >
+                    <ListChecks size={12} />
+                  </button>
+                  {!!reply.content?.trim() && <CopyMessageButton text={reply.content} size={12} />}
                   {canEditReply && (
                     <button
                       onClick={() => {
@@ -937,6 +1036,17 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
           </React.Fragment>
         );
       })}
+      {pendingReplies.map((pending) => (
+        <div key={pending.clientId} className="px-2">
+          <PendingMessageRow
+            pending={pending}
+            author={pendingAuthor}
+            avatarSize={28}
+            mentionMembers={mentionUsers}
+            currentUsername={currentUser?.username}
+          />
+        </div>
+      ))}
       <div ref={repliesEndRef} />
     </div>
 
@@ -1010,7 +1120,11 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                   <span className="text-[10px] text-[var(--theme-text-muted)]">({formatFileSize(file.fileSize)})</span>
                   <button
                     type="button"
-                    onClick={() => setThreadAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => {
+                      releaseLocalFile(file);
+                      discardStagedUpload(file);
+                      setThreadAttachments((prev) => prev.filter((_, i) => i !== idx));
+                    }}
                     className="text-[var(--theme-text-muted)] hover:text-red-400 ml-1"
                   >
                     <X size={12} />
@@ -1034,10 +1148,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
               if (currentUser) saveDraft(currentUser.id, draftScope, editorRef.current?.getMarkdown() ?? text);
             }}
             onSubmit={() => handleSendReply()}
-            onPasteFiles={(files) => {
-              setPendingCompressFiles((prev) => (showCompressModal ? [...prev, ...files] : files));
-              setShowCompressModal(true);
-            }}
+            onPasteFiles={(files) => handleIncomingFiles(files, showCompressModal)}
           />
           <div className="flex items-center justify-between px-2 py-1.5 bg-[var(--theme-bg-app)] border-t border-[var(--theme-border)] rounded-b-lg">
             <div className="flex items-center gap-1">
@@ -1057,6 +1168,22 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
               >
                 {isUploading ? <Loader2 size={14} className="animate-spin text-slack-green" /> : <Paperclip size={14} />}
               </button>
+              {isUploading && (
+                <span className="flex items-center gap-1 text-[11px] text-[var(--theme-text-muted)]">
+                  <span className="tabular-nums">
+                    {uploadPercent === null ? (isCompressing ? 'Compressing…' : 'Uploading…') : `${uploadPercent}%`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => uploadAbortRef.current?.abort()}
+                    title="Cancel upload"
+                    aria-label="Cancel upload"
+                    className="p-0.5 rounded hover:text-rose-500 transition"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
 
               <button
                 type="button"
@@ -1081,7 +1208,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
 
             <button
               type="submit"
-              disabled={(!content.trim() && threadAttachments.length === 0) || isSubmitting || isUploading}
+              disabled={(!content.trim() && threadAttachments.length === 0) || isUploading}
               className="p-1 bg-slack-green hover:bg-[#008a65] text-white rounded transition disabled:opacity-30"
             >
               <Send size={13} />

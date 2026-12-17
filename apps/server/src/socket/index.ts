@@ -2,11 +2,23 @@ import { Server as SocketIOServer, Socket } from "socket.io";
 import { FastifyInstance } from "fastify";
 import { prisma } from "@orbit/db";
 import { SOCKET_EVENTS } from "@orbit/types";
+import { anonId } from "../services/anonymousService.js";
 import {
   canUserAccessWorkspace,
   canUserAccessChannel,
   canUserAccessCanvas,
 } from "../utils/security.js";
+import { availabilityViewersRoom, getWorkspaceAccess, workspaceGuestsRoom } from "../services/permissions.js";
+
+/**
+ * Role-based rooms: viewers (OWNER/ADMIN/MANAGER/HR/SUPER_ADMIN) also get full availability updates;
+ * guests are tagged so public-channel broadcasts skip them.
+ */
+async function joinRoleRooms(socket: Socket, userId: string, workspaceId: string) {
+  const access = await getWorkspaceAccess(userId, workspaceId);
+  if (access.can("viewTeamAvailability")) socket.join(availabilityViewersRoom(workspaceId));
+  if (access.role === "GUEST") socket.join(workspaceGuestsRoom(workspaceId));
+}
 
 export function setupSocketServer(
   fastify: FastifyInstance,
@@ -86,6 +98,7 @@ export function setupSocketServer(
       );
       if (hasWsAccess) {
         socket.join(`workspace:${requestedWorkspaceId}`);
+        await joinRoleRooms(socket, userId, requestedWorkspaceId);
         io.to(`workspace:${requestedWorkspaceId}`).emit(
           SOCKET_EVENTS.USER_STATUS_CHANGE,
           {
@@ -108,6 +121,7 @@ export function setupSocketServer(
       const hasAccess = await canUserAccessWorkspace(userId, wId);
       if (hasAccess) {
         socket.join(`workspace:${wId}`);
+        await joinRoleRooms(socket, userId, wId);
       }
     });
 
@@ -144,7 +158,7 @@ export function setupSocketServer(
           socket.to(`channel:${channelId}`).emit(SOCKET_EVENTS.TYPING_START, {
             channelId,
             username: safeName,
-            userId: `anon-${userId.slice(0, 8)}`,
+            userId: anonId(channelId, userId),
           });
         } else {
           socket
@@ -162,7 +176,7 @@ export function setupSocketServer(
           select: { isAnonymous: true },
         });
         const safeUserId = channel?.isAnonymous
-          ? `anon-${userId.slice(0, 8)}`
+          ? anonId(channelId, userId)
           : userId;
         socket
           .to(`channel:${channelId}`)

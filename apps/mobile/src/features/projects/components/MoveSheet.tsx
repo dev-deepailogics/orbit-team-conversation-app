@@ -6,7 +6,7 @@ import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import { useProjectStore } from '../store';
 
-// ponytail: tap-to-move instead of drag-and-drop (appends to the target column); add a reorder gesture if needed.
+// ponytail: tap-to-move instead of drag-and-drop (puts it on top of the target column); add a reorder gesture if needed.
 export function MoveSheet({
   visible,
   currentColumnId,

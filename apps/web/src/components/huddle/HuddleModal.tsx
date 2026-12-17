@@ -26,23 +26,37 @@ import {
 } from '@/components/ui/icons';
 
 import { useHuddleStore } from '../../stores/huddleStore';
+import { useChatStore } from '../../stores/chatStore';
+import { useAuthStore } from '../../stores/authStore';
 import { ModernMeetingChat } from './ModernMeetingChat';
 import { CallConference } from './CallConference';
+import { useDraggable } from './useDraggable';
 
+
+// Where the minimized widget was last dragged to, kept while it is unmounted (call window expanded).
+const widgetPosition = { current: { x: 0, y: 0 } };
 
 // Screen Share Mini-Preview for Minimized Floating Dock
 const MinimizedFloatingWidget: React.FC<{
-  channelName: string | null;
+  /** Who the call is with: the other person's name, or the channel. */
+  callTitle: string;
   toggleMinimized: () => void;
   handleLeave: () => void;
-}> = ({ channelName, toggleMinimized, handleLeave }) => {
+}> = ({ callTitle, toggleMinimized, handleLeave }) => {
   const screenTracks = useTracks([Track.Source.ScreenShare]);
   const activeScreenShare = screenTracks.find(
     (t) => t.publication?.isSubscribed && !t.publication?.isMuted
   ) || screenTracks[0];
+  const drag = useDraggable<HTMLDivElement>(true, widgetPosition);
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col bg-[#14181D]/95 border border-white/10 shadow-[0_24px_60px_rgba(0,0,0,0.85)] backdrop-blur-2xl rounded-2xl p-2.5 sm:p-3 gap-2.5 animate-fade-in hover:border-emerald-500/30 transition-all group max-w-xs sm:max-w-sm">
+    <div
+      ref={drag.ref}
+      style={drag.style}
+      onPointerDown={drag.onPointerDown}
+      onClickCapture={drag.onClickCapture}
+      title="Drag to move"
+      className="fixed bottom-5 right-5 z-50 flex flex-col touch-none select-none cursor-grab active:cursor-grabbing bg-[#14181D]/95 border border-white/10 shadow-[0_24px_60px_rgba(0,0,0,0.85)] backdrop-blur-2xl rounded-2xl p-2.5 sm:p-3 gap-2.5 animate-fade-in hover:border-emerald-500/30 transition-all group max-w-xs sm:max-w-sm">
       {/* Live Screen Share Video Thumbnail if someone is presenting */}
       {activeScreenShare ? (
         <div
@@ -85,8 +99,8 @@ const MinimizedFloatingWidget: React.FC<{
           </div>
 
           <div className="min-w-0">
-            <span className="text-xs font-bold text-white block truncate leading-tight">
-              #{channelName}
+            <span className="text-xs font-bold text-white block truncate leading-tight" title={callTitle}>
+              {callTitle}
             </span>
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
@@ -122,6 +136,7 @@ const MinimizedFloatingWidget: React.FC<{
 export const HuddleModal: React.FC = () => {
   const {
     isActive,
+    channelId,
     channelName,
     token,
     serverUrl,
@@ -130,10 +145,29 @@ export const HuddleModal: React.FC = () => {
     toggleMinimized,
   } = useHuddleStore();
 
+  // Who the call is with: the other person's name (display name, not username), or the channel for a channel call
+  const callChannel = useChatStore((s) => s.channels.find((c) => c.id === channelId));
+  const myId = useAuthStore((s) => s.user?.id);
+  const isDirectCall = callChannel?.type === 'DIRECT' || callChannel?.type === 'GROUP_DIRECT';
+  const callWith = isDirectCall
+    ? (callChannel?.members ?? [])
+        .filter((m) => m.userId !== myId)
+        .map((m) => m.user?.displayName || m.user?.username)
+        .filter(Boolean)
+        .join(', ')
+    : '';
+  const callTitle = isDirectCall ? callWith || 'Direct call' : `#${channelName}`;
+
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-
+  // The call window can be moved by dragging its header (not in full screen).
+  const drag = useDraggable<HTMLDivElement>(!isFullscreen);
+  const resetDrag = drag.reset;
+  useEffect(() => {
+    if (isFullscreen || !isActive) resetDrag();
+    if (!isActive) widgetPosition.current = { x: 0, y: 0 };
+  }, [isFullscreen, isActive, resetDrag]);
 
   // Sync state with browser Fullscreen API (e.g. Esc key or F11)
   useEffect(() => {
@@ -258,7 +292,7 @@ export const HuddleModal: React.FC = () => {
       {/* 1. Minimized Floating Widget with Screen Share Live Preview */}
       {isMinimized && (
         <MinimizedFloatingWidget
-          channelName={channelName}
+          callTitle={callTitle}
           toggleMinimized={toggleMinimized}
           handleLeave={handleLeave}
         />
@@ -275,6 +309,8 @@ export const HuddleModal: React.FC = () => {
         }`}
       >
         <div
+          ref={drag.ref}
+          style={drag.style}
           className={`flex flex-col overflow-hidden transition-all duration-300 ${
             isFullscreen
               ? 'w-full h-full rounded-none border-0 shadow-none bg-[#0A0C0E]'
@@ -284,38 +320,36 @@ export const HuddleModal: React.FC = () => {
           {/* Luxury Glass Header */}
           <div
             onDoubleClick={toggleFullscreen}
-            title="Double-click header to toggle Full Screen"
-            className="h-16 border-b border-white/[0.08] px-5 sm:px-8 flex items-center justify-between bg-white/[0.02] backdrop-blur-md select-none shrink-0"
+            onPointerDown={drag.onPointerDown}
+            onClickCapture={drag.onClickCapture}
+            title={isFullscreen ? 'Double-click header to exit Full Screen' : 'Drag to move · Double-click for Full Screen'}
+            className={`${isFullscreen ? '' : 'cursor-grab active:cursor-grabbing touch-none'} h-14 sm:h-16 border-b border-white/[0.08] px-3 sm:px-8 gap-2 flex items-center justify-between bg-white/[0.02] backdrop-blur-md select-none shrink-0`}
           >
-            <div className="flex items-center gap-3.5">
-              <div className="relative">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.2)]">
-                  <PhoneCall size={19} />
-                </div>
-                <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-                </span>
+            <div className="relative shrink-0">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.2)]">
+                <PhoneCall size={19} />
               </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm sm:text-base font-bold text-white tracking-tight leading-tight">
-                    #{channelName}
-                  </h2>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
-                    Encrypted HD
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400 font-medium">Ultra-low latency audio, video & screen share</p>
-              </div>
+              <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+              </span>
+            </div>
+            <div className="min-w-0 flex-1 ml-2.5 sm:ml-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 leading-tight">Calling</p>
+              <p
+                className="text-sm sm:text-base font-bold text-white leading-tight truncate"
+                title={callTitle}
+              >
+                {callTitle}
+              </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
               {/* Toggle Chat Button */}
               <button
                 onClick={() => setIsChatOpen((prev) => !prev)}
                 title={isChatOpen ? 'Hide in-call chat' : 'Open in-call chat'}
-                className={`p-2.5 rounded-xl transition-all active:scale-95 border flex items-center gap-1.5 text-xs font-semibold ${
+                className={`p-2 sm:p-2.5 rounded-xl transition-all active:scale-95 border flex items-center gap-1.5 text-xs font-semibold ${
                   isChatOpen
                     ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.25)]'
                     : 'hover:bg-white/[0.08] text-slate-300 hover:text-white border-transparent hover:border-white/10'
@@ -329,7 +363,7 @@ export const HuddleModal: React.FC = () => {
               <button
                 onClick={handleMinimize}
                 title="Minimize to floating widget"
-                className="p-2.5 hover:bg-white/[0.08] rounded-xl text-slate-400 hover:text-white transition-all active:scale-95 border border-transparent hover:border-white/10"
+                className="p-2 sm:p-2.5 hover:bg-white/[0.08] rounded-xl text-slate-400 hover:text-white transition-all active:scale-95 border border-transparent hover:border-white/10"
               >
                 <Minus size={18} />
               </button>
@@ -338,7 +372,7 @@ export const HuddleModal: React.FC = () => {
               <button
                 onClick={toggleFullscreen}
                 title={isFullscreen ? 'Exit Full Screen (F or Esc)' : 'Full Screen (F)'}
-                className="p-2.5 hover:bg-white/[0.08] rounded-xl text-slate-400 hover:text-white transition-all active:scale-95 border border-transparent hover:border-white/10"
+                className="p-2 sm:p-2.5 hover:bg-white/[0.08] rounded-xl text-slate-400 hover:text-white transition-all active:scale-95 border border-transparent hover:border-white/10"
               >
                 {isFullscreen ? <Shrink size={18} /> : <Expand size={18} />}
               </button>
@@ -347,10 +381,10 @@ export const HuddleModal: React.FC = () => {
               <button
                 onClick={handleLeave}
                 title="Leave Call"
-                className="px-3.5 py-1.5 ml-1 bg-gradient-to-r from-red-500/20 to-red-600/30 hover:from-red-500/30 hover:to-red-600/40 border border-red-500/30 text-red-300 hover:text-white text-xs font-semibold rounded-xl transition-all shadow-sm active:scale-95 flex items-center gap-1.5"
+                className="px-2.5 sm:px-3.5 py-1.5 ml-0.5 sm:ml-1 bg-gradient-to-r from-red-500/20 to-red-600/30 hover:from-red-500/30 hover:to-red-600/40 border border-red-500/30 text-red-300 hover:text-white text-xs font-semibold rounded-xl transition-all shadow-sm active:scale-95 flex items-center gap-1.5"
               >
                 <X size={15} />
-                <span>Leave</span>
+                <span className="hidden sm:inline">Leave</span>
               </button>
             </div>
           </div>

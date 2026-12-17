@@ -1,4 +1,13 @@
 import type { Attachment, Message, Reaction } from '@orbit/types';
+import {
+  File,
+  FileHeadphone,
+  FilePlay,
+  FileSpreadsheet,
+  FileText,
+  Presentation,
+  type LucideIcon,
+} from '@/components/icons';
 import { SERVER_URL } from '@/lib/config';
 
 // Socket payloads for normal channels don't carry isSelf, so fall back to comparing ids.
@@ -106,8 +115,45 @@ export function typingLabel(names: string[]): string {
 
 // SVGs can't be drawn by <Image>, so they're treated as plain files.
 export const isImage = (type: string) => type.startsWith('image/') && !type.includes('svg');
+export const isVideo = (type: string) => type.startsWith('video/');
+// Shown in the full-screen viewer (ImageViewer) instead of as a file row.
+export const isMedia = (type: string) => isImage(type) || isVideo(type);
 
-// Downloads are public GETs (see apps/server/src/routes/files.ts).
+// "PDF", "DOCX"… from the file name (Slack: "design.pdf · PDF").
+export const extension = (name: string) => (name.includes('.') ? name.split('.').pop()!.toUpperCase().slice(0, 5) : '');
+
+export function fileIcon(type: string): LucideIcon {
+  if (type.startsWith('audio/')) return FileHeadphone;
+  if (type.startsWith('video/')) return FilePlay;
+  if (/sheet|excel|csv/.test(type)) return FileSpreadsheet;
+  if (/presentation|powerpoint/.test(type)) return Presentation;
+  if (/pdf|word|text|rtf/.test(type)) return FileText;
+  return File;
+}
+
+export type PreviewKind = 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'document' | 'other';
+
+// Plain text is shown as-is up to this size; bigger files get the download card (one <Text> that large is slow).
+export const TEXT_PREVIEW_MAX_BYTES = 256 * 1024;
+
+const TEXT_EXT = /^(TXT|MD|CSV|TSV|LOG|JSON|XML|YML|YAML|INI|TOML|JS|TS|TSX|JSX|PY|RB|GO|JAVA|KT|SWIFT|C|H|CPP|CS|PHP|SH|SQL|CSS|HTML)$/;
+// Office / iWork / RTF: what iOS's previewer (Quick Look) renders. Android has no built-in viewer for these.
+const DOCUMENT_TYPE = /msword|wordprocessing|ms-excel|spreadsheetml|ms-powerpoint|presentationml|rtf|iwork|vnd\.apple\.(pages|numbers|keynote)/;
+const DOCUMENT_EXT = /^(DOC|DOCX|XLS|XLSX|PPT|PPTX|RTF|PAGES|NUMBE|KEY)$/;
+
+/** How the file preview shows an attachment (MIME type first, the file name's extension when the type is generic). */
+export function previewKind(type: string, name: string): PreviewKind {
+  const ext = extension(name);
+  if (isImage(type)) return 'image';
+  if (isVideo(type)) return 'video';
+  if (type.startsWith('audio/')) return 'audio';
+  if (type === 'application/pdf' || ext === 'PDF') return 'pdf';
+  if (DOCUMENT_TYPE.test(type) || DOCUMENT_EXT.test(ext)) return 'document';
+  if (type.startsWith('text/') || /json|xml|javascript|yaml/.test(type) || TEXT_EXT.test(ext)) return 'text';
+  return 'other';
+}
+
+// Needs auth (Bearer or the file-session cookie, see apps/server/src/services/fileAccess.ts).
 export const fileUrl = (a: Pick<Attachment, 'fileUrl'>) => SERVER_URL + a.fileUrl;
 
 export function formatBytes(bytes: number): string {

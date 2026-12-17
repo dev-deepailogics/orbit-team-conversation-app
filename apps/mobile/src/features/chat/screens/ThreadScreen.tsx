@@ -13,7 +13,6 @@ import { getErrorMessage } from '@/lib/api';
 import { useTheme } from '@/lib/theme';
 import type { ScreenProps } from '@/navigation/types';
 import { Composer } from '../components/Composer';
-import { ImageViewer, type Gallery } from '../components/ImageViewer';
 import { MessageActionsSheet } from '../components/MessageActionsSheet';
 import { MessageItem } from '../components/MessageItem';
 import { sendReply, toggleReaction, type StagedAttachment } from '../services/chatApi';
@@ -32,7 +31,6 @@ export function ThreadScreen({ route, navigation }: ScreenProps<'Thread'>) {
   const receiveMessage = useChatStore(s => s.receiveMessage);
   const setReactions = useChatStore(s => s.setReactions);
   const [actionTarget, setActionTarget] = useState<Message | null>(null);
-  const [gallery, setGallery] = useState<Gallery | null>(null);
 
   useEffect(() => {
     openThread(messageId);
@@ -95,7 +93,6 @@ export function ThreadScreen({ route, navigation }: ScreenProps<'Thread'>) {
                 myId={myId}
                 onLongPress={setActionTarget}
                 onToggleReaction={handleReaction}
-                onOpenImages={setGallery}
               />
             )}
             // Opens on the newest replies (like a channel); earlier ones load as you scroll up, ending at the parent,
@@ -111,7 +108,6 @@ export function ThreadScreen({ route, navigation }: ScreenProps<'Thread'>) {
                   myId={myId}
                   onLongPress={setActionTarget}
                   onToggleReaction={handleReaction}
-                  onOpenImages={setGallery}
                 />
                 <View className="my-3 flex-row items-center gap-3 px-4">
                   <Text className="text-sm font-bold text-muted-foreground">
@@ -130,7 +126,6 @@ export function ThreadScreen({ route, navigation }: ScreenProps<'Thread'>) {
         <Composer channelId={channelId} placeholder="Reply…" onSend={handleSend} />
       </KeyboardAvoidingView>
 
-      <ImageViewer gallery={gallery} onClose={() => setGallery(null)} />
       <MessageActionsSheet message={actionTarget} onClose={() => setActionTarget(null)} onReact={handleReaction} />
     </SafeAreaView>
   );

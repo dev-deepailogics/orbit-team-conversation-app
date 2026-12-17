@@ -1,11 +1,12 @@
 import { useEffect } from 'react';
-import type { Channel, Message, Project, ProjectColumn, Reaction, Ticket } from '@orbit/types';
+import type { Channel, Message, UserAvailabilityRecord, Project, ProjectColumn, Reaction, Ticket } from '@orbit/types';
 import { useAuthStore } from '@/features/auth/store';
 import { useWorkspaceStore } from '@/features/workspaces/store';
 import { connectSocket, disconnectSocket, EVENTS } from '@/lib/socket';
 import { markChannelRead } from '@/features/workspaces/services/workspaceApi';
 import { useProjectStore } from '@/features/projects/store';
 import { useCallStore } from '@/features/calls/store';
+import { useAvailabilityStore } from '@/features/availability/store';
 import type { IncomingCall } from '@/features/calls/types';
 import { useChatStore } from '../store';
 import { isMine } from '../utils';
@@ -36,7 +37,9 @@ export function useRealtime() {
     };
 
     // Channel rooms (typing, reactions, thread replies) are lost on reconnect; rejoin the open one.
+    // Team presence too: refetch on every (re)connect so updates missed while offline don't leave stale dots.
     socket.on('connect', () => {
+      useAvailabilityStore.getState().loadTeam(workspaceId);
       const open = chat().channelId;
       if (open) socket.emit(EVENTS.JOIN_CHANNEL, open);
     });
@@ -97,6 +100,13 @@ export function useRealtime() {
     socket.on(EVENTS.HUDDLE_ENDED, (p: { channelId: string }) => {
       calls().setLive(p.channelId, false);
       if (calls().incoming?.channelId === p.channelId) calls().dismiss();
+    });
+
+    // The server broadcasts everyone's changes: all feed the DM dots; ours is also the full record (set on web, or the 4 AM auto-checkout).
+    socket.on(EVENTS.AVAILABILITY_UPDATE, (p: { userId: string; availability: UserAvailabilityRecord }) => {
+      const availability = useAvailabilityStore.getState();
+      availability.setPresence(p.userId, p.availability);
+      if (p.userId === myId) availability.setRecord(p.availability);
     });
 
     return () => {

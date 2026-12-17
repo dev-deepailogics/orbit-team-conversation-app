@@ -13,6 +13,7 @@ import { useTheme } from '@/lib/theme';
 const ROLES = [
   { value: 'MEMBER', label: 'Member', hint: 'Chat, huddles, files' },
   { value: 'ADMIN', label: 'Admin', hint: 'Manage channels, bots, members' },
+  { value: 'GUEST', label: 'Guest', hint: "Only channels they're added to" },
 ] as const;
 
 interface Props {
@@ -25,7 +26,7 @@ interface Props {
 export function AddMemberSheet({ visible, workspace, onClose, onAdded }: Props) {
   const { colors } = useTheme();
   const [who, setWho] = useState('');
-  const [role, setRole] = useState<'MEMBER' | 'ADMIN'>('MEMBER');
+  const [role, setRole] = useState<(typeof ROLES)[number]['value']>('MEMBER');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 

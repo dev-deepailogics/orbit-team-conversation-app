@@ -1,0 +1,41 @@
+# Weekly dependency update pull requests. Each one runs the full CI (build, tests, security gates) before review.
+# Major-version updates are opened individually so they get a deliberate review; minor/patch updates are grouped.
+# Cooldown: new releases are only proposed after they have been public for a few days (supply-chain protection —
+# compromised releases are usually caught and pulled within that window).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directories: ["/apps/server", "/apps/web"]
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7

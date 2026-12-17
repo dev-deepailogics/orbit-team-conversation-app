@@ -29,7 +29,10 @@ module.exports = {
         input: v('input'),
         ring: v('primary'),
         subtle: v('subtle'),
-        overlay: v('overlay'),
+        overlay: {
+          DEFAULT: v('overlay'),
+          foreground: v('overlay-foreground'),
+        },
         link: v('link'),
         brand: {
           DEFAULT: v('brand'),
@@ -51,6 +54,7 @@ module.exports = {
           DEFAULT: v('success'),
           foreground: v('success-foreground'),
         },
+        warning: v('warning'),
         muted: {
           DEFAULT: v('muted'),
           foreground: v('muted-foreground'),

@@ -1,5 +1,7 @@
-import React, { useState, useRef, useEffect, useMemo } from "react";
-import { Channel, Message, UserProfile } from "@orbit/types";
+import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
+import { MessageMoreMenu } from "./MessageMoreMenu";
+import { CopyMessageButton } from "./CopyMessageButton";
+import { Channel, Message, MessageSource, UserProfile } from "@orbit/types";
 import {
   Hash,
   Lock,
@@ -28,6 +30,7 @@ import {
   Mask,
   Eye,
   Canvas,
+  BarChart3,
   More,
   Users,
   User as UserIcon,
@@ -36,8 +39,11 @@ import {
   Bell,
   BellOff,
   Forward,
+  Video,
+  Bot,
 } from "@/components/ui/icons";
-import { EyeOff } from "lucide-react";
+import { EyeOff, ListChecks } from "lucide-react";
+import { addTodoFromMessage } from "../../lib/todos";
 import { useAnonStore } from "../../stores/anonStore";
 import { Avatar, tint, relativeTime } from "../project/projectViewUtils";
 import { AnonAvatar } from "./AnonAvatar";
@@ -49,14 +55,17 @@ import {
 } from "./ChannelSidePanel";
 
 import { api } from "../../lib/api";
+import { discardStagedUpload } from "../../lib/stagedUploads";
 import { getSocket } from "../../lib/socket";
 import { loadDraft, saveDraft, clearDraft } from "../../lib/drafts";
-import { useChatStore } from "../../stores/chatStore";
+import { messageSource, useChatStore } from "../../stores/chatStore";
+import { usePrefsStore } from "../../stores/prefsStore";
 import { EmojiPickerPopover } from "./EmojiPickerPopover";
 import { getTopEmojis, recordEmojiUsage } from "../../lib/emojiStore";
 import { CanvasView } from "../whiteboard/CanvasView";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { RichTextEditor, RichTextEditorRef } from "./RichTextEditor";
+import { useRecorderStore } from "../../stores/recorderStore";
 import {
   FileAttachmentList,
   formatFileSize,
@@ -65,14 +74,20 @@ import {
 import { ChannelStorageModal } from "./ChannelStorageModal";
 import { ChannelDetailsModal } from "../channel/ChannelDetailsModal";
 import { CompressFileConfirmModal } from "./CompressFileConfirmModal";
-import { compressFile } from "../../lib/compression";
+import { compressFile, shouldCompress } from "../../lib/compression";
+import { isUploadCancelled, partitionUploadable, releaseLocalFile, stageLocalFile, uploadErrorMessage } from "../../lib/fileUpload";
 import { PinnedMessagesModal } from "./PinnedMessagesModal";
 import { AnonymousPersonaModal } from "../channel/AnonymousPersonaModal";
 import { UserHoverCard } from "./UserHoverCard";
 import { Presence, PRESENCE_STYLE } from "../availability/useTeamPresence";
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 import { ForwardMessageDialog } from "./ForwardMessageDialog";
+import { PollCard } from "./PollCard";
+import { CreatePollModal } from "./CreatePollModal";
 import { MessageChangeNote } from "./MessageChangeNote";
+import { PendingMessageRow } from "./PendingMessageRow";
+import { MessageRowsSkeleton } from "./MessageRowsSkeleton";
+import { sendMessage } from "../../lib/outbox";
 // Anonymous-feed warm accent (Figma amber/600); text uses a darker mix so it stays readable on any theme.
 const ANON_WARM = "#D97706";
 const ANON_WARM_TEXT = "color-mix(in srgb, #D97706 70%, var(--theme-text))";
@@ -120,8 +135,10 @@ const HeaderTab: React.FC<{
   label: string;
   active?: boolean;
   count?: number;
+  /** The count is unread items: shown like the sidebar's unread badges */
+  unread?: boolean;
   onClick: () => void;
-}> = ({ label, active, count, onClick }) => (
+}> = ({ label, active, count, unread, onClick }) => (
   <button
     onClick={onClick}
     className="h-12 flex flex-col items-center shrink-0"
@@ -137,13 +154,14 @@ const HeaderTab: React.FC<{
       {label}
       {typeof count === "number" && count > 0 && (
         <span
-          className="h-5 min-w-5 px-[7px] rounded-[10px] flex items-center justify-center text-xs font-semibold"
+          className={`h-5 min-w-5 px-[7px] rounded-[10px] flex items-center justify-center text-xs ${unread ? "font-bold" : "font-semibold"}`}
           style={{
-            backgroundColor: "var(--theme-bg-surface-hover)",
-            color: "var(--theme-text-muted)",
+            backgroundColor: unread ? "var(--theme-accent)" : "var(--theme-bg-surface-hover)",
+            color: unread ? "var(--theme-primary-text)" : "var(--theme-text-muted)",
           }}
+          aria-label={unread ? `${count} unread` : undefined}
         >
-          {count}
+          {unread && count > 99 ? "99+" : count}
         </span>
       )}
     </span>
@@ -188,6 +206,8 @@ interface ChatAreaProps {
   currentUser: UserProfile | null;
   typingUsers: string[];
   hasMoreMessages?: boolean;
+  /** The first page of this channel's messages is still loading (and nothing was cached to show meanwhile). */
+  isLoadingMessages?: boolean;
   isLoadingOlder?: boolean;
   onLoadOlderMessages?: () => void;
   onOpenThread: (message: Message) => void;
@@ -201,10 +221,23 @@ interface ChatAreaProps {
   onSelectChannel?: (channel: Channel) => void;
   activeView: "messages" | "whiteboard";
   onChangeView: (view: "messages" | "whiteboard") => void;
+  /** Group channels: which tab `messages` holds, people's or bots'. Null in DMs (no tabs). */
+  messagesFrom?: MessageSource | null;
+  onChangeMessagesFrom?: (from: MessageSource) => void;
   presence?: Record<string, Presence>;
   onHuddleUser?: (user: UserProfile) => void;
   onOpenQuickCanvas?: () => void;
 }
+
+const BannerTip: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <span
+    role="tooltip"
+    className="pointer-events-none absolute right-0 top-full mt-1.5 z-50 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+    style={{ backgroundColor: "var(--theme-text)", color: "var(--theme-bg-app)" }}
+  >
+    {children}
+  </span>
+);
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
   channel,
@@ -212,6 +245,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   currentUser,
   typingUsers,
   hasMoreMessages = false,
+  isLoadingMessages = false,
   isLoadingOlder = false,
   onLoadOlderMessages,
   onOpenThread,
@@ -225,11 +259,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onSelectChannel,
   activeView,
   onChangeView: setActiveView,
+  messagesFrom = null,
+  onChangeMessagesFrom,
   presence = {},
   onHuddleUser,
   onOpenQuickCanvas,
 }) => {
   const timeFormat = useTimeFormat();
+  // Bot messages not yet seen on the Bots tab (its badge)
+  const botsUnread = useChatStore((s) => s.botsUnread);
+  // Bot messages also listed in the Messages tab (a preference; also in Settings → General)
+  const botsInMessages = usePrefsStore((s) => s.botsInMessages);
+  const setBotsInMessages = usePrefsStore((s) => s.setBotsInMessages);
   // Unsent text for this channel, restored from this device when the composer mounts (see lib/drafts.ts).
   const initialDraft = useMemo(
     () => (currentUser ? loadDraft(currentUser.id, channel.id) : undefined),
@@ -239,11 +280,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   useEffect(() => {
     setContent(initialDraft ?? "");
   }, [initialDraft, channel.id]);
-  const sendingRef = useRef(false);
   const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(
     null,
   );
   const [showEmoji, setShowEmoji] = useState(false);
+  const [showPollModal, setShowPollModal] = useState(false);
+  // A poll is started for one conversation; switching away (e.g. via a notification) drops the half-written one
+  useEffect(() => setShowPollModal(false), [channel.id]);
   const [activeEmojiMessageId, setActiveEmojiMessageId] = useState<
     string | null
   >(null);
@@ -255,6 +298,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     "🚀",
   ]);
   const [attachments, setAttachments] = useState<any[]>([]);
+  const [moreMenuMessageId, setMoreMenuMessageId] = useState<string | null>(null);
+  // Files attached but not sent belong to the conversation they were attached in: switching away keeps them there
+  const stashedAttachments = useRef(new Map<string, any[]>());
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const attachmentsChannelRef = useRef(channel.id);
+  useEffect(() => {
+    const from = attachmentsChannelRef.current;
+    if (from === channel.id) return;
+    stashedAttachments.current.set(from, attachmentsRef.current);
+    setAttachments(stashedAttachments.current.get(channel.id) ?? []);
+    stashedAttachments.current.delete(channel.id);
+    attachmentsChannelRef.current = channel.id;
+  }, [channel.id]);
   const [isUploading, setIsUploading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showFormatting, setShowFormatting] = useState(false);
@@ -284,6 +341,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [pendingCompressFiles, setPendingCompressFiles] = useState<File[]>([]);
   const [showCompressModal, setShowCompressModal] = useState(false);
   const [isCompressing, setIsCompressing] = useState(false);
+  // Which file is uploading and how far along it is (null when idle); the controller cancels it.
+  const [uploadProgress, setUploadProgress] = useState<{ name: string; percent: number; index: number; total: number } | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   const currentWorkspace = useChatStore((state) => state.currentWorkspace);
   const notificationPreference =
@@ -356,6 +416,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const isInitialLoadRef = useRef(true);
   const previousMessagesCountRef = useRef(0);
   const editorRef = useRef<RichTextEditorRef>(null);
+  const openRecorder = useRecorderStore((s) => s.open);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -374,6 +435,33 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       }));
   }, [members, channel.isAnonymous]);
 
+  // Messages sent here that the server hasn't confirmed yet (shown after the list as "sending" / "not sent")
+  const pendingMessages = useChatStore((s) => s.pendingMessages);
+  const pendingHere = useMemo(
+    () =>
+      messagesFrom === "bots"
+        ? []
+        : pendingMessages.filter((p) => p.channelId === channel.id && !p.parentMessageId),
+    [pendingMessages, channel.id, messagesFrom],
+  );
+  const pendingAuthor = useMemo(
+    () =>
+      channel.isAnonymous
+        ? { name: anonProfile?.anonName || "Anonymous", anonEmoji: anonProfile?.anonEmoji || "🎭" }
+        : { name: currentUser?.displayName || "You", avatarUrl: currentUser?.avatarUrl },
+    [channel.isAnonymous, anonProfile, currentUser?.displayName, currentUser?.avatarUrl],
+  );
+
+  const pendingRows = pendingHere.map((pending) => (
+    <PendingMessageRow
+      key={pending.clientId}
+      pending={pending}
+      author={pendingAuthor}
+      mentionMembers={mentionUsers}
+      currentUsername={currentUser?.username}
+    />
+  ));
+
   const handleMentionClick = (username: string) => {
     if (channel.isAnonymous) return;
     const targetMember = members?.find(
@@ -390,6 +478,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       onSelectChannel(ch);
     }
   };
+
+  // Stable identities (always calling the latest version) so memoized message bodies don't re-render
+  // on every keystroke: typing re-renders ChatArea, and fresh handler functions would defeat the memo.
+  const latestLinkHandlers = useRef({ handleMentionClick, handleChannelClick });
+  latestLinkHandlers.current = { handleMentionClick, handleChannelClick };
+  const onMentionClickStable = useCallback(
+    (username: string) => latestLinkHandlers.current.handleMentionClick(username),
+    [],
+  );
+  const onChannelClickStable = useCallback(
+    (channelId: string) => latestLinkHandlers.current.handleChannelClick(channelId),
+    [],
+  );
 
   // Close more menu when clicking outside
   useEffect(() => {
@@ -421,7 +522,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       editorRef.current?.focus();
     }, 100);
     return () => clearTimeout(timer);
-  }, [channel.id]);
+  }, [channel.id, messagesFrom]);
 
   // Auto-focus message input when switching to messages view
   useEffect(() => {
@@ -588,55 +689,42 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       }
     }
 
-    if (sendingRef.current) return;
-    sendingRef.current = true;
+    if (isUploading) return; // the files still uploading would be left out
+    // What people post shows under Messages, so go there to see it arrive
+    if (messagesFrom === "bots") onChangeMessagesFrom?.("people");
     const sentAttachments = attachments;
     const sentReplyTo = replyingToMessage;
-    // Clear input immediately so a second Enter can't resend
+    // The message shows in the conversation at once, as "sending" (with a retry if it fails), so the composer is free
+    // for the next one straight away
+    sendMessage({
+      channelId: channel.id,
+      content: trimmed,
+      attachments: sentAttachments,
+      quotedMessage: sentReplyTo,
+    });
     editorRef.current?.clear();
     setContent("");
-    clearDraft(currentUser.id, channel.id); // cleared now, not after the request, so text typed while it sends isn't wiped
+    clearDraft(currentUser.id, channel.id);
     // Stop the typing indicator for everyone now, not after the request finishes
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     getSocket().emit("typing:stop", { channelId: channel.id });
     setAttachments([]);
     setReplyingToMessage(null);
-
-    try {
-      const res = await api.post(`/api/channels/${channel.id}/messages`, {
-        content: trimmed,
-        attachments: sentAttachments,
-        quotedMessageId: sentReplyTo?.id,
-      });
-
-      // Optimistically append sent message immediately to avoid channel reload delay
-      useChatStore.getState().addMessage(res.data);
-
-      setShowEmoji(false);
-      const socket = getSocket();
-      socket.emit("typing:stop", { channelId: channel.id });
-    } catch (err) {
-      console.error("Failed to send message", err);
-      setAttachments(sentAttachments);
-      setReplyingToMessage(sentReplyTo);
-      // Put the unsent text back (unless the user already started a new one) so a failed send isn't lost
-      if (!editorRef.current?.getText()) {
-        editorRef.current?.setMarkdown(trimmed);
-        setContent(trimmed);
-        saveDraft(currentUser.id, channel.id, trimmed);
-      }
-    } finally {
-      sendingRef.current = false;
-    }
+    setShowEmoji(false);
+    // Your own message always scrolls into view
+    requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }));
   };
 
-  // Core file uploading logic with optional compression
+  // Core file uploading logic with optional compression. Large files go up in chunks (lib/fileUpload).
   const processUploadFiles = async (
     filesToUpload: File[],
-    shouldCompress: boolean,
+    shouldCompressFiles: boolean,
   ) => {
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    const targetChannelId = channel.id;
     setIsUploading(true);
-    if (shouldCompress) {
+    if (shouldCompressFiles) {
       setIsCompressing(true);
     }
 
@@ -644,28 +732,35 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       for (let i = 0; i < filesToUpload.length; i++) {
         let file = filesToUpload[i];
 
-        if (shouldCompress) {
+        if (shouldCompressFiles && shouldCompress(file)) {
+          setUploadProgress(null); // the chip shows "Compressing..." meanwhile
           try {
             file = await compressFile(file);
           } catch (compErr) {
             console.error("Compression failed for file", file.name, compErr);
           }
         }
-
-        const formData = new FormData();
-        formData.append("workspaceId", channel.workspaceId);
-        formData.append("channelId", channel.id);
-        formData.append("file", file);
-
-        const url = `/api/files/upload?workspaceId=${encodeURIComponent(channel.workspaceId)}&channelId=${encodeURIComponent(channel.id)}`;
-        const res = await api.post(url, formData, {
-          headers: { "Content-Type": "multipart/form-data" },
+        if (controller.signal.aborted) break;
+        setShowCompressModal(false);
+        // Only held in the browser for now: the file is uploaded to storage when the message is sent
+        const staged = stageLocalFile(file, {
+          workspaceId: channel.workspaceId,
+          channelId: channel.id,
+          uploaderId: currentUser?.id,
         });
-        setAttachments((prev) => [...prev, res.data]);
+        if (attachmentsChannelRef.current === targetChannelId) {
+          setAttachments((prev) => [...prev, staged]);
+        } else {
+          // The user moved to another conversation meanwhile: the file goes with the one it was picked in
+          const kept = stashedAttachments.current.get(targetChannelId) ?? [];
+          stashedAttachments.current.set(targetChannelId, [...kept, staged]);
+        }
       }
     } catch (err: any) {
-      alert(err.response?.data?.error || "File upload failed");
+      if (!isUploadCancelled(err)) alert(uploadErrorMessage(err));
     } finally {
+      uploadAbortRef.current = null;
+      setUploadProgress(null);
       setIsUploading(false);
       setIsCompressing(false);
       setShowCompressModal(false);
@@ -679,34 +774,46 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
-  // Multiple File Upload Handler (triggers confirmation prompt)
+  const cancelUpload = () => uploadAbortRef.current?.abort();
+
+  // Every way of adding files ends here: blocked or too-large files are refused right away, and the
+  // "compress?" prompt only appears when at least one file can actually be compressed.
+  const handleIncomingFiles = (files: File[], appendToPending = false) => {
+    const { accepted, rejected } = partitionUploadable(files);
+    if (rejected.length > 0) alert(`These files can't be uploaded:\n\n${rejected.join("\n")}`);
+    if (accepted.length === 0) return;
+    if (appendToPending) {
+      setPendingCompressFiles((prev) => [...prev, ...accepted]);
+      return;
+    }
+    if (accepted.some(shouldCompress)) {
+      setPendingCompressFiles(accepted);
+      setShowCompressModal(true);
+    } else {
+      processUploadFiles(accepted, false);
+    }
+  };
+
+  // Multiple File Upload Handler
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
-
-    const files = Array.from(fileList);
-    setPendingCompressFiles(files);
-    setShowCompressModal(true);
+    handleIncomingFiles(Array.from(fileList));
+    e.target.value = "";
   };
 
-  // Pasted images/files (Ctrl+V) go through the same confirmation and upload as the file picker
+  // Pasted images/files (Ctrl+V) go through the same checks and prompt as the file picker
   const handlePasteFiles = (files: File[]) => {
-    setPendingCompressFiles((prev) =>
-      showCompressModal ? [...prev, ...files] : files,
-    );
-    setShowCompressModal(true);
+    handleIncomingFiles(files, showCompressModal);
   };
 
-  // Drag & Drop File Upload Handler (triggers confirmation prompt)
+  // Drag & Drop File Upload Handler
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
     const fileList = e.dataTransfer.files;
     if (!fileList || fileList.length === 0) return;
-
-    const files = Array.from(fileList);
-    setPendingCompressFiles(files);
-    setShowCompressModal(true);
+    handleIncomingFiles(Array.from(fileList));
   };
 
   // Socket listener for real-time file deletions
@@ -852,16 +959,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     0,
   );
 
-  const jumpToMessage = (msg: Message) => {
-    const el = document.getElementById(`msg-${msg.id}`);
-    if (el) {
+  // Opens the tab a message lives in (Messages or Bots), then scrolls to it and outlines it briefly
+  const jumpToMessage = (msg: Message, highlightMs = 2500) => {
+    const tab = messageSource(msg);
+    // Every message is in "all" (Messages with bots shown too)
+    if (messagesFrom && messagesFrom !== "all" && tab !== messagesFrom && onChangeMessagesFrom) onChangeMessagesFrom(tab);
+    else if (activeView !== "messages") setActiveView("messages");
+    // The other tab's messages are still loading: look for the message for a few seconds
+    let tries = 0;
+    const find = () => {
+      const el = document.getElementById(`msg-${msg.id}`);
+      if (!el) {
+        if (++tries < 20) setTimeout(find, 150);
+        return;
+      }
       el.scrollIntoView({ behavior: "smooth", block: "center" });
       el.classList.add("ring-2", "ring-[var(--theme-primary)]");
       setTimeout(
         () => el.classList.remove("ring-2", "ring-[var(--theme-primary)]"),
-        2500,
+        highlightMs,
       );
-    }
+    };
+    find();
   };
 
   const handleCopyChannelId = () => {
@@ -1023,7 +1142,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     ? channel.description ||
                       channel.topic ||
                       "Post without revealing your identity"
-                    : messages.length === 0 && !hasMoreMessages
+                    : !isLoadingMessages && messages.length === 0 && !hasMoreMessages
                       ? `New channel · ${channelPeople.length} ${channelPeople.length === 1 ? "member" : "members"}`
                       : channel.description ||
                         channel.topic ||
@@ -1068,29 +1187,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
           {/* Actions */}
           <div className="flex items-center gap-2 shrink-0">
-            {channel.isAnonymous && anonProfile && revealAnon && (
-              <button
-                onClick={() => setShowAnonPersonaModal(true)}
-                title="Change your character name"
-                className="h-9 pl-1.5 pr-3 rounded-[18px] flex items-center gap-2 transition hover:brightness-95"
-                style={{ backgroundColor: tint(ANON_WARM, 12) }}
-              >
-                <AnonAvatar
-                  name={anonProfile.anonName}
-                  emoji={anonProfile.anonEmoji}
-                  size={24}
-                  rounded="full"
-                />
-                <span
-                  className="hidden sm:inline text-[13px] font-semibold whitespace-nowrap"
-                  style={{ color: ANON_WARM_TEXT }}
-                >
-                  You are {anonProfile.anonName}
-                </span>
-                <Pencil size={14} style={{ color: ANON_WARM_TEXT }} />
-              </button>
-            )}
-
             {isDirect && (
               <button
                 onClick={() => setShowSidePanel((v) => !v)}
@@ -1109,7 +1205,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <button
                 onClick={onOpenSearch}
                 title="Search messages (Cmd+K / Ctrl+K)"
-                className="hidden xl:flex w-[340px] h-11 pl-4 pr-2.5 rounded-[22px] border items-center gap-2.5 transition hover:brightness-[0.98]"
+                className="hidden xl:flex w-[300px] h-9 pl-3 pr-2 rounded-[18px] border items-center gap-2 transition hover:brightness-[0.98]"
                 style={{
                   backgroundColor: "var(--theme-bg-surface-hover)",
                   borderColor: "var(--theme-border)",
@@ -1296,9 +1392,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <div className="flex items-start gap-5 h-12 overflow-x-auto">
             <HeaderTab
               label="Messages"
-              active={activeView === "messages"}
-              onClick={() => setActiveView("messages")}
+              active={activeView === "messages" && messagesFrom !== "bots"}
+              onClick={() =>
+                messagesFrom && onChangeMessagesFrom
+                  ? onChangeMessagesFrom("people")
+                  : setActiveView("messages")
+              }
             />
+            {messagesFrom && onChangeMessagesFrom && (
+              <HeaderTab
+                label="Bots"
+                count={messagesFrom === "bots" ? undefined : botsUnread}
+                unread
+                active={activeView === "messages" && messagesFrom === "bots"}
+                onClick={() => onChangeMessagesFrom("bots")}
+              />
+            )}
             <HeaderTab
               label="Canvas"
               active={activeView === "whiteboard"}
@@ -1348,30 +1457,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             Everything here is posted under a character name, not your profile.
             Keep it kind and follow the community rules.
           </span>
-          {anonProfile && (
-            <button
-              onClick={toggleRevealAnon}
-              title={revealAnon ? "Hide your persona" : "Show your persona"}
-              aria-label={
-                revealAnon ? "Hide your persona" : "Show your persona"
-              }
-              className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition hover:brightness-95"
-              style={{
-                backgroundColor: tint(ANON_WARM, 14),
-                color: ANON_WARM_TEXT,
-              }}
-            >
-              {revealAnon ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
-          )}
-          {anonProfile && (
-            <button
-              onClick={() => setShowAnonPersonaModal(true)}
-              className="font-semibold whitespace-nowrap hover:underline shrink-0"
+          {anonProfile && revealAnon && (
+            <span
+              className="hidden sm:inline text-[13px] font-semibold whitespace-nowrap shrink-0"
               style={{ color: ANON_WARM_TEXT }}
             >
-              Change name
-            </button>
+              You are {anonProfile.anonName}
+            </span>
+          )}
+          {anonProfile && (
+            <span className="relative group shrink-0">
+              <button
+                onClick={toggleRevealAnon}
+                aria-label={revealAnon ? "Hide your name" : "Show your name"}
+                className="w-7 h-7 rounded-full flex items-center justify-center transition hover:brightness-95"
+                style={{ backgroundColor: tint(ANON_WARM, 14), color: ANON_WARM_TEXT }}
+              >
+                {revealAnon ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+              <BannerTip>{revealAnon ? "Hide your name" : "Show your name"}</BannerTip>
+            </span>
+          )}
+          {anonProfile && (
+            <span className="relative group shrink-0">
+              <button
+                onClick={() => setShowAnonPersonaModal(true)}
+                aria-label="Change name"
+                className="w-7 h-7 rounded-full flex items-center justify-center transition hover:brightness-95"
+                style={{ backgroundColor: tint(ANON_WARM, 14), color: ANON_WARM_TEXT }}
+              >
+                <Pencil size={14} />
+              </button>
+              <BannerTip>Change name</BannerTip>
+            </span>
           )}
         </div>
       )}
@@ -1394,14 +1512,65 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
           ) : (
             <>
+              {/* Bots tab: choose whether bot messages also show in Messages */}
+              {messagesFrom === "bots" && (
+                <div
+                  className="shrink-0 px-3 sm:px-6 py-2.5 border-b flex items-center gap-3"
+                  style={{ borderColor: "var(--theme-border)", backgroundColor: "var(--theme-bg-surface)" }}
+                >
+                  <Bot size={16} style={{ color: "var(--theme-text-muted)" }} />
+                  <span className="flex-1 min-w-0 text-[13px]" style={{ color: "var(--theme-text)" }}>
+                    Also show bot messages in Messages
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={botsInMessages}
+                    aria-label="Also show bot messages in Messages"
+                    onClick={() => setBotsInMessages(!botsInMessages)}
+                    className="relative w-11 h-6 rounded-full shrink-0 transition-colors"
+                    style={{ backgroundColor: botsInMessages ? "var(--theme-primary)" : "var(--theme-border)" }}
+                  >
+                    <span
+                      className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform"
+                      style={{ transform: botsInMessages ? "translateX(20px)" : "translateX(0)" }}
+                    />
+                  </button>
+                </div>
+              )}
+
               {/* Message List */}
               <div
                 ref={scrollContainerRef}
                 onScroll={handleScroll}
                 className="flex-1 overflow-y-auto px-3 sm:px-6 py-6 space-y-2.5"
               >
-                {messages.length === 0 ? (
-                  dmIntro || (
+                {isLoadingMessages && messages.length === 0 ? (
+                  <>
+                    <div aria-busy="true" aria-label="Loading messages">
+                      <MessageRowsSkeleton rows={6} />
+                    </div>
+                    {pendingRows}
+                  </>
+                ) : messages.length === 0 && pendingHere.length === 0 ? (
+                  messagesFrom === "bots" ? (
+                    <div className="min-h-full flex flex-col items-center justify-center gap-3 p-8 text-center">
+                      <span
+                        className="w-[72px] h-[72px] rounded-full flex items-center justify-center"
+                        style={{ backgroundColor: "var(--theme-bg-surface)", color: "var(--theme-accent)" }}
+                      >
+                        <Bot size={32} />
+                      </span>
+                      <h3 className="text-[17px] font-bold" style={{ color: "var(--theme-text)" }}>
+                        No bot messages yet
+                      </h3>
+                      <p className="text-sm leading-[21px] max-w-[360px]" style={{ color: "var(--theme-text-muted)" }}>
+                        Messages that bots and integrations post in{" "}
+                        {channel.type === "PUBLIC" || channel.type === "PRIVATE" ? `#${channel.name}` : "this conversation"}{" "}
+                        show up here, apart from your team&apos;s conversation.
+                      </p>
+                    </div>
+                  ) : dmIntro || (
                     <div className="min-h-full flex flex-col">
                       <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-center">
                         <span
@@ -1617,15 +1786,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         !!msg.quotedMessage &&
                         msg.quotedMessage.channelId !== msg.channelId;
                       // Only the author edits (admins can delete, not edit); forwards are read-only copies.
-                      const canEdit = !msg.isDeleted && isSelf && !isForward;
+                      const canEdit = !msg.isDeleted && isSelf && !isForward && !msg.poll;
                       const canDelete =
                         !msg.isDeleted && (isSelf || isWsAdmin || isSuperAdmin);
                       // Your own persona stays hidden until you reveal it with the eye toggle.
-                      const hideSelfAnon = isAnon && isSelf && !revealAnon;
                       const authorName = isAnon
-                        ? hideSelfAnon
-                          ? "Anonymous"
-                          : msg.anonName || "Anonymous"
+                        ? msg.anonName || "Anonymous"
                         : isBot
                           ? msg.bot?.name
                           : msg.user?.displayName || "Unknown";
@@ -1958,6 +2124,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                       >
                                         <MarkdownRenderer
                                           content={msg.content}
+                                          mentionMembers={mentionUsers}
                                           currentUsername={
                                             currentUser?.username
                                           }
@@ -2032,33 +2199,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                   {/* Message Content */}
                                   {!isForward && (
                                     <>
-                                      <div
-                                        className="text-sm leading-[21px] max-w-none break-words"
-                                        style={{ color: "var(--theme-text)" }}
-                                      >
-                                        <MarkdownRenderer
-                                          content={msg.content}
-                                          currentUsername={
-                                            currentUser?.username
-                                          }
-                                          onMentionClick={handleMentionClick}
-                                          onChannelClick={handleChannelClick}
+                                      {msg.poll ? (
+                                        <PollCard
+                                          messageId={msg.id}
+                                          poll={msg.poll}
+                                          isAnonymous={channel.isAnonymous}
                                         />
-                                      </div>
+                                      ) : (
+                                        <div
+                                          className="text-sm leading-[21px] max-w-none break-words"
+                                          style={{ color: "var(--theme-text)" }}
+                                        >
+                                          <MarkdownRenderer
+                                            content={msg.content}
+                                            mentionMembers={mentionUsers}
+                                            currentUsername={
+                                              currentUser?.username
+                                            }
+                                            onMentionClick={onMentionClickStable}
+                                            onChannelClick={onChannelClickStable}
+                                          />
+                                        </div>
+                                      )}
 
                                       {/* Attachments */}
                                       {msg.attachments &&
                                         msg.attachments.length > 0 && (
                                           <FileAttachmentList
                                             attachments={msg.attachments}
-                                            currentUser={currentUser}
-                                            onFileDeleted={(deletedFileId) => {
-                                              useChatStore
-                                                .getState()
-                                                .removeAttachment(
-                                                  deletedFileId,
-                                                );
-                                            }}
                                           />
                                         )}
                                     </>
@@ -2214,7 +2382,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                             {/* Floating Hover Bubble Layer */}
                             {!msg.isDeleted && (
-                              <div className="absolute right-2 sm:right-4 -top-3.5 hidden group-hover:flex items-center bg-[var(--theme-bg-app)] border border-[var(--theme-border)] rounded-xl shadow-2xl px-1.5 py-1 gap-1 z-20">
+                              <div className={`absolute right-2 sm:right-4 -top-3.5 ${moreMenuMessageId === msg.id ? "flex" : "hidden group-hover:flex"} items-center bg-[var(--theme-bg-app)] border border-[var(--theme-border)] rounded-xl shadow-2xl px-1.5 py-1 gap-1 z-20`}>
                                 {/* Top 4 Quick Reaction Emojis */}
                                 <div className="flex items-center gap-0.5 pr-1 border-r border-[var(--theme-border)] mr-0.5">
                                   {topEmojis.slice(0, 4).map((em) => (
@@ -2265,53 +2433,30 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                     <Forward size={14} />
                                   </button>
                                 )}
-                                <button
-                                  onClick={() => handleTogglePin(msg)}
-                                  title={
-                                    msg.isPinned
-                                      ? "Unpin message"
-                                      : "Pin message to channel"
-                                  }
-                                  className={`p-1 rounded transition ${
-                                    msg.isPinned
-                                      ? "text-[#D97706]"
-                                      : "text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)]"
-                                  }`}
-                                >
-                                  <Pin size={14} />
-                                </button>
-                                {onCreateTicketFromMessage && (
-                                  <button
-                                    onClick={() =>
-                                      onCreateTicketFromMessage(msg)
-                                    }
-                                    title="Create Ticket from message"
-                                    className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
-                                  >
-                                    <CheckSquare size={14} />
-                                  </button>
-                                )}
-                                {canEdit && (
-                                  <button
-                                    onClick={() => {
-                                      setEditingMessageId(msg.id);
-                                      setEditContent(msg.content);
-                                    }}
-                                    title="Edit message"
-                                    className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
-                                  >
-                                    <Pencil size={14} />
-                                  </button>
-                                )}
-                                {canDelete && (
-                                  <button
-                                    onClick={() => setDeleteConfirmMessage(msg)}
-                                    title="Delete message"
-                                    className="p-1 text-[#DC2626] hover:bg-[color-mix(in_srgb,#DC2626_12%,transparent)] rounded transition"
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
-                                )}
+                                {!!msg.content?.trim() && <CopyMessageButton text={msg.content} />}
+                                <MessageMoreMenu
+                                  open={moreMenuMessageId === msg.id}
+                                  onOpenChange={(o) => setMoreMenuMessageId(o ? msg.id : null)}
+                                  items={[
+                                    {
+                                      key: "pin",
+                                      label: msg.isPinned ? "Unpin message" : "Pin message to channel",
+                                      Icon: Pin,
+                                      active: msg.isPinned,
+                                      onClick: () => handleTogglePin(msg),
+                                    },
+                                    ...(onCreateTicketFromMessage
+                                      ? [{ key: "ticket", label: "Create ticket from message", Icon: CheckSquare, onClick: () => onCreateTicketFromMessage(msg) }]
+                                      : []),
+                                    { key: "todo", label: "Add to to-dos", Icon: ListChecks, onClick: () => addTodoFromMessage(msg) },
+                                    ...(canEdit
+                                      ? [{ key: "edit", label: "Edit message", Icon: Pencil, onClick: () => { setEditingMessageId(msg.id); setEditContent(msg.content); } }]
+                                      : []),
+                                    ...(canDelete
+                                      ? [{ key: "delete", label: "Delete message", Icon: Trash2, danger: true, onClick: () => setDeleteConfirmMessage(msg) }]
+                                      : []),
+                                  ]}
+                                />
                               </div>
                             )}
 
@@ -2336,6 +2481,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         </React.Fragment>
                       );
                     })}
+                    {pendingRows}
                   </>
                 )}
                 <div ref={messagesEndRef} />
@@ -2494,7 +2640,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                               <div className="w-4 h-4 rounded overflow-hidden bg-[var(--theme-bg-app)]">
                                 <img
                                   src={
-                                    att.fileUrl?.startsWith("http")
+                                    att.fileUrl?.startsWith("http") || att.fileUrl?.startsWith("blob:")
                                       ? att.fileUrl
                                       : `${(process.env.NEXT_PUBLIC_SERVER_URL || "http://localhost:4000").replace(/\/$/, "")}${att.fileUrl?.startsWith("/") ? "" : "/"}${att.fileUrl}`
                                   }
@@ -2519,11 +2665,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                releaseLocalFile(att);
+                                discardStagedUpload(att);
                                 setAttachments(
                                   attachments.filter((_, i) => i !== idx),
-                                )
-                              }
+                                );
+                              }}
                               title="Remove attachment"
                               className="text-[var(--theme-text-muted)] hover:text-red-400 p-0.5 rounded transition"
                             >
@@ -2534,9 +2682,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       })}
 
                       {isUploading && (
-                        <div className="flex items-center gap-1.5 bg-[var(--theme-bg-surface-hover)] px-2.5 py-1 rounded-lg text-xs text-[var(--theme-primary)] border border-[var(--theme-border)] animate-pulse">
-                          <Loader2 size={13} className="animate-spin" />
-                          <span>Uploading file...</span>
+                        <div className="flex items-center gap-1.5 bg-[var(--theme-bg-surface-hover)] px-2.5 py-1 rounded-lg text-xs text-[var(--theme-primary)] border border-[var(--theme-border)] max-w-full">
+                          <Loader2 size={13} className="animate-spin shrink-0" />
+                          {uploadProgress ? (
+                            <>
+                              <span className="truncate max-w-[180px]" title={uploadProgress.name}>
+                                {uploadProgress.total > 1 && `${uploadProgress.index + 1}/${uploadProgress.total} · `}
+                                {uploadProgress.name}
+                              </span>
+                              <span className="font-semibold tabular-nums shrink-0">{uploadProgress.percent}%</span>
+                            </>
+                          ) : (
+                            <span>{isCompressing ? "Compressing..." : "Uploading file..."}</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={cancelUpload}
+                            title="Cancel upload"
+                            aria-label="Cancel upload"
+                            className="shrink-0 ml-0.5 text-[var(--theme-text-muted)] hover:text-rose-500 transition"
+                          >
+                            <X size={13} />
+                          </button>
                         </div>
                       )}
                     </div>
@@ -2552,7 +2719,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       isDragOver
                         ? "Drop file here to upload to channel..."
                         : channel.isAnonymous
-                          ? `Post as ${anonProfile?.anonName || "Anonymous"}`
+                          ? revealAnon && anonProfile?.anonName
+                            ? `Post as ${anonProfile.anonName}`
+                            : "Post anonymously"
                           : channel.type === "DIRECT"
                             ? `Message ${dmName}`
                             : `Message #${channel.name}`
@@ -2603,6 +2772,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         title: "Attach files (images, docs, code, zip...)",
                         Icon: Paperclip,
                         onClick: () => fileInputRef.current?.click(),
+                        active: false,
+                      },
+                      {
+                        title: "Create poll",
+                        Icon: BarChart3,
+                        onClick: () => setShowPollModal(true),
+                        active: showPollModal,
+                      },
+                      {
+                        title: "Record a screen clip (Loom-style)",
+                        Icon: Video,
+                        onClick: () =>
+                          openRecorder({
+                            workspaceId: channel.workspaceId,
+                            channelId: channel.id,
+                          }),
                         active: false,
                       },
                     ].map(({ title, Icon, onClick, active }) => (
@@ -2713,6 +2898,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         />
       )}
 
+      {showPollModal && (
+        <CreatePollModal
+          channelId={channel.id}
+          isAnonymous={channel.isAnonymous}
+          onClose={() => setShowPollModal(false)}
+          onCreated={(message) => useChatStore.getState().addMessage(message)}
+        />
+      )}
+
       {forwardingMessage && (
         <ForwardMessageDialog
           message={forwardingMessage}
@@ -2728,16 +2922,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onClose={() => setShowPinsModal(false)}
           channel={channel}
           currentUser={currentUser}
-          onJumpToMessage={(msg) => {
-            const el = document.getElementById(`msg-${msg.id}`);
-            if (el) {
-              el.scrollIntoView({ behavior: "smooth", block: "center" });
-              el.classList.add("ring-2", "ring-[var(--theme-primary)]");
-              setTimeout(() => {
-                el.classList.remove("ring-2", "ring-[var(--theme-primary)]");
-              }, 3000);
-            }
-          }}
+          onJumpToMessage={(msg) => jumpToMessage(msg, 3000)}
         />
       )}
 

@@ -2,7 +2,7 @@
 // 1. User & Auth Types
 // ==========================================
 export type UserStatus = "ONLINE" | "OFFLINE" | "AWAY" | "BUSY" | "IN_HUDDLE";
-export type SystemRole = "SUPER_ADMIN" | "WORKSPACE_ADMIN" | "USER";
+export type SystemRole = "SUPER_ADMIN" | "USER";
 
 export interface UserProfile {
   id: string;
@@ -44,7 +44,57 @@ export interface AuthTokens {
 // ==========================================
 // 2. Workspace / Organization & Roles
 // ==========================================
-export type WorkspaceRole = "OWNER" | "ADMIN" | "MEMBER" | "GUEST";
+export type WorkspaceRole = "OWNER" | "ADMIN" | "MANAGER" | "HR" | "MEMBER" | "GUEST";
+
+/** Roles an admin can give to a member (OWNER is fixed to the workspace creator). */
+export const ASSIGNABLE_WORKSPACE_ROLES = ["ADMIN", "MANAGER", "HR", "MEMBER", "GUEST"] as const;
+export type AssignableWorkspaceRole = (typeof ASSIGNABLE_WORKSPACE_ROLES)[number];
+
+export const WORKSPACE_ROLE_LABELS: Record<WorkspaceRole, string> = {
+  OWNER: "Owner",
+  ADMIN: "Admin",
+  MANAGER: "Manager",
+  HR: "HR",
+  MEMBER: "Employee",
+  GUEST: "Guest",
+};
+
+export const WORKSPACE_ROLE_DESCRIPTIONS: Record<WorkspaceRole, string> = {
+  OWNER: "Full control of the workspace. Can't be removed or re-assigned.",
+  ADMIN: "Manages members, roles, channels, bots and settings. Sees everyone's availability.",
+  MANAGER: "Sees everyone's availability and manages all projects.",
+  HR: "Sees everyone's availability and attendance history (read-only).",
+  MEMBER: "Chats, joins calls, creates projects and manages their own availability.",
+  GUEST: "Limited member. Sees only their own availability.",
+};
+
+/**
+ * Single source of truth for role-based access, shared by server and web.
+ * - viewTeamAvailability: see other members' check-in times, breaks and history
+ * - manageAllProjects:    see and manage every project, not only assigned ones
+ * - manageMembers:        add/remove members and change their roles
+ */
+export type WorkspacePermission = "viewTeamAvailability" | "manageAllProjects" | "manageMembers";
+
+export const WORKSPACE_ROLE_PERMISSIONS: Record<WorkspaceRole, readonly WorkspacePermission[]> = {
+  OWNER: ["viewTeamAvailability", "manageAllProjects", "manageMembers"],
+  ADMIN: ["viewTeamAvailability", "manageAllProjects", "manageMembers"],
+  MANAGER: ["viewTeamAvailability", "manageAllProjects"],
+  HR: ["viewTeamAvailability"],
+  MEMBER: [],
+  GUEST: [],
+};
+
+/** SUPER_ADMIN has every permission in every workspace. */
+export function hasWorkspacePermission(
+  role: WorkspaceRole | string | null | undefined,
+  permission: WorkspacePermission,
+  systemRole?: SystemRole | string | null,
+): boolean {
+  if (systemRole === "SUPER_ADMIN") return true;
+  if (!role) return false;
+  return WORKSPACE_ROLE_PERMISSIONS[role as WorkspaceRole]?.includes(permission) ?? false;
+}
 
 export interface ThemeConfig {
   id?: string;
@@ -155,6 +205,97 @@ export interface Attachment {
   uploader?: UserProfile;
 }
 
+/**
+ * Screen-recording limits, shared by the recorder (browser) and the upload route (server) so the
+ * two can never disagree. A 5-minute clip at the recorder's target bitrate is ~100 MB; the byte cap
+ * leaves headroom for bitrate overshoot while still bounding storage per clip.
+ */
+export const RECORDING_LIMITS = {
+  maxDurationSec: 5 * 60,
+  maxBytes: 150 * 1024 * 1024,
+  /** Containers the recorder produces and the server accepts (browsers add ;codecs=... parameters). */
+  allowedMimeTypes: ['video/webm', 'video/mp4'],
+} as const;
+
+/**
+ * File-upload limits shared by the browser (checks before uploading) and the server (enforces them).
+ * Files larger than `chunkBytes` are sent in chunks through /api/files/uploads; smaller ones in one request.
+ */
+export const UPLOAD_LIMITS = {
+  maxBytes: 500 * 1024 * 1024,
+  chunkBytes: 8 * 1024 * 1024,
+  /** Chunks of one file sent at the same time by the browser. */
+  parallelChunks: 3,
+  /** Unfinished chunked uploads are deleted after this long. */
+  sessionTtlMs: 24 * 60 * 60 * 1000,
+  /**
+   * Programs and scripts that run on double-click. Rejected so Orbit can't be used to spread malware.
+   * Source-code files (.js, .ts, .py, .sh, ...) are allowed: developers share them as text.
+   */
+  blockedExtensions: [
+    '.exe', '.com', '.msi', '.msp', '.bat', '.cmd', '.scr', '.pif', '.cpl', '.dll', '.sys',
+    '.ps1', '.psm1', '.vbs', '.vbe', '.jse', '.wsf', '.wsh', '.hta', '.lnk', '.reg', '.gadget',
+    '.jar', '.apk', '.dmg', '.pkg', '.app', '.deb', '.rpm',
+  ],
+} as const;
+
+/** Lower-cased extension including the dot ("report.PDF" -> ".pdf"), or "" when there is none. */
+export function fileExtension(fileName: string): string {
+  const base = fileName.split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot).toLowerCase() : '';
+}
+
+/** Why a file can't be uploaded, or null when it can. Same rules on the browser and the server. */
+export function uploadRejectionReason(fileName: string, fileSize: number): string | null {
+  const ext = fileExtension(fileName.trim().replace(/[.\s]+$/, ''));
+  if ((UPLOAD_LIMITS.blockedExtensions as readonly string[]).includes(ext)) {
+    return `"${ext}" files can't be uploaded because they can run programs on a computer`;
+  }
+  if (fileSize > UPLOAD_LIMITS.maxBytes) {
+    return `File is too large (max ${UPLOAD_LIMITS.maxBytes / (1024 * 1024)} MB)`;
+  }
+  return null;
+}
+
+export interface Recording {
+  id: string;
+  workspaceId: string;
+  channelId?: string | null;
+  messageId?: string | null;
+  creatorId?: string | null;
+  title: string;
+  attachmentId: string;
+  thumbnailUrl?: string | null;
+  durationSec?: number | null;
+  shareSlug: string;
+  viewCount: number;
+  isDeleted?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+  creator?: UserProfile | null;
+  attachment: Attachment;
+}
+
+export type RecordingViewerUser = Pick<UserProfile, 'id' | 'username' | 'displayName' | 'avatarUrl'>;
+
+/** "Seen by" for a recording, visible to its creator only. */
+export interface RecordingViewers {
+  viewCount: number;
+  /** Conversations the clip was posted in. A DM's name is the other people's names. */
+  sharedIn: { id: string; type: ChannelType; name: string }[];
+  /** Workspace members who played it, most recent first. */
+  seen: { user: RecordingViewerUser; firstViewedAt: string; lastViewedAt: string; plays: number }[];
+  /** Members of those conversations who haven't played it yet. */
+  notSeen: RecordingViewerUser[];
+}
+
+/** Sent to the creator's own socket room when someone plays their clip. */
+export interface RecordingViewedEvent {
+  recordingId: string;
+  viewCount: number;
+}
+
 export interface StorageCategoryStat {
   category:
     | "images"
@@ -186,6 +327,12 @@ export interface Reaction {
   user?: UserProfile;
 }
 
+/**
+ * Which messages a conversation's tab lists: people's (Messages tab), bots' (Bots tab), or both (the Messages tab
+ * for someone who chose to see bot messages there too).
+ */
+export type MessageSource = 'people' | 'bots' | 'all';
+
 export interface Message {
   id: string;
   channelId: string;
@@ -213,6 +360,44 @@ export interface Message {
   reactions?: Reaction[];
   replyCount?: number;
   latestReplyAt?: string | null;
+  poll?: MessagePoll | null;
+  /** On the delivery of a just-sent message only (never stored): the sender's id for the "sending" placeholder it replaces. */
+  clientId?: string;
+}
+
+/** Shared by the server's validation and the web's poll form. */
+export const POLL_LIMITS = { questionLength: 300, optionLength: 100, minOptions: 2, maxOptions: 10 } as const;
+
+export interface PollVoter {
+  id: string;
+  displayName: string;
+  avatarUrl?: string | null;
+}
+
+export interface PollOptionView {
+  id: string;
+  text: string;
+  voteCount: number;
+  /** Who picked this option. Never present in anonymous channels, where only counts are shared. */
+  voters?: PollVoter[];
+}
+
+/** A poll as one viewer sees it. */
+export interface MessagePoll {
+  id: string;
+  question: string;
+  allowMultiple: boolean;
+  options: PollOptionView[];
+  /** Distinct people who voted. */
+  voterCount: number;
+  /** Option ids the viewer picked. Absent on broadcasts, which go to everyone (clients keep their own). */
+  myVotes?: string[];
+}
+
+export interface PollUpdatedPayload {
+  messageId: string;
+  channelId: string;
+  poll: MessagePoll;
 }
 
 // ==========================================
@@ -440,6 +625,17 @@ export interface ProjectDocument {
   creator?: UserProfile;
   shares?: ProjectDocumentShare[];
   project?: Project;
+  /** Set when the doc is an uploaded PDF / Word file instead of typed text. */
+  attachmentId?: string | null;
+  attachment?: ProjectDocumentFile | null;
+}
+
+export interface ProjectDocumentFile {
+  id: string;
+  fileName: string;
+  fileUrl: string;
+  fileType: string;
+  fileSize: number;
 }
 
 // ==========================================
@@ -478,6 +674,12 @@ export const SOCKET_EVENTS = {
   CANVAS_JOIN: "canvas:join",
   CANVAS_LEAVE: "canvas:leave",
 
+  // Recordings (Loom-style clips)
+  RECORDING_NEW: "recording:new",
+  RECORDING_UPDATE: "recording:update",
+  RECORDING_DELETE: "recording:delete",
+  RECORDING_VIEWED: "recording:viewed",
+
   // Projects & Kanban Boards (Trello-like)
   PROJECT_NEW: "project:new",
   PROJECT_UPDATE: "project:update",
@@ -500,6 +702,10 @@ export const SOCKET_EVENTS = {
   USER_STATUS_CHANGE: "user:status_change",
   // Sent only to the people in a thread (not the whole channel) when someone replies in it
   THREAD_REPLY_NOTIFY: "thread:reply_notify",
+  // Sent only to the people a new top-level message should alert (their notification settings allow it): the same
+  // list as its push. Every member still gets message:new; this one only rings.
+  MESSAGE_NOTIFY: "message:notify",
+  POLL_UPDATED: "poll:updated",
   NOTIFICATION_NEW: "notification:new",
 
   // Employee Availability & Time Tracking

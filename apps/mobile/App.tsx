@@ -15,10 +15,11 @@ import { useAuthStore } from '@/features/auth/store';
 import { ChannelScreen } from '@/features/chat/screens/ChannelScreen';
 import { ThreadScreen } from '@/features/chat/screens/ThreadScreen';
 import { NewMessageScreen } from '@/features/dms/screens/NewMessageScreen';
-import { ProjectBoardScreen } from '@/features/projects/screens/ProjectBoardScreen';
 import { TicketDetailScreen } from '@/features/projects/screens/TicketDetailScreen';
 import { NotificationHost } from '@/features/notifications/components/NotificationHost';
 import { CallHost } from '@/features/calls/components/CallHost';
+import { FilePreview } from '@/features/chat/components/FilePreview';
+import { ImageViewer } from '@/features/chat/components/ImageViewer';
 import { FONTS, perScheme, useTheme } from '@/lib/theme';
 import { useSettingsStore } from '@/features/settings/store';
 import { MainTabs } from '@/navigation/MainTabs';
@@ -104,7 +105,6 @@ function RootNavigator() {
               animation: 'default',
             }}
           />
-          <Stack.Screen name="ProjectBoard" component={ProjectBoardScreen} options={{ animation: 'default' }} />
           <Stack.Screen name="TicketDetail" component={TicketDetailScreen} options={{ animation: 'default' }} />
           {user.systemRole === 'SUPER_ADMIN' && (
             <Stack.Screen
@@ -152,6 +152,10 @@ function App() {
           <RootNavigator />
           <NotificationHost />
           <CallHost />
+          {/* Next to the navigator, not inside a screen: a Modal in a screen that's covered (e.g. the tabs under a pushed
+              channel) never shows on iOS. Opened with openFilePreview()/openGallery() from chat, threads and search. */}
+          <FilePreview />
+          <ImageViewer />
         </NavigationContainer>
       </View>
     </SafeAreaProvider>

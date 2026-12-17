@@ -18,7 +18,9 @@ enum UserStatus {
 enum WorkspaceRole {
   OWNER
   ADMIN
-  MEMBER
+  MANAGER // sees team availability, manages all projects
+  HR // sees team availability (read-only)
+  MEMBER // employee
   GUEST
 }
 
@@ -46,7 +48,6 @@ enum NotificationType {
 
 enum SystemRole {
   SUPER_ADMIN
-  WORKSPACE_ADMIN
   USER
 }
 
@@ -96,10 +97,13 @@ model User {
   availabilities    UserAvailability[]
   ticketComments    TicketComment[]
   identities        UserIdentity[]
+  pollVotes         PollVote[]
   refreshTokens     RefreshToken[]
   todos             Todo[]
   createdCanvases   Canvas[]          @relation("CanvasCreator")
   mailAccounts      MailAccount[]
+  createdRecordings Recording[]       @relation("RecordingCreator")
+  recordingViews    RecordingView[]
 
   @@index([email])
   @@index([username])
@@ -114,6 +118,8 @@ model Todo {
   text      String
   done      Boolean   @default(false)
   doneAt    DateTime? @map("done_at")
+  /// Set when created from a message: message://<channelId>/<messageId>[/<parentMessageId>], to jump back to it
+  messageLink String?  @map("message_link")
   createdAt DateTime  @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -161,7 +167,6 @@ model Workspace {
   name        String
   slug        String   @unique
   iconUrl     String?
-  inviteCode  String   @unique @default(uuid())
   ownerId     String
   settings    Json?
   createdAt   DateTime @default(now())
@@ -180,6 +185,7 @@ model Workspace {
   huddles     Huddle[]
   attachments Attachment[]
   canvases    Canvas[]
+  recordings  Recording[]
 
   @@index([slug])
   @@index([ownerId])
@@ -224,6 +230,7 @@ model Channel {
   attachments Attachment[]
   projectNotifications Project[] @relation("ProjectNotificationChannel")
   canvases    Canvas[]
+  recordings  Recording[]
 
   @@index([workspaceId])
   @@index([type])
@@ -237,6 +244,8 @@ model ChannelMember {
   anonEmoji              String?
   joinedAt               DateTime               @default(now())
   lastReadAt             DateTime               @default(now())
+  // When this member last looked at the conversation's Bots tab: bot messages since then badge that tab.
+  botsReadAt             DateTime               @default(now())
   notificationPreference NotificationPreference @default(ALL)
 
   channel    Channel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
@@ -276,6 +285,8 @@ model Message {
   quotedBy        Message[]   @relation("MessageQuote")
   attachments     Attachment[]
   reactions       Reaction[]
+  recordings      Recording[]
+  poll            Poll?
 
   @@index([channelId, createdAt])
   @@index([parentMessageId])
@@ -303,11 +314,106 @@ model Attachment {
   channel         Channel?  @relation(fields: [channelId], references: [id], onDelete: SetNull)
   message         Message?  @relation(fields: [messageId], references: [id], onDelete: Cascade)
   uploader        User?     @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+  recording       Recording?
+  documents       ProjectDocument[]
 
   @@index([workspaceId, isDeleted])
   @@index([channelId, isDeleted])
   @@index([messageId])
   @@index([uploaderId])
+}
+
+// A screen/webcam/audio recording ("Orbit clip"). Wraps the uploaded video in
+// an Attachment (reusing the existing storage pipeline) and adds the metadata
+// and shareable-link semantics a recording needs: duration, thumbnail, a
+// standalone share slug (so a clip can be viewed/shared before or without
+// ever being dropped into a channel/message), and view count.
+model Recording {
+  id           String    @id @default(uuid())
+  workspaceId  String
+  channelId    String?
+  messageId    String?
+  creatorId    String?
+  title        String    @default("Untitled recording")
+  attachmentId String    @unique
+  thumbnailUrl String?
+  durationSec  Int?
+  shareSlug    String    @unique @default(uuid())
+  viewCount    Int       @default(0)
+  isDeleted    Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  workspace    Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  channel      Channel?   @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  message      Message?   @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  creator      User?      @relation("RecordingCreator", fields: [creatorId], references: [id], onDelete: SetNull)
+  attachment   Attachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  views        RecordingView[]
+
+  @@index([workspaceId, isDeleted])
+  @@index([channelId])
+  @@index([messageId])
+  @@index([shareSlug])
+  @@index([creatorId])
+}
+
+// "Seen by" for a recording: one row per signed-in workspace member who played it (the creator excluded).
+// Anonymous plays of the public link only bump Recording.viewCount.
+model RecordingView {
+  recordingId   String
+  userId        String
+  firstViewedAt DateTime  @default(now())
+  lastViewedAt  DateTime  @default(now())
+  plays         Int       @default(1)
+
+  recording     Recording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([recordingId, userId])
+  @@index([userId])
+}
+
+// A poll posted as a channel message (the message's content holds a plain-text fallback for clients that don't render
+// polls). Votes keep the voter so each person votes once and sees their own choice; in anonymous channels voters are
+// never sent to clients, only counts (see apps/server/src/services/pollService.ts).
+model Poll {
+  id            String       @id @default(uuid())
+  messageId     String       @unique
+  question      String
+  allowMultiple Boolean      @default(false)
+  createdAt     DateTime     @default(now())
+
+  message       Message      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  options       PollOption[]
+  votes         PollVote[]
+}
+
+model PollOption {
+  id        String     @id @default(uuid())
+  pollId    String
+  text      String
+  position  Int
+
+  poll      Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  votes     PollVote[]
+
+  @@index([pollId])
+}
+
+model PollVote {
+  pollId    String
+  optionId  String
+  userId    String
+  createdAt DateTime   @default(now())
+
+  poll      Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  option    PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([optionId, userId])
+  @@index([pollId, userId])
+  @@index([userId])
 }
 
 model Reaction {
@@ -454,6 +560,9 @@ model Project {
   clientUsername    String?
   clientEmail       String?
 
+  // Last ticket number issued in this project; tickets are numbered 1, 2, 3… per project
+  ticketCounter     Int             @default(0)
+
   workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   creator     User            @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: Cascade)
   notificationChannel Channel?  @relation("ProjectNotificationChannel", fields: [notificationChannelId], references: [id], onDelete: SetNull)
@@ -532,7 +641,8 @@ model ProjectDocument {
   projectId           String?                // optional link; docs are workspace-level
   workspaceId         String
   title               String                 @default("Untitled")
-  content             String                 @db.Text
+  content             String                 @default("") @db.Text // empty for uploaded files
+  attachmentId        String?                // set when the doc is an uploaded file (PDF / Word)
   icon                String?                @default("📄")
   coverImage          String?
   isPublicInProject   Boolean                @default(false)
@@ -544,6 +654,7 @@ model ProjectDocument {
 
   project             Project?               @relation(fields: [projectId], references: [id], onDelete: SetNull)
   workspace           Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  attachment          Attachment?            @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
   creator             User                   @relation("DocumentCreator", fields: [createdById], references: [id], onDelete: Cascade)
   shares              ProjectDocumentShare[]
 
@@ -551,6 +662,7 @@ model ProjectDocument {
   @@index([workspaceId])
   @@index([createdById])
   @@index([shareToken])
+  @@index([attachmentId])
 }
 
 model ProjectDocumentShare {
@@ -860,4 +972,28 @@ model MailAttachment {
 
   @@index([messageId])
   @@map("mail_attachments")
+}
+
+// Security audit trail: who did what, to what, from where, and whether it worked. Deliberately no foreign keys, so
+// entries outlive the users and workspaces they describe. Every row is also written to stdout for the SIEM.
+model AuditLog {
+  id           String   @id @default(uuid())
+  createdAt    DateTime @default(now()) @map("created_at")
+  action       String   // e.g. auth.login, workspace.member_role_change, file.download
+  outcome      String   @default("success") // success | failure
+  actorId      String?  @map("actor_id")
+  actorLabel   String?  @map("actor_label") // email/username at the time (also set for failed sign-ins with no user)
+  workspaceId  String?  @map("workspace_id")
+  targetType   String?  @map("target_type")
+  targetId     String?  @map("target_id")
+  ip           String?
+  forwardedFor String?  @map("forwarded_for")
+  userAgent    String?  @map("user_agent")
+  metadata     Json?
+
+  @@index([createdAt])
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@index([workspaceId, createdAt])
+  @@map("audit_logs")
 }

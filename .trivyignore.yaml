@@ -1,0 +1,101 @@
+# Accepted Trivy findings (dependency, image and configuration scans in CI).
+#
+# Rules for this file:
+#   - Every entry names the report finding it belongs to and why it is accepted.
+#   - Vulnerability exceptions carry `expired_at`. After that date the CI gate fails again, so the exception must be
+#     fixed or re-approved by the technical lead — nothing is accepted indefinitely.
+#   - Only add entries that have been reviewed; see security/CI-CD.md ("Exceptions").
+
+vulnerabilities:
+  # SAST-001 — Next.js 14.2.18. Fixed only in Next.js 15.5.28+ / 16.4.1+ (React 19), scheduled by the technical lead.
+  - id: CVE-2025-29927
+    statement: "SAST-001: Next.js middleware bypass. Not applicable (no middleware). Removed by the Next.js upgrade."
+    expired_at: 2027-01-31
+  - id: CVE-2026-75604
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: GHSA-2464-fhr4-w9xw
+    statement: "SAST-001: Next.js image optimizer RCE. Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: GHSA-2xp9-vwfh-vxw4
+    statement: "SAST-001: Next.js image optimizer RCE. Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: CVE-2026-44573
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: CVE-2026-44578
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: CVE-2026-64641
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: CVE-2026-64645
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: CVE-2026-64649
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: CVE-2026-94482
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: GHSA-5j59-xgg2-r9c4
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: GHSA-8h8q-6873-q5fj
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: GHSA-h25m-26qc-wcjf
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: GHSA-mwv6-3258-q52c
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+  - id: GHSA-q4gf-8mx6-v5v3
+    statement: "SAST-001: Next.js upgrade scheduled (technical lead)."
+    expired_at: 2027-01-31
+
+  # SAST-007 — postcss 8.4.31 is the copy pinned inside Next.js (build-time only); resolved by the Next.js upgrade.
+  - id: CVE-2026-45623
+    statement: "SAST-007: Next.js-internal postcss, build-time only. Resolved by the Next.js upgrade."
+    expired_at: 2027-01-31
+  - id: CVE-2026-73646
+    statement: "SAST-007: Next.js-internal postcss, build-time only. Resolved by the Next.js upgrade."
+    expired_at: 2027-01-31
+
+  # SAST-015 — tools bundled inside npm 10.x in the container images. Used only for installing/publishing packages,
+  # never at runtime. Fixed only in npm >= 11 (major), scheduled by the technical lead.
+  - id: CVE-2026-102276
+    statement: "SAST-015: npm-bundled brace-expansion, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+  - id: CVE-2026-102278
+    statement: "SAST-015: npm-bundled brace-expansion, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+  - id: CVE-2026-13149
+    statement: "SAST-015: npm-bundled brace-expansion, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+  - id: CVE-2026-14257
+    statement: "SAST-015: npm-bundled brace-expansion, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+  - id: CVE-2026-69152
+    statement: "SAST-015: npm-bundled brace-expansion, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+  - id: CVE-2026-69192
+    statement: "SAST-015: npm-bundled ip-address, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+  - id: CVE-2026-9496
+    statement: "SAST-015: npm-bundled pacote, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+  - id: CVE-2026-33671
+    statement: "SAST-015: npm-bundled picomatch, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+  - id: CVE-2026-48815
+    statement: "SAST-015: npm-bundled sigstore, not used at runtime. npm 11 upgrade scheduled."
+    expired_at: 2027-02-26
+
+misconfigurations:
+  # SAST-FP-04 — verified false positive: the entrypoint fixes upload-volume ownership as root, then drops to the
+  # unprivileged `node` user via su-exec; Compose drops capabilities and sets no-new-privileges.
+  - id: DS-0002
+    paths:
+      - "apps/server/Dockerfile"
+    statement: "SAST-FP-04: container drops to the node user in docker-entrypoint.sh (verified)."

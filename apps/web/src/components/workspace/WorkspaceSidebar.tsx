@@ -18,12 +18,11 @@ import {
   Palette,
   Bot,
   HardDrive,
-  Link2,
   LogOut,
   ChevronRight,
   ChevronDown,
-  Check,
   Mail,
+  Video,
 } from '@/components/ui/icons';
 import { api } from '../../lib/api';
 import { EmployeeAvailabilityHeader } from '../availability/EmployeeAvailabilityHeader';
@@ -38,16 +37,15 @@ interface WorkspaceSidebarProps {
   currentUser?: UserProfile | null;
   onSelectWorkspace: (workspace: Workspace) => void;
   onWorkspaceCreated: (workspace: Workspace) => void;
-  activeFeature?: 'home' | 'canvas' | 'docs' | 'projects' | 'mail' | null;
+  activeFeature?: 'home' | 'canvas' | 'docs' | 'projects' | 'mail' | 'video' | null;
   // Handlers are undefined when the feature has no target (no channel / no project)
   onGoHome?: () => void;
   onOpenCanvas?: () => void;
   onOpenDocs?: () => void;
   onOpenProjects?: () => void;
   onOpenMail?: () => void;
+  onOpenVideoLibrary?: () => void;
   onOpenBotPortal?: () => void;
-  // Opens the profile page in the main area
-  onOpenProfile: () => void;
   members?: any[];
   presence?: Record<string, Presence>;
   onLogout: () => void;
@@ -67,8 +65,8 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
   onOpenDocs,
   onOpenProjects,
   onOpenMail,
+  onOpenVideoLibrary,
   onOpenBotPortal,
-  onOpenProfile,
   members = [],
   presence = {},
   onLogout,
@@ -76,11 +74,9 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [themeExpanded, setThemeExpanded] = useState(false);
-  const [themeModalTab, setThemeModalTab] = useState<'presets' | 'custom' | null>(null);
+  const [themeModalTab, setThemeModalTab] = useState<'presets' | 'custom' | 'general' | 'profile' | null>(null);
   const [showStorage, setShowStorage] = useState(false);
-  const [copiedInvite, setCopiedInvite] = useState(false);
   const [showAccount, setShowAccount] = useState(false);
-  const openProfile = () => onOpenProfile();
   const accountRef = useRef<HTMLDivElement>(null);
 
   // Account and Settings menus share the avatar anchor; a click outside it closes both
@@ -123,15 +119,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const copyInviteLink = () => {
-    if (!currentWorkspace) return;
-    navigator.clipboard.writeText(
-      `${window.location.origin}/join/${(currentWorkspace as any).inviteCode || currentWorkspace.id}`,
-    );
-    setCopiedInvite(true);
-    setTimeout(() => setCopiedInvite(false), 2500);
   };
 
   const closeMenuThen = (fn: () => void) => () => {
@@ -218,6 +205,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
             { key: 'docs', label: 'Docs', Icon: FileText, onClick: onOpenDocs },
             { key: 'projects', label: 'Projects', Icon: Board, onClick: onOpenProjects },
             { key: 'mail', label: 'Mail', Icon: Mail, onClick: onOpenMail },
+            { key: 'video', label: 'Videos', Icon: Video, onClick: onOpenVideoLibrary },
           ] as const).map(({ key, label, Icon, onClick }) => {
             const isActive = activeFeature === key;
             return (
@@ -257,8 +245,8 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           <EmployeeAvailabilityHeader currentUserId={currentUser?.id} />
         )}
 
-        {/* Add Workspace (Super Admin and Workspace Admins) */}
-        {(currentUser?.systemRole === 'SUPER_ADMIN' || currentUser?.systemRole === 'WORKSPACE_ADMIN') && (
+        {/* Add Workspace (Super Admin only) */}
+        {currentUser?.systemRole === 'SUPER_ADMIN' && (
           <button
             onClick={() => setShowCreateModal(true)}
             title="Create a Workspace"
@@ -278,11 +266,12 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
                 setShowAccount((v) => !v);
               }}
               title={`${currentUser.displayName} · ${PRESENCE_STYLE[myPresence].label}`}
-              className="relative w-6 h-6 shrink-0 rounded-full transition hover:opacity-85 block"
+              className="relative w-9 h-9 shrink-0 rounded-full transition hover:opacity-85 block"
             >
-              <Avatar name={currentUser.displayName || currentUser.username} src={currentUser.avatarUrl} size={24} />
+              <Avatar name={currentUser.displayName || currentUser.username} src={currentUser.avatarUrl} size={36} />
+              {/* Presence dot tucked into the avatar's corner, ~1/4 of its size */}
               <span
-                className={`absolute left-4 top-4 w-2.5 h-2.5 rounded-full ${PRESENCE_STYLE[myPresence].dot}`}
+                className={`absolute right-0 bottom-0 w-2.5 h-2.5 rounded-full ${PRESENCE_STYLE[myPresence].dot}`}
                 style={{ boxShadow: '0 0 0 2px var(--theme-bg-workspace)' }}
               />
             </button>
@@ -310,62 +299,9 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
                 <div className="py-1">
                   <div className="h-px" style={{ backgroundColor: 'var(--theme-border)' }} />
                 </div>
-                <AccountRow Icon={User} label="View profile" onClick={() => { setShowAccount(false); openProfile(); }} />
-                <AccountRow Icon={Settings} label="Settings" onClick={() => { setShowAccount(false); setShowSettings(true); }} />
+                <AccountRow Icon={User} label="View profile" onClick={() => { setShowAccount(false); setThemeModalTab('profile'); }} />
+                <AccountRow Icon={Settings} label="Settings" onClick={() => { setShowAccount(false); setThemeModalTab('profile'); }} />
                 <AccountRow Icon={LogOut} label="Sign out" onClick={() => { setShowAccount(false); onLogout(); }} />
-              </div>
-            )}
-            {showSettings && (
-              <div
-                className="absolute left-full bottom-0 ml-3 w-[264px] rounded-[14px] border p-2 flex flex-col gap-0.5 z-50 animate-in fade-in zoom-in-95 duration-150"
-                style={{
-                  backgroundColor: 'var(--theme-bg-app)',
-                  borderColor: 'var(--theme-border)',
-                  boxShadow: '0 12px 16px rgba(20, 26, 46, 0.2)',
-                  color: 'var(--theme-text)',
-                }}
-              >
-                <p
-                  className="px-2.5 py-1.5 text-[11px] font-bold tracking-[0.6px]"
-                  style={{ color: 'var(--theme-text-muted)' }}
-                >
-                  SETTINGS
-                </p>
-
-                <SettingsRow Icon={User} label="Profile & status" onClick={closeMenuThen(() => openProfile())} />
-
-                <SettingsRow
-                  Icon={Palette}
-                  label="Theme & appearance"
-                  expanded={themeExpanded}
-                  onClick={() => setThemeExpanded((v) => !v)}
-                />
-                {themeExpanded && (
-                  <>
-                    <SettingsSubRow label="Theme templates" onClick={closeMenuThen(() => setThemeModalTab('presets'))} />
-                    <SettingsSubRow label="Custom theme" badge="New" onClick={closeMenuThen(() => setThemeModalTab('custom'))} />
-                  </>
-                )}
-
-                {onOpenBotPortal && (
-                  <SettingsRow Icon={Bot} label="Bot & app integrations" onClick={closeMenuThen(onOpenBotPortal)} />
-                )}
-                {currentWorkspace && (
-                  <SettingsRow Icon={HardDrive} label="Workspace storage" onClick={closeMenuThen(() => setShowStorage(true))} />
-                )}
-                {currentWorkspace && (
-                  <SettingsRow
-                    Icon={copiedInvite ? Check : Link2}
-                    label={copiedInvite ? 'Invite link copied' : 'Invite link'}
-                    onClick={copyInviteLink}
-                  />
-                )}
-
-                <div className="py-1">
-                  <div className="h-px" style={{ backgroundColor: 'var(--theme-border)' }} />
-                </div>
-
-                <SettingsRow Icon={LogOut} label="Sign out" onClick={closeMenuThen(onLogout)} />
               </div>
             )}
           </div>
@@ -379,10 +315,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           onClose={() => setThemeModalTab(null)}
           workspace={currentWorkspace}
           isAdminOrOwner={isAdminOrOwner}
-          onOpenProfile={() => {
-            setThemeModalTab(null);
-            openProfile();
-          }}
           onSignOut={onLogout}
         />
       )}
@@ -393,10 +325,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
           currentUser={currentUser}
           onClose={() => setShowStorage(false)}
           onFileDeleted={(id) => useChatStore.getState().removeAttachment(id)}
-          onOpenProfile={() => {
-            setShowStorage(false);
-            openProfile();
-          }}
           onSignOut={onLogout}
         />
       )}

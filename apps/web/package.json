@@ -5,10 +5,17 @@
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build",
-    "start": "next start -p 3000",
+    "start": "next start -p 3000 -H 0.0.0.0",
     "lint": "next lint"
   },
   "dependencies": {
+    "@fontsource/bricolage-grotesque": "^5.3.0",
+    "@fontsource/caveat": "^5.3.0",
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/kalam": "^5.3.0",
+    "@fontsource/lato": "^5.3.0",
+    "@fontsource/patrick-hand": "^5.3.0",
+    "@fontsource/space-grotesk": "^5.3.0",
     "@livekit/components-react": "^2.6.5",
     "@livekit/components-styles": "^1.1.4",
     "@orbit/types": "*",
@@ -24,6 +31,7 @@
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
+    "docx-preview": "^0.4.1",
     "dompurify": "^3.4.18",
     "emoji-picker-react": "^4.12.0",
     "fflate": "^0.8.3",
@@ -37,6 +45,7 @@
     "socket.io-client": "^4.8.1",
     "tailwind-merge": "^2.5.4",
     "tailwindcss-animate": "^1.0.7",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zustand": "^5.0.1"
   },
   "devDependencies": {
@@ -47,6 +56,6 @@
     "autoprefixer": "^10.6.1",
     "postcss": "^8.4.47",
     "tailwindcss": "^3.4.14",
-    "typescript": "^5.6.3"
+    "typescript": "5.9.3"
   }
 }

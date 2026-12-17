@@ -1,4 +1,4 @@
-import { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { prisma } from '@orbit/db';
 import {
   getOAuthClient,
@@ -10,10 +10,81 @@ import {
 } from '../services/driveAuth.js';
 import { isMailOAuthState } from '../services/mailOAuthService.js';
 import { handleMailOAuthCallback } from './mail.js';
+import { resolveRequesterId } from '../services/fileAccess.js';
+import { audit } from '../services/audit.js';
+import { projectAccessError } from './projects.js';
+import { finishDriveCallback } from './objectStorage.js';
 
 function escapeDriveQueryValue(value: string) {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
+
+// Project media lives in one shared Google Drive, so every route must check that the caller may see the project the
+// folder/file belongs to (same rule as viewing the project itself). Unknown folders/files are refused outright.
+type Reply = FastifyReply;
+
+async function requireProjectAccess(userId: string, projectId: string, reply: Reply): Promise<boolean> {
+  const project = projectId
+    ? await prisma.project.findUnique({
+        where: { id: projectId },
+        select: { workspaceId: true, createdById: true, assignedEmployees: true, selectedManagers: true },
+      })
+    : null;
+  if (!project) {
+    reply.status(404).send({ error: 'Project not found' });
+    return false;
+  }
+  const caller = await prisma.user.findUnique({ where: { id: userId }, select: { systemRole: true } });
+  if (caller?.systemRole === 'SUPER_ADMIN') return true;
+  const denied = await projectAccessError(project, userId);
+  if (denied) {
+    reply.status(denied.status).send({ error: denied.error });
+    return false;
+  }
+  return true;
+}
+
+/** The folder must be one we track, belong to the given project, and the caller must be able to see that project. */
+async function requireFolderInProject(userId: string, folderId: string, projectId: string, reply: Reply): Promise<boolean> {
+  if (!(await requireProjectAccess(userId, projectId, reply))) return false;
+  const folder = await prisma.mediaFolder.findUnique({ where: { folderId }, select: { projectId: true } });
+  if (!folder || folder.projectId !== projectId) {
+    reply.status(403).send({ error: 'That folder does not belong to this project' });
+    return false;
+  }
+  return true;
+}
+
+/** Folder identified only by its Drive id: find its project, then check access. */
+async function requireFolderAccess(userId: string, folderId: string, reply: Reply): Promise<boolean> {
+  const folder = await prisma.mediaFolder.findUnique({ where: { folderId }, select: { projectId: true } });
+  if (!folder) {
+    reply.status(404).send({ error: 'Folder not found' });
+    return false;
+  }
+  return requireProjectAccess(userId, folder.projectId, reply);
+}
+
+/** File identified only by its Drive id: our record first, otherwise the folder it sits in on Drive. */
+async function requireFileAccess(userId: string, fileId: string, drive: any, reply: Reply): Promise<boolean> {
+  const file = await prisma.mediaFile.findUnique({ where: { id: fileId }, select: { projectId: true } });
+  let projectId = file?.projectId ?? null;
+  if (!projectId) {
+    const meta = await drive.files.get({ fileId, fields: 'parents', supportsAllDrives: true }).catch(() => null);
+    const parents: string[] = meta?.data?.parents ?? [];
+    const folder = parents.length
+      ? await prisma.mediaFolder.findFirst({ where: { folderId: { in: parents } }, select: { projectId: true } })
+      : null;
+    projectId = folder?.projectId ?? null;
+  }
+  if (!projectId) {
+    reply.status(404).send({ error: 'File not found' });
+    return false;
+  }
+  return requireProjectAccess(userId, projectId, reply);
+}
+
+const callerId = (request: FastifyRequest) => (request.user as { id: string }).id;
 
 export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   // -------------------------------------------------------------
@@ -26,7 +97,6 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     const url = oauth2Client.generateAuthUrl({
       access_type: 'offline',
       prompt: 'consent',
-      login_hint: 'affansidd1030@gmail.com',
       scope: ['https://www.googleapis.com/auth/drive'],
     });
 
@@ -47,6 +117,8 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       return handleMailOAuthCallback(fastify, 'google', query, reply);
     }
 
+    // A workspace connecting its own Drive for channel files (Media Management) carries a sealed state.
+    if (query.state) return finishDriveCallback(request, reply);
     const { code } = query;
 
     if (!code) {
@@ -62,12 +134,12 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       const { google } = await import('googleapis');
       const drive = google.drive({ version: 'v3', auth: oauth2Client });
 
-      // Verify email matches affansidd1030@gmail.com
+      // Any Google account may connect, unless GOOGLE_DRIVE_ACCOUNT_EMAIL limits it to one.
       const about = await drive.about.get({ fields: 'user(emailAddress)' });
       const authedEmail = about.data.user?.emailAddress?.toLowerCase();
-      const requiredEmail = (process.env.GOOGLE_DRIVE_ACCOUNT_EMAIL || 'affansidd1030@gmail.com').toLowerCase();
+      const requiredEmail = process.env.GOOGLE_DRIVE_ACCOUNT_EMAIL?.trim().toLowerCase();
 
-      if (authedEmail && authedEmail !== requiredEmail) {
+      if (requiredEmail && authedEmail && authedEmail !== requiredEmail) {
         return reply.status(403).send({
           error: `Invalid Google Account. Please sign in with ${requiredEmail} (attempted with ${authedEmail}).`,
         });
@@ -123,15 +195,13 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       const clientUrl = process.env.CLIENT_URL || 'http://localhost:3000';
       return reply.redirect(`${clientUrl}?media_connected=true`);
     } catch (error: any) {
-      return reply.status(502).send({
-        error: 'Google OAuth code exchange failed',
-        details: error?.message || 'Unable to exchange authorization code',
-      });
+      request.log.error({ err: error }, 'Google OAuth code exchange failed');
+      return reply.status(502).send({ error: 'Google OAuth code exchange failed' });
     }
   });
 
   // GET /api/google/status - Connection status check
-  fastify.get('/google/status', async (request, reply) => {
+  fastify.get('/google/status', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     try {
       const authResult = await getAuthenticatedDrive();
 
@@ -177,7 +247,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       select: { systemRole: true, role: true },
     });
 
-    const isAdmin = user?.systemRole === 'SUPER_ADMIN' || user?.systemRole === 'WORKSPACE_ADMIN' || user?.role === 'admin';
+    const isAdmin = user?.systemRole === 'SUPER_ADMIN' || user?.role === 'admin';
     if (!isAdmin) {
       return reply.status(403).send({ error: 'Only admins can disconnect Google Drive' });
     }
@@ -212,6 +282,15 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       if (!Number.isFinite(size) || size <= 0) {
         return reply.status(400).send({ error: 'File size missing' });
+      }
+
+      if (!projectId) {
+        return reply.status(400).send({ error: 'Project ID missing' });
+      }
+      if (requestedFolderId) {
+        if (!(await requireFolderInProject(callerId(request), requestedFolderId, projectId, reply))) return;
+      } else if (!(await requireProjectAccess(callerId(request), projectId, reply))) {
+        return;
       }
 
       const folderId = requestedFolderId || getConfiguredRootFolderIds()[0] || '';
@@ -325,7 +404,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       if (authError) {
         return reply.status(401).send(authError);
       }
-      return reply.status(500).send({ error: error.message || 'Upload session could not be created' });
+      request.log.error({ err: error }, 'Upload session could not be created'); return reply.status(500).send({ error: 'Upload session could not be created' });
     }
   });
 
@@ -343,6 +422,8 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       if (!fileId) return reply.status(400).send({ error: 'File ID missing' });
       if (!folderId) return reply.status(400).send({ error: 'Folder ID missing' });
+      if (!projectId) return reply.status(400).send({ error: 'Project ID missing' });
+      if (!(await requireFolderInProject(callerId(request), folderId, projectId, reply))) return;
 
       const authResult = await getAuthenticatedDrive();
       if ('error' in authResult) {
@@ -402,7 +483,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Upload could not be finalized' });
+      request.log.error({ err: error }, 'Upload could not be finalized'); return reply.status(500).send({ error: 'Upload could not be finalized' });
     }
   });
 
@@ -420,6 +501,11 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       if (!projectId) {
         return reply.status(400).send({ error: 'Project ID missing' });
+      }
+      if (parentId) {
+        if (!(await requireFolderInProject(callerId(request), parentId, projectId, reply))) return;
+      } else if (!(await requireProjectAccess(callerId(request), projectId, reply))) {
+        return;
       }
 
       const authResult = await getAuthenticatedDrive();
@@ -512,7 +598,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Failed to load folders' });
+      request.log.error({ err: error }, 'Failed to load folders'); return reply.status(500).send({ error: 'Failed to load folders' });
     }
   });
 
@@ -526,6 +612,8 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       if (!name) return reply.status(400).send({ error: 'Folder name is required' });
       if (!parentId) return reply.status(400).send({ error: 'Parent folder ID missing' });
+      if (!projectId) return reply.status(400).send({ error: 'Project ID missing' });
+      if (!(await requireFolderInProject(callerId(request), parentId, projectId, reply))) return;
 
       const authResult = await getAuthenticatedDrive();
       if ('error' in authResult) return reply.status(authResult.status).send({ error: authResult.error });
@@ -565,7 +653,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Failed to create folder' });
+      request.log.error({ err: error }, 'Failed to create folder'); return reply.status(500).send({ error: 'Failed to create folder' });
     }
   });
 
@@ -577,6 +665,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       const name = (body?.name || '').trim().replace(/\s+/g, ' ');
 
       if (!folderId || !name) return reply.status(400).send({ error: 'folderId and name required' });
+      if (!(await requireFolderAccess(callerId(request), folderId, reply))) return;
 
       const authResult = await getAuthenticatedDrive();
       if ('error' in authResult) return reply.status(authResult.status).send({ error: authResult.error });
@@ -596,7 +685,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Failed to rename folder' });
+      request.log.error({ err: error }, 'Failed to rename folder'); return reply.status(500).send({ error: 'Failed to rename folder' });
     }
   });
 
@@ -607,6 +696,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       const folderId = (query?.folderId || '').trim();
 
       if (!folderId) return reply.status(400).send({ error: 'folderId required' });
+      if (!(await requireFolderAccess(callerId(request), folderId, reply))) return;
 
       const authResult = await getAuthenticatedDrive();
       if ('error' in authResult) return reply.status(authResult.status).send({ error: authResult.error });
@@ -624,7 +714,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Failed to delete folder' });
+      request.log.error({ err: error }, 'Failed to delete folder'); return reply.status(500).send({ error: 'Failed to delete folder' });
     }
   });
 
@@ -639,6 +729,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       const folderId = (query?.folderId || '').trim();
 
       if (!folderId) return reply.send({ files: [] });
+      if (!(await requireFolderAccess(callerId(request), folderId, reply))) return;
 
       const authResult = await getAuthenticatedDrive();
       if ('error' in authResult) return reply.status(authResult.status).send({ error: authResult.error });
@@ -681,7 +772,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Failed to load files' });
+      request.log.error({ err: error }, 'Failed to load files'); return reply.status(500).send({ error: 'Failed to load files' });
     }
   });
 
@@ -696,6 +787,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       const authResult = await getAuthenticatedDrive();
       if ('error' in authResult) return reply.status(authResult.status).send({ error: authResult.error });
+      if (!(await requireFileAccess(callerId(request), fileId, authResult.drive, reply))) return;
 
       await authResult.drive.files.update({
         fileId,
@@ -712,7 +804,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Failed to rename file' });
+      request.log.error({ err: error }, 'Failed to rename file'); return reply.status(500).send({ error: 'Failed to rename file' });
     }
   });
 
@@ -726,6 +818,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       const authResult = await getAuthenticatedDrive();
       if ('error' in authResult) return reply.status(authResult.status).send({ error: authResult.error });
+      if (!(await requireFileAccess(callerId(request), fileId, authResult.drive, reply))) return;
 
       await authResult.drive.files.delete({
         fileId,
@@ -740,7 +833,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Failed to delete file' });
+      request.log.error({ err: error }, 'Failed to delete file'); return reply.status(500).send({ error: 'Failed to delete file' });
     }
   });
 
@@ -757,6 +850,8 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       if ('error' in authResult) return reply.status(authResult.status).send({ error: authResult.error });
 
       const { drive } = authResult;
+      if (!(await requireFileAccess(callerId(request), fileId, drive, reply))) return;
+      audit(request, { action: 'drive.file_share_change', actorId: callerId(request), targetType: 'drive_file', targetId: fileId, metadata: { action } });
 
       const permsRes = await drive.permissions.list({
         fileId,
@@ -812,7 +907,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
     } catch (error: any) {
       const authError = getGoogleAuthErrorPayload(error);
       if (authError) return reply.status(401).send(authError);
-      return reply.status(500).send({ error: error.message || 'Failed to update share permissions' });
+      request.log.error({ err: error }, 'Failed to update share permissions'); return reply.status(500).send({ error: 'Failed to update share permissions' });
     }
   });
 
@@ -824,8 +919,13 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       if (!fileId) return reply.status(400).send({ error: 'fileId missing' });
 
+      // Media tags can't send a header, so this accepts the signed-in file-session cookie as well as a Bearer token.
+      const requesterId = await resolveRequesterId(fastify, request);
+      if (!requesterId) return reply.status(401).send({ error: 'Authentication required' });
+
       const authResult = await getAuthenticatedDrive();
       if ('error' in authResult) return reply.status(authResult.status).send({ error: authResult.error });
+      if (!(await requireFileAccess(requesterId, fileId, authResult.drive, reply))) return;
 
       const metadata = await authResult.drive.files.get({
         fileId,
@@ -854,7 +954,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
 
       return reply.send(media.data);
     } catch (error: any) {
-      return reply.status(500).send({ error: error.message || 'Failed to stream media' });
+      request.log.error({ err: error }, 'Failed to stream media'); return reply.status(500).send({ error: 'Failed to stream media' });
     }
   });
 
@@ -865,6 +965,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
       const projectId = (query?.projectId || '').trim();
 
       if (!projectId) return reply.status(400).send({ error: 'Project ID missing' });
+      if (!(await requireProjectAccess(callerId(request), projectId, reply))) return;
 
       const files = await prisma.mediaFile.findMany({
         where: { projectId },
@@ -893,7 +994,7 @@ export const driveRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) 
         totalSize: totalSize.toString(),
       });
     } catch (error: any) {
-      return reply.status(500).send({ error: error.message || 'Failed to load project media stats' });
+      request.log.error({ err: error }, 'Failed to load project media stats'); return reply.status(500).send({ error: 'Failed to load project media stats' });
     }
   });
 };

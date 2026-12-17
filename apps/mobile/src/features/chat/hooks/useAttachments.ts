@@ -12,8 +12,8 @@ export interface PendingFile extends LocalFile {
   staged?: StagedAttachment;
 }
 
-// The server's @fastify/multipart limit (apps/server/src/index.ts).
-const MAX_BYTES = 50 * 1024 * 1024;
+// The server's limit, UPLOAD_LIMITS.maxBytes in @orbit/types (a runtime value, so it can't be imported here).
+const MAX_BYTES = 500 * 1024 * 1024;
 
 // The picker re-encodes photos on the way out (JPEG, long edge ≤ 1920px), so compression costs no extra library.
 // Same limits as web's compressImage.
@@ -32,7 +32,7 @@ export function useAttachments(channelId: string) {
   const add = (picked: Picked[]) => {
     const tooBig = picked.filter(f => (f.size ?? 0) > MAX_BYTES);
     if (tooBig.length) {
-      Alert.alert('File too large', `${tooBig.map(f => f.name).join(', ')} is over the 50 MB limit.`);
+      Alert.alert('File too large', `${tooBig.map(f => f.name).join(', ')} is over the 500 MB limit.`);
     }
     for (const { uri, name, type, size } of picked) {
       if ((size ?? 0) > MAX_BYTES) continue;

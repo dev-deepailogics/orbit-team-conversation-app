@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { NoMatches, matchesSearch } from '@/components/ui/DropdownSearch';
 import { api } from '../../lib/api';
+import { useClickOutside } from '../../lib/useClickOutside';
 import { Workspace, UserProfile, Channel } from '@orbit/types';
 import {
   ArrowLeft,
@@ -30,6 +32,36 @@ interface ProjectPortfolioViewProps {
   onOpenProjectBoard?: (project: any) => void;
 }
 
+const SkeletonBar: React.FC<{ className: string }> = ({ className }) => (
+  <span className={`block rounded-md ${className}`} style={{ backgroundColor: 'var(--theme-border)' }} />
+);
+
+/** Placeholder project cards (same frame as the real ones) while the first page of projects loads. */
+const ProjectCardsSkeleton: React.FC = () => (
+  <>
+    {[0, 1, 2].map((card) => (
+      <div
+        key={card}
+        aria-hidden="true"
+        className="rounded-2xl border p-5 flex flex-col gap-4 animate-pulse"
+        style={{ backgroundColor: 'var(--theme-bg-surface)', borderColor: 'var(--theme-border)' }}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <SkeletonBar className="h-4 w-40" />
+          <SkeletonBar className="h-5 w-16 rounded-full" />
+        </div>
+        <SkeletonBar className="h-3 w-full" />
+        <SkeletonBar className="h-3 w-2/3" />
+        <div className="flex items-center gap-2 pt-2">
+          {[0, 1, 2].map((a) => (
+            <SkeletonBar key={a} className="w-7 h-7 rounded-full" />
+          ))}
+        </div>
+      </div>
+    ))}
+  </>
+);
+
 export const ProjectPortfolioView: React.FC<ProjectPortfolioViewProps> = ({
   workspace,
   currentUser,
@@ -50,7 +82,23 @@ export const ProjectPortfolioView: React.FC<ProjectPortfolioViewProps> = ({
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<'active' | 'inactive' | 'delivered'>('active');
   const [assignedEmployees, setAssignedEmployees] = useState<Array<{ name: string; uid?: string }>>([]);
+  const [employeeQuery, setEmployeeQuery] = useState('');
+  const employeeInputRef = useRef<HTMLInputElement>(null);
   const [employeeDropdownOpen, setEmployeeDropdownOpen] = useState<boolean>(false);
+  const employeeFieldRef = useRef<HTMLDivElement>(null);
+  useClickOutside(employeeFieldRef, employeeDropdownOpen, () => setEmployeeDropdownOpen(false));
+  useEffect(() => {
+    if (!employeeDropdownOpen) setEmployeeQuery('');
+  }, [employeeDropdownOpen]);
+  const memberName = (member: any): string =>
+    member.user?.displayName || member.user?.name || member.displayName || member.name || 'Member';
+  const memberUid = (member: any): string | undefined => member.userId || member.user?.id || member.id;
+  // Picking a person clears the typed search and keeps the cursor in the box for the next one.
+  const pickEmployee = (member: any) => {
+    handleToggleEmployee(memberName(member), memberUid(member));
+    setEmployeeQuery('');
+    employeeInputRef.current?.focus();
+  };
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Envs Modal State
@@ -297,6 +345,8 @@ export const ProjectPortfolioView: React.FC<ProjectPortfolioViewProps> = ({
 
         {/* 3-Column Grid of Project Cards */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 pt-1">
+          {/* First load only: a refresh keeps the current cards and spins the refresh icon instead */}
+          {isLoading && projects.length === 0 && <ProjectCardsSkeleton />}
           {filteredProjects.map((project) => {
             // Manager text
             let managerDisplay = 'Talal Siddiqui';
@@ -503,22 +553,20 @@ export const ProjectPortfolioView: React.FC<ProjectPortfolioViewProps> = ({
                 </div>
               </div>
 
-              {/* Field 4: Assign Employees */}
-              <div className="relative">
+              {/* Field 4: Assign Employees (the list closes on any click outside the field) */}
+              <div ref={employeeFieldRef} className="relative">
                 <label className="block text-xs font-semibold mb-1.5 text-[var(--theme-text)]">
                   Assign Employees
                 </label>
                 {/* Chip Box */}
                 <div
-                  onClick={() => setEmployeeDropdownOpen((prev) => !prev)}
-                  className="min-h-[46px] w-full px-2.5 py-2 rounded-xl bg-[var(--theme-bg-app)] border border-[var(--theme-border)] flex flex-wrap items-center gap-1.5 cursor-pointer hover:border-[var(--theme-border)] transition pr-8 relative"
+                  onClick={() => {
+                    setEmployeeDropdownOpen(true);
+                    employeeInputRef.current?.focus();
+                  }}
+                  className="min-h-[46px] w-full px-2.5 py-2 rounded-xl bg-[var(--theme-bg-app)] border border-[var(--theme-border)] flex flex-wrap items-center gap-1.5 cursor-text transition pr-8 relative focus-within:border-[var(--theme-primary)]"
                 >
-                  {assignedEmployees.length === 0 ? (
-                    <span className="text-[var(--theme-text-muted)] text-xs px-1 select-none">
-                      Select employees to assign...
-                    </span>
-                  ) : (
-                    assignedEmployees.map((emp) => (
+                  {assignedEmployees.map((emp) => (
                       <span
                         key={emp.name}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--theme-bg-surface)] text-[var(--theme-text)] border border-[var(--theme-border)] shadow-xs"
@@ -533,12 +581,43 @@ export const ProjectPortfolioView: React.FC<ProjectPortfolioViewProps> = ({
                           <X size={12} />
                         </button>
                       </span>
-                    ))
-                  )}
-                  <ChevronDown
-                    size={16}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--theme-text-muted)]"
+                    ))}
+                  <input
+                    ref={employeeInputRef}
+                    value={employeeQuery}
+                    onChange={(e) => {
+                      setEmployeeQuery(e.target.value);
+                      setEmployeeDropdownOpen(true);
+                    }}
+                    onFocus={() => setEmployeeDropdownOpen(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const first = (members || []).find((m: any) => matchesSearch(memberName(m), employeeQuery));
+                        if (first) pickEmployee(first);
+                      } else if (e.key === 'Escape' && employeeDropdownOpen) {
+                        e.stopPropagation();
+                        setEmployeeDropdownOpen(false);
+                      } else if (e.key === 'Backspace' && !employeeQuery && assignedEmployees.length > 0) {
+                        handleRemoveEmployee(assignedEmployees[assignedEmployees.length - 1].name);
+                      }
+                    }}
+                    placeholder={assignedEmployees.length === 0 ? 'Search and select employees...' : ''}
+                    aria-label='Search employees'
+                    className="flex-1 min-w-[80px] bg-transparent outline-none text-xs px-1 py-0.5 text-[var(--theme-text)] placeholder:text-[var(--theme-text-muted)]"
                   />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={employeeDropdownOpen ? 'Close list' : 'Open list'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEmployeeDropdownOpen((prev) => !prev);
+                    }}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--theme-text-muted)]"
+                  >
+                    <ChevronDown size={16} />
+                  </button>
                 </div>
 
                 {/* Dropdown Menu of Available Workspace Members */}
@@ -551,14 +630,18 @@ export const ProjectPortfolioView: React.FC<ProjectPortfolioViewProps> = ({
                     }}
                   >
                     {members && members.length > 0 ? (
-                      members.map((member: any) => {
+                      members
+                        .filter((member: any) =>
+                          matchesSearch(memberName(member), employeeQuery),
+                        )
+                        .map((member: any) => {
                         const mName = member.user?.displayName || member.user?.name || member.displayName || member.name || 'Member';
                         const mUid = member.userId || member.user?.id || member.id;
                         const isAssigned = assignedEmployees.some((e) => e.name === mName);
                         return (
                           <div
                             key={mUid || mName}
-                            onClick={() => handleToggleEmployee(mName, mUid)}
+                            onClick={() => pickEmployee(member)}
                             className={`flex items-center justify-between px-3 py-1.5 rounded-lg cursor-pointer text-xs transition ${
                               isAssigned
                                 ? 'bg-blue-600/20 text-blue-700 dark:text-blue-300 font-semibold'
@@ -575,6 +658,8 @@ export const ProjectPortfolioView: React.FC<ProjectPortfolioViewProps> = ({
                         No team members found in workspace
                       </div>
                     )}
+                    {members?.length > 0 &&
+                      members.every((m: any) => !matchesSearch(memberName(m), employeeQuery)) && <NoMatches />}
                   </div>
                 )}
               </div>

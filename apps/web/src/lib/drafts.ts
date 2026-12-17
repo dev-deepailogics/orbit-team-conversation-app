@@ -45,3 +45,26 @@ export function clearAllDrafts() {
     // ignore
   }
 }
+
+// Messages sent but not confirmed by the server (see lib/outbox.ts), kept beside the drafts so a reload or a closed tab
+// doesn't lose them, and sign-out (clearAllDrafts) removes them too. Stored as JSON under the reserved scope `outbox`.
+const OUTBOX_SCOPE = 'outbox';
+
+export function loadOutbox<T>(userId: string): T[] {
+  try {
+    const raw = localStorage.getItem(keyFor(userId, OUTBOX_SCOPE));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return []; // unreadable or blocked storage: nothing to restore
+  }
+}
+
+export function saveOutbox(userId: string, items: unknown[]) {
+  try {
+    if (items.length === 0) localStorage.removeItem(keyFor(userId, OUTBOX_SCOPE));
+    else localStorage.setItem(keyFor(userId, OUTBOX_SCOPE), JSON.stringify(items));
+  } catch {
+    // quota exceeded or storage blocked: unsent messages then only last until the page is closed
+  }
+}

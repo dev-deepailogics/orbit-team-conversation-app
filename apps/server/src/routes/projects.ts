@@ -1,42 +1,13 @@
 import { FastifyInstance, FastifyPluginAsync } from "fastify";
+import { hasWorkspacePermission } from "../services/permissions.js";
 import { prisma } from "@orbit/db";
 import { SOCKET_EVENTS } from "@orbit/types";
 import { z } from "zod";
 import { sendTicketBotNotification } from "../services/systemBot.js";
 
-// Freshly uploaded ticket attachments carry a `fileKey` (from /api/files/upload) and have
-// no Attachment DB row yet, so the download route can't resolve their real MIME type.
-// Attachments carried over from an existing message already have one and are skipped.
-async function createMissingTicketAttachments(
-  images: unknown,
-  workspaceId: string,
-  uploaderId: string
-) {
-  if (!Array.isArray(images)) return;
-
-  for (const image of images as Array<Record<string, any>>) {
-    const fileKey = image?.fileKey;
-    if (!fileKey || !image?.fileUrl) continue;
-
-    const existing = await prisma.attachment.findFirst({
-      where: { fileKey, isDeleted: false },
-    });
-    if (existing) continue;
-
-    await prisma.attachment.create({
-      data: {
-        workspaceId,
-        uploaderId,
-        fileName: image.fileName || "attachment",
-        fileKey,
-        fileUrl: image.fileUrl,
-        fileType: image.fileType || "application/octet-stream",
-        fileSize: image.fileSize || 0,
-        storageProvider: image.storageProvider || "LOCAL",
-      },
-    });
-  }
-}
+// Ticket images are files the user uploaded with /api/files/upload, which records each upload when it happens, so
+// there is nothing to create here. (This used to create records for any storage path a client named, which let someone
+// claim another user's file.)
 
 // User ids are UUIDs for new users but Firebase UIDs for migrated ones — accept both.
 const userIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -96,6 +67,10 @@ const updateColumnSchema = z.object({
 });
 
 const TICKET_TYPES = ["TASK", "BUG", "STORY", "EPIC"] as const;
+
+/** "Sara", "Sara and Ali", "Sara, Ali and Omar". */
+const joinNames = (names: string[]) =>
+  names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
 // Which user-visible fields an update actually changes (the edit form re-sends every field on each save, so compare
 // with what's stored). Used to tell people a ticket was edited; checklist ticks, ordering and the git branch are too
@@ -182,7 +157,7 @@ const recentTicketOrder: Array<
 > = [{ orderIndex: "desc" }, { createdAt: "desc" }, { id: "desc" }];
 
 // Returns the error to send, or null when the user may view the project.
-async function projectAccessError(
+export async function projectAccessError(
   project: {
     workspaceId: string;
     createdById: string;
@@ -211,10 +186,7 @@ async function projectAccessError(
   }
 
   const isAdmin =
-    membership.role === "OWNER" ||
-    membership.role === "ADMIN" ||
-    membership.user.systemRole === "SUPER_ADMIN" ||
-    membership.user.systemRole === "WORKSPACE_ADMIN";
+    hasWorkspacePermission(membership.role, "manageAllProjects", membership.user.systemRole);
   if (isAdmin || project.createdById === userId) return null;
 
   const userName = (
@@ -289,10 +261,7 @@ export const projectRoutes: FastifyPluginAsync = async (
       }
 
       const isAdmin =
-        membership.role === "OWNER" ||
-        membership.role === "ADMIN" ||
-        membership.user.systemRole === "SUPER_ADMIN" ||
-        membership.user.systemRole === "WORKSPACE_ADMIN";
+        hasWorkspacePermission(membership.role, "manageAllProjects", membership.user.systemRole);
 
       const projects = await prisma.project.findMany({
         where: whereClause,
@@ -498,7 +467,7 @@ export const projectRoutes: FastifyPluginAsync = async (
   // 3. Get project details with columns & tickets.
   // ?ticketLimit=N returns only the N most recent tickets per column (newest
   // first); page further with GET /:projectId/columns/:columnId/tickets.
-  // Without it, every ticket is returned in board order (mobile relies on this).
+  // Without it, every ticket is returned in board order (older mobile builds rely on this).
   fastify.get(
     "/:projectId",
     { preHandler: [fastify.authenticate] },
@@ -970,44 +939,53 @@ export const projectRoutes: FastifyPluginAsync = async (
         },
       ];
 
-      const ticket = await prisma.ticket.create({
-        data: {
-          projectId,
-          columnId,
-          title,
-          description,
-          priority,
-          type,
-          orderIndex: nextOrderIndex,
-          dueDate: dueDate ? new Date(dueDate) : null,
-          createdById: userId,
-          assigneeId: assigneeId || null,
-          assignees: assignees ?? undefined,
-          images: images ?? undefined,
-          events: initialEvents,
-        },
-        include: {
-          creator: {
-            select: {
-              id: true,
-              username: true,
-              displayName: true,
-              avatarUrl: true,
-            },
+      // Next number in this project (1, 2, 3…). The increment locks the project row until the ticket is created, so two
+      // tickets created at once can never get the same number, and a failed create doesn't use one up.
+      const ticket = await prisma.$transaction(async (tx) => {
+        const { ticketCounter } = await tx.project.update({
+          where: { id: projectId },
+          data: { ticketCounter: { increment: 1 } },
+          select: { ticketCounter: true },
+        });
+        return tx.ticket.create({
+          data: {
+            projectId,
+            columnId,
+            issueNumber: ticketCounter,
+            title,
+            description,
+            priority,
+            type,
+            orderIndex: nextOrderIndex,
+            dueDate: dueDate ? new Date(dueDate) : null,
+            createdById: userId,
+            assigneeId: assigneeId || null,
+            assignees: assignees ?? undefined,
+            images: images ?? undefined,
+            events: initialEvents,
           },
-          assignee: {
-            select: {
-              id: true,
-              username: true,
-              displayName: true,
-              avatarUrl: true,
+          include: {
+            creator: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+              },
             },
+            assignee: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+              },
+            },
+            column: true,
           },
-          column: true,
-        },
+        });
       });
 
-      await createMissingTicketAttachments(images, project.workspaceId, userId);
 
       const targetUserIds = [
         ...new Set([
@@ -1201,24 +1179,37 @@ export const projectRoutes: FastifyPluginAsync = async (
         },
       });
 
-      if (images !== undefined) {
-        await createMissingTicketAttachments(images, project.workspaceId, userId);
+      // Names for the messages: the actor, plus the new assignees (the shared channel message names them).
+      // One query for all of them, and none when there's nothing to announce.
+      const hasEdits = editedFields.length > 0 || !!movedToColumnName;
+      const people =
+        newAssigneeIds.length > 0 || hasEdits
+          ? await prisma.user.findMany({
+              where: { id: { in: [userId, ...newAssigneeIds] } },
+              select: { id: true, displayName: true, username: true },
+            })
+          : [];
+      const nameOf = (id: string) => {
+        const p = people.find((x) => x.id === id);
+        return p?.displayName || p?.username || "a team member";
+      };
+      const actorName = people.some((p) => p.id === userId) ? nameOf(userId) : "A team member";
+
+      const editParts: string[] = [];
+      if (editedFields.length > 0) editParts.push(`edited ticket (${editedFields.join(", ")})`);
+      if (movedToColumnName) {
+        editParts.push(editedFields.length > 0 ? `moved it to "${movedToColumnName}"` : `moved ticket to "${movedToColumnName}"`);
       }
 
-      const notifyActor =
-        newAssigneeIds.length > 0 || editedFields.length > 0 || movedToColumnName
-          ? await prisma.user.findUnique({ where: { id: userId }, select: { displayName: true } })
-          : null;
-      const actorName = notifyActor?.displayName || "A team member";
-
-      // Check if assignee changed
       if (newAssigneeIds.length > 0) {
         await sendTicketBotNotification({
           workspaceId: project.workspaceId,
           actorName,
           ticketTitle: updated.title,
           projectName: project.name,
+          // The assignees are told "you"; the channel is read by everyone, so it names who was assigned.
           actionText: "assigned you to ticket",
+          channelActionText: `assigned ${joinNames(newAssigneeIds.map(nameOf))} to ticket`,
           targetUserIds: newAssigneeIds,
           channelId: project.notificationChannelId,
           io: fastify.io,
@@ -1228,7 +1219,7 @@ export const projectRoutes: FastifyPluginAsync = async (
       // Edited fields, or a column change made from the edit form (drag and drop has its own route above): tell the
       // people involved with the ticket (assignees, creator, watchers), except whoever just did it and anyone who
       // was just told they were assigned.
-      if (editedFields.length > 0 || movedToColumnName) {
+      if (hasEdits) {
         const stakeholders = new Set<string>([
           ...(updated.assigneeId ? [updated.assigneeId] : []),
           ...(Array.isArray(updated.assignees) ? (updated.assignees as any[]).map((a) => a?.uid) : []),
@@ -1238,15 +1229,12 @@ export const projectRoutes: FastifyPluginAsync = async (
         const targetUserIds = [...stakeholders].filter(
           (id) => id && id !== userId && !newAssigneeIds.includes(id),
         );
-        const parts: string[] = [];
-        if (editedFields.length > 0) parts.push(`edited ticket (${editedFields.join(", ")})`);
-        if (movedToColumnName) parts.push(editedFields.length > 0 ? `moved it to "${movedToColumnName}"` : `moved ticket to "${movedToColumnName}"`);
         await sendTicketBotNotification({
           workspaceId: project.workspaceId,
           actorName,
           ticketTitle: updated.title,
           projectName: project.name,
-          actionText: parts.join(" and "),
+          actionText: editParts.join(" and "),
           targetUserIds,
           channelId: project.notificationChannelId,
           io: fastify.io,
@@ -1481,6 +1469,7 @@ export const projectRoutes: FastifyPluginAsync = async (
             color: true,
           },
         },
+        attachment: { select: { id: true, fileName: true, fileUrl: true, fileType: true, fileSize: true } },
       },
     });
 

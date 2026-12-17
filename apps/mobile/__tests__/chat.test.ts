@@ -7,11 +7,12 @@ import {
   isImage,
   messageChangeLabel,
   messagePermissions,
+  previewKind,
   senderAvatarUrl,
   showHeader,
   typingLabel,
 } from '../src/features/chat/utils';
-import { channelLabel, dmAvatarUrl, parseInviteCode, pendingDMUserId, splitChannels } from '../src/features/workspaces/utils';
+import { channelLabel, dmAvatarUrl, pendingDMUserId, splitChannels } from '../src/features/workspaces/utils';
 
 const msg = (over: Partial<Message>) =>
   ({ id: 'm1', channelId: 'c1', userId: 'u1', parentMessageId: null, createdAt: '2026-10-26T10:00:00Z', ...over }) as Message;
@@ -46,11 +47,6 @@ test('avatars: photo for real senders and 1:1 DM peers, never for anonymous post
   const peer = { userId: 'u2', user } as any;
   expect(dmAvatarUrl(chan({ type: 'DIRECT', members: [member('me', 'Me'), peer] }), 'me')).toBe('/api/files/download/a.png');
   expect(dmAvatarUrl(chan({ type: 'GROUP_DIRECT', members: [peer] }), 'me')).toBeNull();
-});
-
-test('parseInviteCode accepts links and bare codes', () => {
-  expect(parseInviteCode(' https://orbit.example.com/join/abc-123?x=1 ')).toBe('abc-123');
-  expect(parseInviteCode('abc-123')).toBe('abc-123');
 });
 
 test('showHeader groups same sender within 5 minutes', () => {
@@ -161,5 +157,27 @@ describe('deletedLabel', () => {
 
   test('names the admin who deleted it', () => {
     expect(deletedLabel({ deletedByName: 'Maria' })).toBe('This message was deleted by Maria.');
+  });
+});
+
+describe('previewKind', () => {
+  test.each([
+    ['image/png', 'a.png', 'image'],
+    ['image/svg+xml', 'logo.svg', 'text'],
+    ['video/mp4', 'clip.mp4', 'video'],
+    ['audio/mpeg', 'song.mp3', 'audio'],
+    ['application/pdf', 'doc.pdf', 'pdf'],
+    ['application/octet-stream', 'scan.PDF', 'pdf'],
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'cv.docx', 'document'],
+    ['application/vnd.ms-excel', 'q3.xls', 'document'],
+    ['application/octet-stream', 'deck.pptx', 'document'],
+    ['text/plain', 'notes.txt', 'text'],
+    ['text/csv', 'data.csv', 'text'],
+    ['application/json', 'data.json', 'text'],
+    ['application/octet-stream', 'main.py', 'text'],
+    ['application/zip', 'files.zip', 'other'],
+    ['application/octet-stream', 'noext', 'other'],
+  ])('%s %s → %s', (type, name, kind) => {
+    expect(previewKind(type, name)).toBe(kind);
   });
 });

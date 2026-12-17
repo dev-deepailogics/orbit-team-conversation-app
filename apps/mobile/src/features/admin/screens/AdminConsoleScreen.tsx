@@ -10,6 +10,7 @@ import { FlashList } from '@shopify/flash-list';
 import { ChevronRight, Plus, Search, Trash2 } from '@/components/icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/Avatar';
+import { TabButton } from '@/components/TabButton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
@@ -313,37 +314,6 @@ function StatsRow({ stats }: { stats: AdminStats }) {
         </View>
       ))}
     </ScrollView>
-  );
-}
-
-function TabButton({
-  label,
-  active,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      className={cn(
-        'min-h-[44px] flex-1 items-center justify-center border-b-2',
-        active ? 'border-foreground' : 'border-transparent',
-      )}
-      accessibilityRole="tab"
-      accessibilityState={{ selected: active }}
-    >
-      <Text
-        className={cn(
-          'font-bold',
-          active ? 'text-foreground' : 'text-muted-foreground',
-        )}
-      >
-        {label}
-      </Text>
-    </Pressable>
   );
 }
 

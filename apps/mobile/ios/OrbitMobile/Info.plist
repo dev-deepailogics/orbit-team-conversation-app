@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>OrbitMobile</string>
+	<string>Orbit</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -37,6 +37,8 @@
 	<string>Orbit uses your camera when you turn on video in a call.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Orbit uses your microphone so others can hear you in calls.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Orbit saves photos and videos you download to your library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Orbit lets you attach photos and videos to messages.</string>
 	<key>RCTNewArchEnabled</key>

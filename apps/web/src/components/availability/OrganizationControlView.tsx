@@ -8,6 +8,11 @@ import {
   UserAvailabilityRecord,
   Workspace,
   UserProfile,
+  WorkspaceRole,
+  ASSIGNABLE_WORKSPACE_ROLES,
+  WORKSPACE_ROLE_LABELS,
+  WORKSPACE_ROLE_DESCRIPTIONS,
+  hasWorkspacePermission,
 } from "@orbit/types";
 import {
   Building2,
@@ -40,6 +45,7 @@ import {
   FolderKanban,
   HardDrive,
   UploadCloud,
+  ClipboardList,
 } from "@/components/ui/icons";
 import { withBreakEmoji } from "./breakStatus";
 
@@ -79,9 +85,12 @@ interface TeamMemberAvailability {
 
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 import { UserAvailabilityView } from "./UserAvailabilityView";
+import { ReportsView } from "./ReportsView";
 import { EmployeeStatusView } from "./EmployeeStatusView";
 import { ProjectPortfolioView } from "../project/ProjectPortfolioView";
+import { NoMatches, matchesSearch } from "../ui/DropdownSearch";
 import { MediaManagementView } from "../media/MediaManagementView";
+import { tint } from "../settings/ui";
 
 export const OrganizationControlView: React.FC<
   OrganizationControlViewProps
@@ -107,10 +116,11 @@ export const OrganizationControlView: React.FC<
   const [showProjectsPage, setShowProjectsPage] = useState<boolean>(false);
   const [showMediaManagementPage, setShowMediaManagementPage] =
     useState<boolean>(false);
+  const [showReportsPage, setShowReportsPage] = useState<boolean>(false);
   const [targetUserIdForAvailability, setTargetUserIdForAvailability] =
     useState<string>("");
 
-  // Synchronize subview with URL query parameter
+  // Synchronize subview with URL query parameter: each sub-page is its own history entry, so Back returns to the overview
   const updateUrlParam = (subview?: string) => {
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -120,8 +130,13 @@ export const OrganizationControlView: React.FC<
       } else {
         url.searchParams.delete("subview");
       }
-      window.history.replaceState(null, "", url.toString());
+      if (url.toString() !== window.location.href) window.history.pushState(null, "", url.toString());
     }
+  };
+
+  const openReports = () => {
+    setShowReportsPage(true);
+    updateUrlParam("reports");
   };
 
   const syncFromUrl = () => {
@@ -131,6 +146,7 @@ export const OrganizationControlView: React.FC<
       setShowUserAvailabilityPage(subview === "availability");
       setShowEmployeeStatusPage(subview === "employee-status");
       setShowProjectsPage(subview === "projects");
+      setShowReportsPage(subview === "reports");
       setShowMediaManagementPage(subview === "media");
     }
   };
@@ -180,6 +196,21 @@ export const OrganizationControlView: React.FC<
   // Team tracking state
   const [teamMembers, setTeamMembers] = useState<TeamMemberAvailability[]>([]);
   const [isLoadingTeam, setIsLoadingTeam] = useState<boolean>(false);
+  // Role-based access, decided by the server in /availability/team
+  const [canViewTeam, setCanViewTeam] = useState<boolean>(false);
+  const [myRole, setMyRole] = useState<WorkspaceRole | null>(null);
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const [roleSearch, setRoleSearch] = useState("");
+  const [savingRoleFor, setSavingRoleFor] = useState<string | null>(null);
+  const canManageMembers = hasWorkspacePermission(
+    myRole,
+    "manageMembers",
+    currentUser?.systemRole,
+  );
+  // Employees only see their own row; viewers (Owner/Admin/Manager/HR) see everyone.
+  const visibleTeam = canViewTeam
+    ? teamMembers
+    : teamMembers.filter((m) => m.user.id === currentUser?.id);
 
   const actionLockTimer = useRef<NodeJS.Timeout | null>(null);
 
@@ -214,12 +245,15 @@ export const OrganizationControlView: React.FC<
       setIsLoadingTeam(true);
       const res = await api.get(`/api/availability/team/${workspace.id}`);
       setTeamMembers(res.data.team || []);
+      setCanViewTeam(!!res.data.permissions?.viewTeamAvailability);
+      setMyRole(res.data.myRole ?? null);
     } catch (err) {
       console.error("Failed to load team availability:", err);
     } finally {
       setIsLoadingTeam(false);
     }
   };
+
 
   useEffect(() => {
     loadAvailability();
@@ -252,6 +286,24 @@ export const OrganizationControlView: React.FC<
       }
     };
   }, [workspace?.id, currentUser?.id]);
+
+  const changeMemberRole = async (userId: string, role: WorkspaceRole) => {
+    setRoleError(null);
+    setSavingRoleFor(userId);
+    try {
+      await api.patch(
+        `/api/workspaces/${workspace.id}/members/${userId}/role`,
+        { role },
+      );
+      setTeamMembers((prev) =>
+        prev.map((m) => (m.user.id === userId ? { ...m, role } : m)),
+      );
+    } catch (err: any) {
+      setRoleError(err.response?.data?.error || "Failed to change role");
+    } finally {
+      setSavingRoleFor(null);
+    }
+  };
 
   // Live stopwatch calculation
   useEffect(() => {
@@ -382,16 +434,27 @@ export const OrganizationControlView: React.FC<
     (m) => m.availability?.isOnBreak,
   ).length;
 
+  if (showReportsPage) {
+    return (
+      <ReportsView
+        workspace={workspace}
+        members={members}
+        onBack={() => {
+          setShowReportsPage(false);
+          updateUrlParam();
+        }}
+      />
+    );
+  }
+
   if (showMediaManagementPage) {
     return (
       <MediaManagementView
         workspace={workspace}
-        currentUser={currentUser}
         onBackToOrganizationControl={() => {
           setShowMediaManagementPage(false);
           updateUrlParam();
         }}
-        onOpenProjectBoard={onOpenProjectBoard}
       />
     );
   }
@@ -683,7 +746,7 @@ export const OrganizationControlView: React.FC<
                         Roles & Permissions
                       </h3>
                       <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/30 inline-block mt-0.5">
-                        4 Custom Roles
+                        {ASSIGNABLE_WORKSPACE_ROLES.length + 1} Roles
                       </span>
                     </div>
                   </div>
@@ -742,13 +805,14 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Provision staff accounts, dispatch magic invite links, monitor
+                  Provision staff accounts, add members, monitor
                   presence, and manage seat licenses.
                 </p>
               </div>
             </div>
 
-            {/* 4. Employee Status Dashboard */}
+            {/* 4. Employee Status Dashboard (Owner/Admin/Manager/HR only) */}
+            {canViewTeam && (
             <div
               onClick={() => {
                 setShowEmployeeStatusPage(true);
@@ -789,6 +853,7 @@ export const OrganizationControlView: React.FC<
                 </p>
               </div>
             </div>
+            )}
 
             {/* 5. View Projects Portfolio */}
             <div
@@ -832,13 +897,13 @@ export const OrganizationControlView: React.FC<
               </div>
             </div>
 
-            {/* 6. Media Management (Google Drive) */}
+            {/* 6. Media Management: which storage each channel's files go to (server, Google Drive, MEGA S4) */}
             <div
               onClick={() => {
                 setShowMediaManagementPage(true);
                 updateUrlParam("media");
               }}
-              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:border-blue-500/80 hover:shadow-md"
+              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:shadow-md hover:border-[var(--theme-primary)]"
               style={{
                 backgroundColor: "var(--theme-bg-surface)",
                 borderColor: "var(--theme-border)",
@@ -847,15 +912,29 @@ export const OrganizationControlView: React.FC<
               <div>
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/15 border border-blue-400/30 flex items-center justify-center text-blue-700 dark:text-blue-400">
+                    <div
+                      className="w-10 h-10 rounded-xl border flex items-center justify-center"
+                      style={{
+                        backgroundColor: tint("var(--theme-primary)"),
+                        borderColor: tint("var(--theme-primary)", 30),
+                        color: "var(--theme-primary)",
+                      }}
+                    >
                       <HardDrive size={19} />
                     </div>
                     <div>
                       <h3 className="text-sm font-bold text-[var(--theme-text)]">
                         Media Management
                       </h3>
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 inline-block mt-0.5">
-                        Google Drive Sync
+                      <span
+                        className="text-[11px] font-medium px-2 py-0.5 rounded-full border inline-block mt-0.5"
+                        style={{
+                          backgroundColor: tint("var(--theme-primary)"),
+                          borderColor: tint("var(--theme-primary)", 30),
+                          color: "var(--theme-primary)",
+                        }}
+                      >
+                        Server · Drive · MEGA
                       </span>
                     </div>
                   </div>
@@ -868,11 +947,52 @@ export const OrganizationControlView: React.FC<
                   className="text-xs leading-relaxed"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Manage project media folders, upload large assets via 16MB
-                  direct chunked streams, and share viewer links.
+                  Choose where each channel&apos;s files are stored: this
+                  server, Google Drive or MEGA S4.
                 </p>
               </div>
             </div>
+
+            {/* 7. Reports (guests have none) */}
+            {myRole !== "GUEST" && (
+            <div
+              onClick={openReports}
+              className="p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm hover:border-teal-500/80 hover:shadow-md"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-400/30 flex items-center justify-center text-teal-700 dark:text-teal-400">
+                      <ClipboardList size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--theme-text)]">
+                        Reports
+                      </h3>
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-500/30 inline-block mt-0.5">
+                        {canViewTeam ? "Attendance, projects & more" : "Your attendance"}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={17}
+                    className="text-[var(--theme-text-muted)] group-hover:translate-x-0.5 transition"
+                  />
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  Attendance sheets and summaries, breaks, project progress and
+                  the audit log for any date range. View here or download CSV.
+                </p>
+              </div>
+            </div>
+            )}
           </div>
         </div>
 
@@ -1028,26 +1148,49 @@ export const OrganizationControlView: React.FC<
                     className="text-xs mt-0.5"
                     style={{ color: "var(--theme-text-muted)" }}
                   >
-                    Real-time status of all employees in {workspace.name}. (
-                    {onlineCount} Working, {onBreakCount} on Break)
+                    {canViewTeam ? (
+                      <>
+                        Real-time status of all employees in {workspace.name}. (
+                        {onlineCount} Working, {onBreakCount} on Break)
+                      </>
+                    ) : (
+                      <>Your own shift status in {workspace.name}.</>
+                    )}
                   </p>
                 </div>
 
-                <button
-                  onClick={loadTeamAvailability}
-                  className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85 self-start sm:self-auto"
-                  style={{
-                    backgroundColor: "var(--theme-bg-app)",
-                    borderColor: "var(--theme-border)",
-                    color: "var(--theme-text-primary)",
-                  }}
-                >
-                  <RefreshCw
-                    size={13}
-                    className={isLoadingTeam ? "animate-spin" : ""}
-                  />
-                  <span>Refresh Team Status</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  {canViewTeam && (
+                    <button
+                      onClick={openReports}
+                      title="Attendance sheet, summary and breaks for any dates"
+                      className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85"
+                      style={{
+                        backgroundColor: "var(--theme-bg-app)",
+                        borderColor: "var(--theme-border)",
+                        color: "var(--theme-text-primary)",
+                      }}
+                    >
+                      <ClipboardList size={13} />
+                      <span>Attendance reports</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={loadTeamAvailability}
+                    className="px-3.5 py-1.5 rounded-xl border text-xs flex items-center gap-1.5 transition hover:opacity-85"
+                    style={{
+                      backgroundColor: "var(--theme-bg-app)",
+                      borderColor: "var(--theme-border)",
+                      color: "var(--theme-text-primary)",
+                    }}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={isLoadingTeam ? "animate-spin" : ""}
+                    />
+                    <span>Refresh Team Status</span>
+                  </button>
+                </div>
               </div>
 
               <div
@@ -1083,7 +1226,7 @@ export const OrganizationControlView: React.FC<
                       className="divide-y"
                       style={{ borderColor: "var(--theme-border)" }}
                     >
-                      {teamMembers.map((item) => {
+                      {visibleTeam.map((item) => {
                         const avail = item.availability;
                         const isOnlineWorking =
                           avail?.isAvailable && !avail?.isOnBreak;
@@ -1117,7 +1260,7 @@ export const OrganizationControlView: React.FC<
                             </td>
                             <td className="py-3 px-4">
                               <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[var(--theme-bg-surface-hover)] text-[var(--theme-text)]">
-                                {item.role}
+                                {WORKSPACE_ROLE_LABELS[item.role as WorkspaceRole] ?? item.role}
                               </span>
                             </td>
                             <td className="py-3 px-4">
@@ -1179,48 +1322,138 @@ export const OrganizationControlView: React.FC<
               className="text-xs mb-4"
               style={{ color: "var(--theme-text-muted)" }}
             >
-              Configure administrative boundaries for Super Admins, Workspace
-              Admins, Managers, and Employees.
+              What each role can do in {workspace.name}. Your role:{" "}
+              <span className="font-semibold">
+                {myRole ? WORKSPACE_ROLE_LABELS[myRole] : "—"}
+              </span>
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {[
-                {
-                  name: "SUPER_ADMIN",
-                  desc: "Full root access to system consoles, workspaces, and user directories",
-                },
-                {
-                  name: "WORKSPACE_ADMIN",
-                  desc: "Can manage channels, bots, organization controls, and members",
-                },
-                {
-                  name: "MANAGER",
-                  desc: "Can supervise team attendance, create project boards, and assign tickets",
-                },
-                {
-                  name: "EMPLOYEE",
-                  desc: "Can chat, join calls, take breaks, and manage personal shift availability",
-                },
-              ].map((r) => (
-                <div
-                  key={r.name}
-                  className="p-4 rounded-xl border flex flex-col justify-between"
-                  style={{
-                    backgroundColor: "var(--theme-bg-app)",
-                    borderColor: "var(--theme-border)",
-                  }}
-                >
-                  <span className="font-bold text-xs text-blue-700 dark:text-blue-400 mb-1">
-                    {r.name}
-                  </span>
-                  <p
-                    className="text-[11px] leading-relaxed"
-                    style={{ color: "var(--theme-text-muted)" }}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {(["OWNER", ...ASSIGNABLE_WORKSPACE_ROLES] as WorkspaceRole[]).map(
+                (r) => (
+                  <div
+                    key={r}
+                    className="p-4 rounded-xl border flex flex-col justify-between"
+                    style={{
+                      backgroundColor: "var(--theme-bg-app)",
+                      borderColor:
+                        r === myRole ? "#0091FF" : "var(--theme-border)",
+                    }}
                   >
-                    {r.desc}
-                  </p>
-                </div>
-              ))}
+                    <span className="font-bold text-xs text-blue-700 dark:text-blue-400 mb-1">
+                      {WORKSPACE_ROLE_LABELS[r]}
+                    </span>
+                    <p
+                      className="text-[11px] leading-relaxed"
+                      style={{ color: "var(--theme-text-muted)" }}
+                    >
+                      {WORKSPACE_ROLE_DESCRIPTIONS[r]}
+                    </p>
+                  </div>
+                ),
+              )}
             </div>
+
+            {canManageMembers && (
+              <div className="mt-6">
+                <h5 className="text-sm font-bold text-[var(--theme-text)] mb-1">
+                  Member roles
+                </h5>
+                <p
+                  className="text-xs mb-3"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  Change what each member can access. The owner&apos;s role and
+                  your own role can&apos;t be changed here.
+                </p>
+                {roleError && (
+                  <p className="text-xs font-semibold text-red-600 mb-2">
+                    {roleError}
+                  </p>
+                )}
+                <div
+                  className="h-9 mb-2 px-3 rounded-xl flex items-center gap-2 border"
+                  style={{ borderColor: "var(--theme-border)", backgroundColor: "var(--theme-bg-app)" }}
+                >
+                  <Search size={14} style={{ color: "var(--theme-text-muted)" }} />
+                  <input
+                    value={roleSearch}
+                    onChange={(e) => setRoleSearch(e.target.value)}
+                    placeholder="Search members by name or username…"
+                    aria-label="Search members"
+                    className="flex-1 min-w-0 bg-transparent outline-none text-xs placeholder:text-[var(--theme-text-muted)]"
+                    style={{ color: "var(--theme-text)" }}
+                  />
+                </div>
+                <div
+                  className="border rounded-xl divide-y"
+                  style={{ borderColor: "var(--theme-border)" }}
+                >
+                  {teamMembers.every(
+                    (m) => !matchesSearch(`${m.user.displayName} ${m.user.username}`, roleSearch),
+                  ) && <NoMatches />}
+                  {teamMembers
+                    .filter((m) => matchesSearch(`${m.user.displayName} ${m.user.username}`, roleSearch))
+                    .map((m) => {
+                    const locked =
+                      m.role === "OWNER" ||
+                      m.user.id === workspace.ownerId ||
+                      (m.user.id === currentUser?.id &&
+                        currentUser?.systemRole !== "SUPER_ADMIN");
+                    return (
+                      <div
+                        key={m.user.id}
+                        className="flex items-center justify-between gap-3 px-4 py-2.5"
+                        style={{ borderColor: "var(--theme-border)" }}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate">
+                            {m.user.displayName}
+                          </p>
+                          <p
+                            className="text-[11px] truncate"
+                            style={{ color: "var(--theme-text-muted)" }}
+                          >
+                            @{m.user.username}
+                          </p>
+                        </div>
+                        {locked ? (
+                          <span
+                            className="text-xs font-semibold"
+                            style={{ color: "var(--theme-text-muted)" }}
+                          >
+                            {WORKSPACE_ROLE_LABELS[m.role as WorkspaceRole] ??
+                              m.role}
+                          </span>
+                        ) : (
+                          <select
+                            value={m.role}
+                            disabled={savingRoleFor === m.user.id}
+                            onChange={(e) =>
+                              changeMemberRole(
+                                m.user.id,
+                                e.target.value as WorkspaceRole,
+                              )
+                            }
+                            className="text-xs rounded-lg border px-2 py-1.5 outline-none"
+                            style={{
+                              backgroundColor: "var(--theme-bg-app)",
+                              borderColor: "var(--theme-border)",
+                              color: "var(--theme-text)",
+                            }}
+                          >
+                            {ASSIGNABLE_WORKSPACE_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {WORKSPACE_ROLE_LABELS[r]}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

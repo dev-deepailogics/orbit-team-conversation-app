@@ -152,7 +152,6 @@ export const TicketFields: React.FC<{
             initialValue={initialDescription || ''}
             placeholder="Add more detail, steps or links"
             minHeight="82px"
-            showToolbar={false}
           />
         </div>
       </Field>
@@ -169,6 +168,8 @@ export const TicketFields: React.FC<{
         </Field>
         <Field label="Assignee">
           <SelectField
+            searchable
+            searchPlaceholder="Search people…"
             value={draft.assigneeId ?? ''}
             options={assigneeOptions}
             onChange={(v) => onChange({ assigneeId: v || null })}

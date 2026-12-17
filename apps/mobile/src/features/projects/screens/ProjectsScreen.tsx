@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { useWorkspaceStore } from '@/features/workspaces/store';
 import { useTheme } from '@/lib/theme';
-import type { TabScreenProps } from '@/navigation/types';
+import type { ProjectsStackScreenProps } from '@/navigation/types';
 import { Chip } from '../components/Chip';
 import { ProjectFormSheet } from '../components/ProjectFormSheet';
 import { ProjectRow } from '../components/ProjectRow';
@@ -16,7 +16,7 @@ import { useProjectStore } from '../store';
 import type { StatusFilter } from '../types';
 import { STATUS_FILTERS } from '../utils';
 
-export function ProjectsScreen({ navigation }: TabScreenProps<'Projects'>) {
+export function ProjectsScreen({ navigation }: ProjectsStackScreenProps<'ProjectList'>) {
   const { colors } = useTheme();
   const workspaceId = useWorkspaceStore(s => s.current?.id);
   const projects = useProjectStore(s => s.projects);

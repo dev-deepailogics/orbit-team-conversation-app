@@ -1,0 +1,319 @@
+# Orbit CI — code quality, tests and security gates on every change.
+#
+# Jobs (use these names as required status checks in branch protection):
+#   build         type-check and build every workspace (code quality)
+#   test          server test suite against a real PostgreSQL
+#   sast          Semgrep static analysis (fails on ERROR-severity findings)
+#   secrets       Gitleaks over the full git history
+#   dependencies  Trivy dependency / Dockerfile / secret scan (fails on High+Critical), npm audit report
+#   images        build both production images, Trivy image scan (fails on fixable High+Critical), SBOM
+#   deploy        triggers the staging/production deployment only after every job above passed (push to main)
+#
+# Scanners run as pinned container images (same versions as the security reports), not third-party actions.
+# Accepted findings live in .trivyignore.yaml, .gitleaks.toml / .gitleaksignore and .semgrepignore — see
+# security/CI-CD.md.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Explicit bash = `bash -eo pipefail`: a failing scanner piped into `tee` still fails the step.
+    shell: bash
+
+env:
+  NODE_VERSION: "22.22"
+  NEXT_TELEMETRY_DISABLED: "1"
+  SEMGREP_IMAGE: semgrep/semgrep:1.187.0
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1
+  TRIVY_IMAGE: aquasec/trivy:0.76.2
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Shared packages first: the server and web app import their compiled output.
+      - name: Build shared packages
+        run: |
+          npm run db:generate
+          npm run build --workspace=@orbit/types
+          npm run build --workspace=@orbit/db
+
+      - name: Type-check and build server
+        run: npm run build --workspace=@orbit/server
+
+      - name: Type-check and build web app
+        run: npm run build --workspace=@orbit/web
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.16-alpine3.24
+        env:
+          # Throwaway database for this job only.
+          POSTGRES_USER: orbit_ci
+          POSTGRES_PASSWORD: orbit_ci
+          POSTGRES_DB: orbit_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U orbit_ci -d orbit_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://orbit_ci:orbit_ci@localhost:5432/orbit_ci?schema=public
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages
+        run: |
+          npm run db:generate
+          npm run build --workspace=@orbit/types
+          npm run build --workspace=@orbit/db
+
+      - name: Create database schema
+        run: npm run push --workspace=@orbit/db
+
+      - name: Run server tests
+        run: npm test --workspace=@orbit/server
+
+  sast:
+    name: sast
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Semgrep scan
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --metrics=off --timeout 120 \
+              --config p/owasp-top-ten --config p/typescript --config p/javascript --config p/react \
+              --config p/nodejs --config p/secrets --config p/dockerfile \
+              --json --output semgrep.json --sarif-output semgrep.sarif
+
+      - name: Summarise and gate on blocking findings
+        run: |
+          python3 - <<'PY'
+          import collections, json, os, sys
+          # Semgrep uses legacy (ERROR/WARNING/INFO) and newer (CRITICAL/HIGH/MEDIUM/LOW) severity names.
+          BLOCKING = {"ERROR", "CRITICAL", "HIGH"}
+          results = json.load(open("semgrep.json"))["results"]
+          counts = collections.Counter(r["extra"]["severity"] for r in results)
+          blocking = [r for r in results if r["extra"]["severity"] in BLOCKING]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+              s.write("### Semgrep\n\n| Severity | Findings |\n|---|---|\n")
+              for sev, n in counts.most_common():
+                  s.write(f"| {sev}{' (blocking)' if sev in BLOCKING else ''} | {n} |\n")
+              for r in blocking:
+                  s.write(f"\n- **{r['check_id']}** — `{r['path']}:{r['start']['line']}`")
+          for r in blocking:
+              print(f"::error file={r['path']},line={r['start']['line']}::{r['check_id']}: {r['extra']['message'][:200]}")
+          sys.exit(1 if blocking else 0)
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: semgrep-report
+          path: semgrep.*
+          retention-days: 90
+
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # full history: a secret removed later is still in git
+
+      - name: Gitleaks (full history)
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" \
+            git /repo --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.gitleaksignore \
+              --redact --no-banner --report-format sarif --report-path /repo/gitleaks.sarif
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: gitleaks-report
+          path: gitleaks.sarif
+          retention-days: 90
+
+  dependencies:
+    name: dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Cache Trivy database
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+
+      - name: Trivy — dependencies, Dockerfiles, secrets (gate)
+        run: |
+          trivy() { docker run --rm -v "$PWD:/src" -v "$HOME/.cache/trivy:/root/.cache/trivy" -w /src "$TRIVY_IMAGE" "$@"; }
+          common=(fs . --scanners "vuln,misconfig,secret" --ignorefile .trivyignore.yaml
+                  --skip-dirs apps/mobile --skip-dirs '**/node_modules' --quiet)
+          trivy "${common[@]}" --format json --output trivy-fs.json
+          trivy "${common[@]}" --severity HIGH,CRITICAL --exit-code 1 --format table | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: npm audit (report only; accepted items are tracked in .trivyignore.yaml)
+        if: always()
+        run: |
+          npm audit --omit=dev --json > npm-audit.json || true
+          node -e 'const m=require("./npm-audit.json").metadata.vulnerabilities; console.log("npm audit:", JSON.stringify(m))' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: dependency-reports
+          path: |
+            trivy-fs.json
+            npm-audit.json
+          retention-days: 90
+
+  images:
+    name: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build server image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          tags: orbit-server:ci
+          load: true
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,scope=server,mode=max
+
+      - name: Build web image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          tags: orbit-web:ci
+          load: true
+          build-args: |
+            NEXT_PUBLIC_SERVER_URL=https://ci.orbit.invalid
+            NEXT_PUBLIC_LIVEKIT_URL=wss://ci.orbit.invalid/livekit
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Cache Trivy database
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+
+      - name: Scan Orbit images (gate) and write SBOMs
+        run: |
+          trivy() { docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/src" \
+                      -v "$HOME/.cache/trivy:/root/.cache/trivy" -w /src "$TRIVY_IMAGE" "$@"; }
+          status=0
+          for image in orbit-server:ci orbit-web:ci; do
+            name="${image%%:*}"
+            trivy image "$image" --scanners vuln,secret --ignorefile .trivyignore.yaml --quiet \
+              --format json --output "trivy-$name.json"
+            trivy image "$image" --format cyclonedx --output "sbom-$name.cdx.json" --quiet
+            echo "### $image" >> "$GITHUB_STEP_SUMMARY"
+            trivy image "$image" --scanners vuln,secret --ignorefile .trivyignore.yaml --quiet \
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --format table \
+              | tee -a "$GITHUB_STEP_SUMMARY" || status=1
+          done
+          exit $status
+
+      - name: Scan third-party production images (report only — fixes come from upstream)
+        if: always()
+        run: |
+          trivy() { docker run --rm -v "$PWD:/src" -v "$HOME/.cache/trivy:/root/.cache/trivy" -w /src "$TRIVY_IMAGE" "$@"; }
+          grep -E '^\s+image:' docker-compose.prod.yml | awk '{print $2}' | sort -u | while read -r image; do
+            safe=$(echo "$image" | tr '/:' '__')
+            trivy image "$image" --image-src remote --scanners vuln --quiet --format json --output "trivy-third-party-$safe.json"
+            trivy image "$image" --image-src remote --scanners vuln --quiet --severity HIGH,CRITICAL --format table \
+              --output "third-party-$safe.txt"
+            { echo "### $image (report only)"; echo '```'; head -n 40 "third-party-$safe.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: image-reports
+          path: |
+            trivy-*.json
+            sbom-*.cdx.json
+          retention-days: 90
+
+  deploy:
+    name: deploy
+    # Deployment happens only from main and only when every quality and security job passed.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, test, sast, secrets, dependencies, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Trigger Coolify deployment
+        env:
+          COOLIFY_DEPLOY_WEBHOOK: ${{ secrets.COOLIFY_DEPLOY_WEBHOOK }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+        run: |
+          if [ -z "$COOLIFY_DEPLOY_WEBHOOK" ]; then
+            echo "::notice::COOLIFY_DEPLOY_WEBHOOK is not set — skipping. See security/CI-CD.md (Deployment gate)."
+            exit 0
+          fi
+          curl --fail --silent --show-error -X GET "$COOLIFY_DEPLOY_WEBHOOK" \
+            -H "Authorization: Bearer $COOLIFY_API_TOKEN"
+          echo "Deployment triggered after all checks passed." >> "$GITHUB_STEP_SUMMARY"

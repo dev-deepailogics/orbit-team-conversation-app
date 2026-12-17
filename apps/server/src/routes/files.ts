@@ -1,10 +1,14 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { prisma } from '@orbit/db';
-import { SOCKET_EVENTS } from '@orbit/types';
+import { SOCKET_EVENTS, UPLOAD_LIMITS, uploadRejectionReason } from '@orbit/types';
 import path from 'path';
-import fs from 'fs';
-import { storageDriver, classifyFileType, formatBytes } from '../services/storage.js';
+import { storageDriver, classifyFileType, formatBytes, StorageUnavailableError } from '../services/storage.js';
+import { deleteUnusedFiles } from '../services/storedFiles.js';
 import { verifyChannelAccess } from '../utils/security.js';
+import { audit } from '../services/audit.js';
+import { canReadAttachment, canReadUntrackedFile, isSharedRecordingKey, resolveRequesterId } from '../services/fileAccess.js';
+import { uploadProgressReporter } from '../services/uploadProgress.js';
+import { setStoredFileHeaders, wantsDownload } from '../services/fileResponse.js';
 
 export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   // 1. Upload File with rich metadata
@@ -14,6 +18,13 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     const data = await request.file();
     if (!data) {
       return reply.status(400).send({ error: 'No file provided in multipart request' });
+    }
+
+    // Program files are refused before anything is written (the stream is drained so the request can finish).
+    const blockedReason = uploadRejectionReason(data.filename || '', 0);
+    if (blockedReason) {
+      data.file.resume();
+      return reply.status(415).send({ error: blockedReason });
     }
 
     // Read fields if sent along with multipart or query
@@ -75,6 +86,22 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(403).send({ error: 'You are not a member of this workspace' });
     }
 
+    // A channel named for the upload must belong to this workspace and be one the caller can use.
+    if (channelId) {
+      const channelAccess = await verifyChannelAccess(userId, channelId, reply);
+      if (!channelAccess) return;
+      if (channelAccess.channel.workspaceId !== workspaceId) {
+        return reply.status(403).send({ error: 'That channel is not in this workspace' });
+      }
+    }
+    // Uploading straight onto an existing message: the message must be in that channel.
+    if (messageId) {
+      const target = await prisma.message.findUnique({ where: { id: messageId }, select: { channelId: true } });
+      if (!channelId || !target || target.channelId !== channelId) {
+        return reply.status(403).send({ error: 'That message is not in this channel' });
+      }
+    }
+
     try {
       const originalFileName = data.filename || 'attachment';
       const mimeType = data.mimetype || 'application/octet-stream';
@@ -85,7 +112,16 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         mimeType,
         workspaceId,
         channelId: channelId || undefined,
+        onProgress: uploadProgressReporter(fastify, userId, (request.query as any)?.progressId, Number(request.headers['content-length']) || 0),
       });
+
+      // Over the size limit, multipart cuts the stream short instead of failing: never keep a cut-off file.
+      if (data.file.truncated) {
+        await storageDriver.deleteFile(uploadResult.fileKey);
+        return reply.status(413).send({
+          error: `File is too large (max ${UPLOAD_LIMITS.maxBytes / (1024 * 1024)} MB)`,
+        });
+      }
 
       // If a messageId is explicitly provided, insert Attachment record immediately;
       // otherwise, if the user is just staging/attaching the file in the composer,
@@ -115,10 +151,25 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
             },
           },
         });
+        audit(request, { action: 'file.upload', actorId: userId, workspaceId, targetType: 'file', targetId: attachment.id, metadata: { fileName: originalFileName, fileType: mimeType, fileSize: uploadResult.fileSize, channelId: channelId || null } });
         return reply.status(201).send(attachment);
       }
 
-      // Staged file payload before message send (NOT saved in DB yet)
+      // Staged upload (the composer attaches it when the message is sent). It is recorded now, owned by the uploader,
+      // so that only the uploader can attach it and access to it can be checked from the first moment.
+      await prisma.attachment.create({
+        data: {
+          workspaceId,
+          channelId: channelId || undefined,
+          uploaderId: userId,
+          fileName: originalFileName,
+          fileKey: uploadResult.fileKey,
+          fileUrl: uploadResult.fileUrl,
+          fileType: mimeType,
+          fileSize: uploadResult.fileSize,
+          storageProvider: uploadResult.storageProvider,
+        },
+      });
       const uploader = await prisma.user.findUnique({
         where: { id: userId },
         select: {
@@ -129,6 +180,7 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         },
       });
 
+      audit(request, { action: 'file.upload', actorId: userId, workspaceId, targetType: 'file', metadata: { fileName: originalFileName, fileType: mimeType, fileSize: uploadResult.fileSize, channelId: channelId || null, staged: true } });
       return reply.status(200).send({
         workspaceId,
         channelId: channelId || undefined,
@@ -142,6 +194,9 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         uploader,
       });
     } catch (err) {
+      if (err instanceof StorageUnavailableError) {
+        return reply.status(503).send({ error: err.message, code: err.code });
+      }
       fastify.log.error(err, 'Failed to upload file');
       return reply.status(500).send({ error: 'Failed to process file upload' });
     }
@@ -154,36 +209,50 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(400).send({ error: 'File path key is required' });
     }
 
-    const downloadQuery = (request.query as any)?.download === '1' || (request.query as any)?.download === 'true';
-
-    // Locate Attachment in DB to retrieve original filename & MIME type
-    const attachment = await prisma.attachment.findFirst({
-      where: {
-        fileKey: rawKey,
-        isDeleted: false,
-      },
+    // The same stored file can have several records (e.g. a forwarded copy in another channel): any one that grants
+    // access is enough. Records give the original filename and MIME type.
+    const records = await prisma.attachment.findMany({
+      where: { fileKey: rawKey, isDeleted: false },
+      orderBy: { createdAt: 'asc' },
     });
+    const attachment = records[0] ?? null;
+
+    let downloaderId: string | null = null;
+    if (!(await isSharedRecordingKey(rawKey))) {
+      const requesterId = await resolveRequesterId(fastify, request);
+      if (!requesterId) {
+        return reply.status(401).send({ error: 'Authentication required' });
+      }
+      const allowed = attachment
+        ? (await Promise.all(records.map((r) => canReadAttachment(requesterId, r)))).some(Boolean)
+        : await canReadUntrackedFile(requesterId, rawKey); // stored before uploads were recorded (see fileAccess.ts)
+      if (!allowed) {
+        audit(request, { action: 'file.download', outcome: 'failure', actorId: requesterId, workspaceId: attachment?.workspaceId, targetType: 'file', targetId: attachment?.id, metadata: { reason: 'no_access' } });
+        return reply.status(403).send({ error: 'You do not have access to this file' });
+      }
+      downloaderId = requesterId;
+    }
+
+    // One entry per download: skip the follow-up range requests a video player makes while seeking/buffering.
+    const firstRange = request.headers.range;
+    if (!firstRange || /^bytes=0-/.test(firstRange)) {
+      audit(request, { action: 'file.download', actorId: downloaderId, workspaceId: attachment?.workspaceId, targetType: 'file', targetId: attachment?.id, metadata: { fileName: attachment?.fileName ?? rawKey.split('/').pop(), fileSize: attachment?.fileSize, ...(downloaderId ? {} : { anonymous: true }) } });
+    }
 
     const fileData = await storageDriver.getFileStream(rawKey);
     if (!fileData) {
       return reply.status(404).send({ error: 'File not found on storage server' });
     }
 
-    const mimeType = attachment?.fileType || 'application/octet-stream';
-    const originalName = attachment?.fileName || fileData.fileName || 'file';
-
-    const dispositionType = downloadQuery ? 'attachment' : 'inline';
-    // Clean ASCII fallback for `filename="..."` (HTTP headers forbid non-ASCII characters such as Unicode narrow no-break space U+8239 from macOS screenshots)
-    const asciiSafeName = originalName.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
-    const encodedName = encodeURIComponent(originalName);
-
-    reply.header('Content-Type', mimeType);
+    // Only passive types (images, video, audio, PDF, plain text) preview inline; everything else downloads, sandboxed.
+    setStoredFileHeaders(reply, {
+      mimeType: attachment?.fileType,
+      fileName: attachment?.fileName || fileData.fileName,
+      forceDownload: wantsDownload(request.query),
+    });
     reply.header('Accept-Ranges', 'bytes');
-    reply.header(
-      'Content-Disposition',
-      `${dispositionType}; filename="${asciiSafeName}"; filename*=UTF-8''${encodedName}`
-    );
-    reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+    // Private: shared caches and CDNs must not serve a protected file to someone who never authenticated.
+    reply.header('Cache-Control', 'private, max-age=31536000, immutable');
 
     // Handle HTTP Range requests (crucial for video playback like MP4, WebM, MOV in browsers)
     const rangeHeader = request.headers.range;
@@ -223,42 +292,72 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     return reply.send(fileData.stream);
   });
 
-  // Legacy route support for /api/files/:filename
+  // Legacy route support for /api/files/:filename. Same rules as the main download route: only recorded files, only
+  // for people allowed to see them. (Loose files on disk with no database record are no longer served.)
   fastify.get('/:filename', async (request, reply) => {
     const { filename } = request.params as { filename: string };
-    const uploadDir = process.env.UPLOAD_DIR || path.resolve(process.cwd(), 'uploads');
     const safeFilename = path.basename(filename);
-    const directPath = path.resolve(uploadDir, safeFilename);
 
-    if (!directPath.startsWith(uploadDir)) {
-      return reply.status(403).send({ error: 'Access denied' });
-    }
-
-    if (fs.existsSync(directPath)) {
-      const stream = fs.createReadStream(directPath);
-      return reply.send(stream);
-    }
-
-    // Try finding by fileKey ending with safeFilename
-    const attachment = await prisma.attachment.findFirst({
+    const records = await prisma.attachment.findMany({
       where: {
-        fileKey: { endsWith: safeFilename },
+        fileKey: { endsWith: '/' + safeFilename },
         isDeleted: false,
       },
+      orderBy: { createdAt: 'asc' },
     });
+    const attachment = records[0];
+    if (!attachment) {
+      return reply.status(404).send({ error: 'File not found' });
+    }
 
-    if (attachment) {
-      const fileData = await storageDriver.getFileStream(attachment.fileKey);
-      if (fileData) {
-        reply.header('Content-Type', attachment.fileType);
-        return reply.send(fileData.stream);
+    if (!(await isSharedRecordingKey(attachment.fileKey))) {
+      const requesterId = await resolveRequesterId(fastify, request);
+      if (!requesterId) {
+        return reply.status(401).send({ error: 'Authentication required' });
+      }
+      if (!(await Promise.all(records.map((r) => canReadAttachment(requesterId, r)))).some(Boolean)) {
+        return reply.status(403).send({ error: 'You do not have access to this file' });
       }
     }
 
-    return reply.status(404).send({ error: 'File not found' });
+    const fileData = await storageDriver.getFileStream(attachment.fileKey);
+    if (!fileData) {
+      return reply.status(404).send({ error: 'File not found' });
+    }
+    setStoredFileHeaders(reply, {
+      mimeType: attachment.fileType,
+      fileName: attachment.fileName || fileData.fileName,
+      forceDownload: wantsDownload(request.query),
+    });
+    reply.header('Cache-Control', 'private, max-age=31536000, immutable');
+    if (fileData.size) {
+      reply.header('Content-Length', fileData.size);
+    }
+    return reply.send(fileData.stream);
   });
 
   // 3. Delete File from server & database
+  // Discard an unsent composer upload (removed from the message before sending), so it doesn't sit in storage (MEGA or
+  // this server) until the staged-upload cleanup. Only the caller's own upload that is on no message yet can be
+  // discarded; the stored file goes too unless another live record (the same file already sent) still uses it.
+  fastify.delete('/staged', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const userId = (request.user as { id: string }).id;
+    const fileKey = String((request.query as any)?.fileKey || '');
+    if (!fileKey) return reply.status(400).send({ error: 'fileKey is required' });
+
+    const staged = await prisma.attachment.findFirst({
+      where: { fileKey, uploaderId: userId, messageId: null, isDeleted: false, channelId: { not: null }, recording: { is: null } },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, workspaceId: true, fileName: true },
+    });
+    if (!staged) return reply.status(404).send({ error: 'No unsent upload to discard' });
+
+    await prisma.attachment.delete({ where: { id: staged.id } });
+    const storageDeleted = (await deleteUnusedFiles([fileKey])) > 0;
+    audit(request, { action: 'file.discard_unsent', actorId: userId, workspaceId: staged.workspaceId, targetType: 'file', targetId: staged.id, metadata: { fileName: staged.fileName, storageDeleted } });
+    return reply.send({ success: true });
+  });
+
   fastify.delete('/:fileId', { preHandler: [fastify.authenticate] }, async (request, reply) => {
     const { fileId } = request.params as { fileId: string };
     const userId = (request.user as { id: string }).id;
@@ -294,14 +393,14 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(403).send({ error: 'You do not have permission to delete this file' });
     }
 
-    // 1. Delete from physical storage
-    await storageDriver.deleteFile(attachment.fileKey);
+    audit(request, { action: 'file.delete', actorId: userId, workspaceId: attachment.workspaceId, targetType: 'file', targetId: attachment.id, metadata: { fileName: attachment.fileName } });
 
-    // 2. Mark deleted in database
+    // 1. Mark deleted, then 2. delete the stored file unless something else (a forwarded copy...) still uses it
     await prisma.attachment.update({
       where: { id: fileId },
       data: { isDeleted: true },
     });
+    await deleteUnusedFiles([attachment.fileKey]);
 
     // 3. Notify real-time clients
     if (fastify.io) {
@@ -338,6 +437,13 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       where: {
         workspaceId,
         isDeleted: false,
+        // Files sent in messages, only in channels this user is a member of (public channels they have not
+        // joined are excluded too). A file whose channel was deleted is shown only to its uploader.
+        messageId: { not: null },
+        OR: [
+          { channel: { members: { some: { userId } } } },
+          { channelId: null, uploaderId: userId },
+        ],
       },
       include: {
         uploader: {
@@ -398,11 +504,17 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
 
     const access = await verifyChannelAccess(userId, channelId, reply);
     if (!access) return;
+    // Storage lists only files of channels the caller is a member of, whatever their role
+    // (public channels they have not joined included, workspace admins and owners included).
+    if (!access.channel.members.some((m: { userId: string }) => m.userId === userId)) {
+      return reply.status(403).send({ error: 'You are not a member of this channel' });
+    }
 
     const attachments = await prisma.attachment.findMany({
       where: {
         channelId,
         isDeleted: false,
+        messageId: { not: null },
       },
       include: {
         uploader: {

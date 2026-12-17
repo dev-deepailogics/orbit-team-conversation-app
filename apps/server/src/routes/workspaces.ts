@@ -1,8 +1,14 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { audit } from '../services/audit.js';
+import { sanitizeChannelForViewer } from '../services/anonymousService.js';
 import { prisma } from '@orbit/db';
 import { z } from 'zod';
 import { ACTIVITY_CHANNEL, ACTIVITY_CHANNEL_TOPIC, sendSystemNotification } from '../services/systemBot.js';
 import { isForeignDemoUser } from '../services/demoWorkspace.js';
+import { availabilityViewersRoom, getWorkspaceAccess, hasWorkspacePermission, workspaceGuestsRoom } from '../services/permissions.js';
+import { ASSIGNABLE_WORKSPACE_ROLES } from '@orbit/types';
+import { visibleChannelsWhere } from '../utils/security.js';
+import { withoutStorageSettings, withoutStorageSettingsOf } from '../services/workspaceStorage.js';
 
 const createWorkspaceSchema = z.object({
   name: z.string().min(2).max(50),
@@ -10,13 +16,13 @@ const createWorkspaceSchema = z.object({
   iconUrl: z.string().optional(),
 });
 
-const joinWorkspaceSchema = z.object({
-  inviteCode: z.string().min(1),
-});
-
 const addWorkspaceMemberSchema = z.object({
   emailOrUsername: z.string().trim().min(1),
-  role: z.enum(['ADMIN', 'MEMBER']).default('MEMBER'),
+  role: z.enum(ASSIGNABLE_WORKSPACE_ROLES).default('MEMBER'),
+});
+
+const updateMemberRoleSchema = z.object({
+  role: z.enum(ASSIGNABLE_WORKSPACE_ROLES),
 });
 
 export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -41,7 +47,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       orderBy: { joinedAt: 'asc' },
     });
 
-    return reply.send(memberships.map((m) => m.workspace));
+    return reply.send(memberships.map((m) => withoutStorageSettingsOf(m.workspace)));
   });
 
   // Create workspace
@@ -54,9 +60,9 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       select: { systemRole: true },
     });
 
-    if (caller?.systemRole !== 'SUPER_ADMIN' && caller?.systemRole !== 'WORKSPACE_ADMIN') {
+    if (caller?.systemRole !== 'SUPER_ADMIN') {
       return reply.status(403).send({
-        error: 'Only workspace administrators or super admins can create workspaces. Please contact the administrator.',
+        error: 'Only super admins can create workspaces. Please contact the administrator.',
       });
     }
 
@@ -144,7 +150,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       },
     });
 
-    return reply.status(201).send(workspace);
+    return reply.status(201).send(withoutStorageSettingsOf(workspace));
   });
 
   // Get workspace details by ID
@@ -170,12 +176,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       where: { id: workspaceId },
       include: {
         channels: {
-          where: {
-            OR: [
-              { type: 'PUBLIC' },
-              { members: { some: { userId } } },
-            ],
-          },
+          where: visibleChannelsWhere(userId),
           include: {
             members: {
               include: {
@@ -215,100 +216,11 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       return reply.status(404).send({ error: 'Workspace not found' });
     }
 
-    return reply.send(workspace);
-  });
-
-  // Join workspace using inviteCode
-  fastify.post('/join', { preHandler: [fastify.authenticate] }, async (request, reply) => {
-    const userId = (request.user as { id: string }).id;
-    const parseResult = joinWorkspaceSchema.safeParse(request.body);
-
-    if (!parseResult.success) {
-      return reply.status(400).send({ error: 'Invite code is required' });
-    }
-
-    const { inviteCode } = parseResult.data;
-
-    const workspace = await prisma.workspace.findUnique({
-      where: { inviteCode },
-      include: {
-        channels: {
-          where: { type: 'PUBLIC' },
-        },
-      },
+    // Anonymous channels list their members by real name only, never with character names.
+    return reply.send({
+      ...withoutStorageSettingsOf(workspace),
+      channels: workspace.channels.map((c) => sanitizeChannelForViewer(c, userId)),
     });
-
-    if (!workspace) {
-      return reply.status(404).send({ error: 'Invalid invite code' });
-    }
-
-    const joiner = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
-    if (joiner && isForeignDemoUser(joiner.email, workspace.slug)) {
-      return reply.status(403).send({ error: 'Demo accounts can only access their own demo workspace' });
-    }
-
-    // Check if already a member
-    const existingMember = await prisma.workspaceMember.findUnique({
-      where: {
-        workspaceId_userId: {
-          workspaceId: workspace.id,
-          userId,
-        },
-      },
-    });
-
-    if (!existingMember) {
-      await prisma.workspaceMember.create({
-        data: {
-          workspaceId: workspace.id,
-          userId,
-          role: 'MEMBER',
-        },
-      });
-
-      // Auto-join public channels
-      for (const ch of workspace.channels) {
-        await prisma.channelMember.upsert({
-          where: {
-            channelId_userId: {
-              channelId: ch.id,
-              userId,
-            },
-          },
-          create: {
-            channelId: ch.id,
-            userId,
-          },
-          update: {},
-        });
-      }
-
-      // Send welcome notification to default public channel
-      try {
-        const joinedUser = await prisma.user.findUnique({
-          where: { id: userId },
-          select: { displayName: true, username: true },
-        });
-        const targetChannel =
-          workspace.channels.find((c) => c.name === 'general' && c.type === 'PUBLIC') ||
-          workspace.channels.find((c) => c.type === 'PUBLIC') ||
-          workspace.channels[0];
-
-        if (targetChannel) {
-          const uName = joinedUser?.displayName || joinedUser?.username || 'A new teammate';
-          await sendSystemNotification({
-            workspaceId: workspace.id,
-            channelId: targetChannel.id,
-            content: `👋 **${uName}** joined the workspace! Welcome aboard! 🚀`,
-            io: fastify.io,
-          });
-        }
-      } catch (botErr) {
-        fastify.log.error(botErr, 'Failed to send workspace join notification');
-      }
-    }
-
-    return reply.send({ success: true, workspaceId: workspace.id });
   });
 
   // Add member to workspace by email or username
@@ -388,12 +300,12 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       },
     });
 
-    // Auto-join public channels
+    // Auto-join public channels (guests only get the channels they're explicitly added to)
     const publicChannels = await prisma.channel.findMany({
       where: { workspaceId, type: 'PUBLIC' },
     });
 
-    for (const ch of publicChannels) {
+    for (const ch of role === 'GUEST' ? [] : publicChannels) {
       await prisma.channelMember.upsert({
         where: { channelId_userId: { channelId: ch.id, userId: targetUser.id } },
         create: { channelId: ch.id, userId: targetUser.id },
@@ -417,7 +329,77 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       }
     }
 
+    // Already-connected viewers start receiving full availability updates right away.
+    if (hasWorkspacePermission(role, 'viewTeamAvailability')) {
+      fastify.io?.in(`user:${targetUser.id}`).socketsJoin(availabilityViewersRoom(workspaceId));
+    }
+
+    audit(request, { action: 'workspace.member_add', actorId: callerId, workspaceId, targetType: 'user', targetId: targetUser.id, metadata: { role } });
     return reply.status(201).send(member);
+  });
+
+  // Change a member's role (OWNER/ADMIN of the workspace, or SUPER_ADMIN)
+  fastify.patch('/:workspaceId/members/:memberUserId/role', { preHandler: [fastify.authenticate] }, async (request, reply) => {
+    const { workspaceId, memberUserId } = request.params as { workspaceId: string; memberUserId: string };
+    const callerId = (request.user as { id: string }).id;
+
+    const access = await getWorkspaceAccess(callerId, workspaceId);
+    if (!access.can('manageMembers')) {
+      return reply.status(403).send({ error: 'Only workspace administrators can change member roles' });
+    }
+
+    const parseResult = updateMemberRoleSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: `role must be one of: ${ASSIGNABLE_WORKSPACE_ROLES.join(', ')}` });
+    }
+    const { role } = parseResult.data;
+
+    if (memberUserId === callerId && access.systemRole !== 'SUPER_ADMIN') {
+      return reply.status(400).send({ error: 'You cannot change your own role' });
+    }
+
+    const [workspace, target] = await Promise.all([
+      prisma.workspace.findUnique({ where: { id: workspaceId }, select: { ownerId: true } }),
+      prisma.workspaceMember.findUnique({ where: { workspaceId_userId: { workspaceId, userId: memberUserId } } }),
+    ]);
+    if (!target) {
+      return reply.status(404).send({ error: 'Member not found in this workspace' });
+    }
+    if (workspace?.ownerId === memberUserId || target.role === 'OWNER') {
+      return reply.status(400).send({ error: "The workspace owner's role can't be changed" });
+    }
+
+    // Demoted to guest: drop the public channels they were auto-joined to; an admin re-adds the ones they should keep.
+    if (role === 'GUEST' && target.role !== 'GUEST') {
+      await prisma.channelMember.deleteMany({
+        where: { userId: memberUserId, channel: { workspaceId, type: 'PUBLIC' } },
+      });
+    }
+
+    const member = await prisma.workspaceMember.update({
+      where: { id: target.id },
+      data: { role },
+      include: {
+        user: { select: { id: true, username: true, displayName: true, avatarUrl: true, status: true, systemRole: true } },
+      },
+    });
+
+    if (fastify.io) {
+      const room = availabilityViewersRoom(workspaceId);
+      const sockets = fastify.io.in(`user:${memberUserId}`);
+      if (hasWorkspacePermission(role, 'viewTeamAvailability')) sockets.socketsJoin(room);
+      else sockets.socketsLeave(room);
+      if (role === 'GUEST') sockets.socketsJoin(workspaceGuestsRoom(workspaceId));
+      else sockets.socketsLeave(workspaceGuestsRoom(workspaceId));
+      fastify.io.to(`workspace:${workspaceId}`).emit('workspace:member_role_updated', {
+        workspaceId,
+        userId: memberUserId,
+        role,
+      });
+    }
+
+    audit(request, { action: 'workspace.member_role_change', actorId: callerId, workspaceId, targetType: 'user', targetId: memberUserId, metadata: { previousRole: target.role, newRole: role } });
+    return reply.send(member);
   });
 
   // Remove member from workspace
@@ -473,6 +455,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
     });
 
     if (fastify.io) {
+      fastify.io.in(`user:${memberUserId}`).socketsLeave(availabilityViewersRoom(workspaceId));
       // Notify the removed member so their client redirects or clears the workspace
       fastify.io.to(`user:${memberUserId}`).emit('workspace:kicked', {
         workspaceId,
@@ -485,6 +468,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       });
     }
 
+    audit(request, { action: 'workspace.member_remove', actorId: callerId, workspaceId, targetType: 'user', targetId: memberUserId });
     return reply.send({ success: true, removedUserId: memberUserId });
   });
 
@@ -526,7 +510,8 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       data: parseResult.data,
     });
 
-    return reply.send(updated);
+    audit(request, { action: 'workspace.update', actorId: callerId, workspaceId, targetType: 'workspace', targetId: workspaceId, metadata: { fields: Object.keys(parseResult.data) } });
+    return reply.send(withoutStorageSettingsOf(updated));
   });
 
   // Get theme & appearance settings for workspace & member
@@ -555,7 +540,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
     return reply.send({
       theme: activeTheme,
       memberSettings,
-      workspaceSettings,
+      workspaceSettings: withoutStorageSettings(workspaceSettings),
     });
   });
 
@@ -654,7 +639,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       success: true,
       theme,
       memberSettings: updatedMemberSettings,
-      workspaceSettings: updatedWorkspaceSettings,
+      workspaceSettings: withoutStorageSettings(updatedWorkspaceSettings),
     });
   });
 
@@ -724,10 +709,12 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       select: { settings: true },
     });
 
+    // Storage accounts and channel storage are managed only through /api/storage (see services/workspaceStorage.ts).
+    const changes = withoutStorageSettings(parseResult.data);
     const existingSettings = (workspace?.settings as any) || {};
     const mergedSettings = {
       ...existingSettings,
-      ...parseResult.data,
+      ...changes,
     };
 
     const updated = await prisma.workspace.update({
@@ -735,9 +722,10 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       data: { settings: mergedSettings },
     });
 
+    audit(request, { action: 'workspace.settings_update', actorId: userId, workspaceId, targetType: 'workspace', targetId: workspaceId, metadata: { keys: Object.keys(changes) } });
     return reply.send({
       success: true,
-      settings: updated.settings,
+      settings: withoutStorageSettings(updated.settings),
     });
   });
 };
