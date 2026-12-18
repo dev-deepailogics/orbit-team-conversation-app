@@ -11,6 +11,8 @@ import { discardStagedUpload } from '../../lib/stagedUploads';
 import { useAnonStore } from '../../stores/anonStore';
 import { loadDraft, saveDraft, clearDraft } from '../../lib/drafts';
 import { useChatStore } from '../../stores/chatStore';
+import { useUserGroups } from '../../stores/userGroupStore';
+import { groupsToMentions } from '../../lib/groupMentions';
 import { EmojiPickerPopover } from './EmojiPickerPopover';
 import { AnonAvatar } from './AnonAvatar';
 import { BotAvatar } from '../bot/BotAvatar';
@@ -244,6 +246,17 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
         status: u.status,
       }));
   }, [members, isParentAnon]);
+
+  // User groups can be @mentioned too, except where mentions don't reach anyone (anonymous rooms, 1:1 DMs).
+  const userGroups = useUserGroups(currentWorkspace?.id);
+  const channelType = useChatStore((s) => (s.currentChannel?.id === parentMessage.channelId ? s.currentChannel.type : undefined));
+  const composerMentions = React.useMemo(
+    () =>
+      isParentAnon || channelType === 'DIRECT' || mentionUsers.length === 0
+        ? mentionUsers
+        : [...groupsToMentions(userGroups), ...mentionUsers],
+    [mentionUsers, userGroups, isParentAnon, channelType],
+  );
 
   const handleMentionClick = (username: string) => {
     if (isParentAnon) return;
@@ -1185,7 +1198,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
             autoFocus={true}
             placeholder={isParentAnon ? 'Reply anonymously...' : 'Reply...'}
             showToolbar={showFormatting}
-            mentionUsers={mentionUsers}
+            mentionUsers={composerMentions}
             minHeight="44px"
             onTyping={(text) => {
               setContent(text);

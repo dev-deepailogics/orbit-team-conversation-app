@@ -814,16 +814,29 @@ export const channelRoutes: FastifyPluginAsync = async (
     { preHandler: [fastify.authenticate] },
     async (request, reply) => {
       const { channelId } = request.params as { channelId: string };
-      const { userIds } = request.body as { userIds: string[] };
+      const body = (request.body ?? {}) as { userIds?: unknown; groupIds?: unknown };
       const currentUserId = (request.user as { id: string }).id;
 
-      if (!userIds || !Array.isArray(userIds) || userIds.length === 0) {
+      const asIds = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0) : []);
+      const requestedUserIds = asIds(body.userIds);
+      const groupIds = asIds(body.groupIds);
+
+      if (requestedUserIds.length === 0 && groupIds.length === 0) {
         return reply.status(400).send({ error: "userIds array is required" });
       }
 
       const access = await verifyChannelAccess(currentUserId, channelId, reply);
       if (!access) return;
       const channel = access.channel;
+
+      // A user group stands for its current members (only groups of this channel's workspace count).
+      const groupMembers = groupIds.length
+        ? await prisma.userGroupMember.findMany({
+            where: { groupId: { in: groupIds }, group: { workspaceId: channel.workspaceId } },
+            select: { userId: true },
+          })
+        : [];
+      const userIds = [...new Set([...requestedUserIds, ...groupMembers.map((m) => m.userId)])];
 
       // Verify all candidate userIds are members of this workspace
       const validMembers = await prisma.workspaceMember.findMany({
@@ -838,8 +851,23 @@ export const channelRoutes: FastifyPluginAsync = async (
       if (validUserIds.length === 0) {
         return reply
           .status(400)
-          .send({ error: "Selected users must belong to this workspace" });
+          .send({
+            error: requestedUserIds.length
+              ? "Selected users must belong to this workspace"
+              : "The selected groups have no members to add",
+          });
       }
+
+      // Only people who weren't in the channel yet are welcomed (adding a whole group often includes some who are).
+      const alreadyIn = new Set(
+        (
+          await prisma.channelMember.findMany({
+            where: { channelId, userId: { in: validUserIds } },
+            select: { userId: true },
+          })
+        ).map((m) => m.userId),
+      );
+      const addedIds = validUserIds.filter((id) => !alreadyIn.has(id));
 
       // Add each verified user to channel
       for (const uId of validUserIds) {
@@ -882,7 +910,7 @@ export const channelRoutes: FastifyPluginAsync = async (
       });
 
       if (fastify.io && updatedChannel) {
-        for (const uId of userIds) {
+        for (const uId of addedIds) {
           fastify.io
             .to(`user:${uId}`)
             .emit(SOCKET_EVENTS.CHANNEL_NEW, sanitizeChannelForViewer(updatedChannel, uId));
@@ -900,7 +928,7 @@ export const channelRoutes: FastifyPluginAsync = async (
               select: { displayName: true, username: true },
             });
             const addedUsers = await prisma.user.findMany({
-              where: { id: { in: userIds } },
+              where: { id: { in: addedIds } },
               select: { displayName: true, username: true },
             });
             const inviterName =
@@ -908,12 +936,14 @@ export const channelRoutes: FastifyPluginAsync = async (
             const addedNames = addedUsers
               .map((u) => u.displayName || u.username)
               .join(", ");
-            await sendSystemNotification({
-              workspaceId: channel.workspaceId,
-              channelId,
-              content: `🎉 **${inviterName}** added **${addedNames}** to #${channel.name}.`,
-              io: fastify.io,
-            });
+            if (addedIds.length > 0) {
+              await sendSystemNotification({
+                workspaceId: channel.workspaceId,
+                channelId,
+                content: `🎉 **${inviterName}** added **${addedNames}** to #${channel.name}.`,
+                io: fastify.io,
+              });
+            }
           } catch (botErr) {
             fastify.log.error(
               botErr,

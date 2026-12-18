@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ThemeConfig, UserProfile, Workspace } from '@orbit/types';
-import { ArrowUpDown, Bot, ChevronLeft, HardDrive, Keyboard, LogOut, UserPlus, Palette, User } from '@/components/ui/icons';
+import { ArrowUpDown, Bot, ChevronLeft, HardDrive, Keyboard, LogOut, UserPlus, Palette, User, Users } from '@/components/ui/icons';
 import { DEFAULT_THEME, applyTheme } from '../../lib/theme';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAuthStore } from '../../stores/authStore';
@@ -11,12 +11,13 @@ import { ThemeSettings, ThemeTab } from './ThemeSettings';
 import { BotSettings } from './BotSettings';
 import { StorageSettings } from './StorageSettings';
 import { InviteSettings } from './InviteSettings';
+import { UserGroupSettings } from './UserGroupSettings';
 import { SidebarSettings } from './SidebarSettings';
 import { GeneralSettings } from './GeneralSettings';
 import { ProfileModal } from '../profile/ProfileModal';
 import { useMyPresence } from '../../stores/presenceStore';
 
-export type SettingsSection = 'profile' | 'theme-presets' | 'theme-custom' | 'general' | 'sidebar' | 'bots' | 'storage' | 'invite';
+export type SettingsSection = 'profile' | 'theme-presets' | 'theme-custom' | 'general' | 'sidebar' | 'bots' | 'storage' | 'invite' | 'groups';
 
 export interface SettingsDialogProps {
   initialSection: SettingsSection;
@@ -187,6 +188,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 <NavItem icon={<Bot size={18} />} label="Bot & app integrations" active={section === 'bots'} onClick={() => setSection('bots')} />
                 <NavItem icon={<HardDrive size={18} />} label="Workspace storage" active={section === 'storage'} onClick={() => setSection('storage')} />
                 <NavItem icon={<UserPlus size={18} />} label="Add people" active={section === 'invite'} onClick={() => setSection('invite')} />
+                <NavItem icon={<Users size={18} />} label="User groups" active={section === 'groups'} onClick={() => setSection('groups')} />
               </>
             )}
             <div className="mt-auto pt-3">
@@ -207,7 +209,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 ['general', 'General'],
                 ['theme-presets', 'Templates'],
                 ['theme-custom', 'Custom'],
-                ...(workspace ? ([['sidebar', 'Sidebar'], ['bots', 'Bots'], ['storage', 'Storage'], ['invite', 'Add people']] as const) : []),
+                ...(workspace ? ([['sidebar', 'Sidebar'], ['bots', 'Bots'], ['storage', 'Storage'], ['invite', 'Add people'], ['groups', 'Groups']] as const) : []),
               ] as [SettingsSection, string][]
             ).map(([id, label]) => (
               <button
@@ -250,6 +252,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           {section === 'storage' && workspace && (
             <StorageSettings workspace={workspace} currentUser={currentUser} onFileDeleted={onFileDeleted} />
           )}
+          {section === 'groups' && workspace && <UserGroupSettings workspace={workspace} currentUser={currentUser} />}
           {section === 'invite' && workspace && (
             <InviteSettings workspace={workspace} currentUser={currentUser} onMemberAdded={onMemberAdded} />
           )}

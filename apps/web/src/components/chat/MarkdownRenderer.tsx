@@ -5,6 +5,7 @@ import ReactMarkdown, { Components, defaultUrlTransform } from 'react-markdown';
 import { RecordingEmbed } from '../recording/RecordingEmbed';
 import { CLIP_LINK_PATTERN } from '../recording/recordingUtils';
 import { openMessage, parseMessageLink } from '@/lib/messageLinks';
+import { useUserGroupStore } from '@/stores/userGroupStore';
 
 // react-markdown blanks every link whose scheme isn't http(s)/mailto/..., which would strip the app's own
 // mention://, channel:// and message:// links before Anchor sees them. Keep those; sanitize everything else as usual.
@@ -94,6 +95,7 @@ const MarkdownContext = createContext<MarkdownContextValue>({});
 
 const Anchor: Components['a'] = ({ href, children }) => {
   const { onMentionClick, onChannelClick, currentUsername } = useContext(MarkdownContext);
+  const myGroupHandles = useUserGroupStore((s) => s.myHandles);
 
   const clipMatch = href?.match(CLIP_LINK_PATTERN);
   if (clipMatch) {
@@ -106,9 +108,10 @@ const Anchor: Components['a'] = ({ href, children }) => {
 
   if (href?.startsWith('mention://')) {
     const username = href.replace('mention://', '');
-    // @channel addresses everyone reading, so it's highlighted like a mention of you.
+    // @channel addresses everyone reading, and so does a user group you belong to: both are highlighted like a mention of you.
     const isMe =
       username.toLowerCase() === 'channel' ||
+      myGroupHandles.includes(username.toLowerCase()) ||
       (currentUsername && username.toLowerCase() === currentUsername.toLowerCase());
     return (
       <span

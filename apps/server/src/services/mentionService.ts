@@ -4,6 +4,7 @@ import { getOrCreateSystemBot } from './systemBot.js';
 import { extractMentionTokens, matchMentionedUserIds, mentionsChannel } from './mentionParser.js';
 import { messageIdWithPushOverride } from './pushService.js';
 import { unreadMessageSql } from './unread.js';
+import { findMentionedGroups } from './userGroups.js';
 
 export async function handleMessageMentions({
   workspaceId,
@@ -64,25 +65,35 @@ export async function handleMessageMentions({
     const uniqueTargets = candidates.filter((u) => mentionedIds.has(u.id));
     const cleanSnippet = content.length > 250 ? `${content.slice(0, 247)}...` : content;
 
-    // 5b. @channel: one in-app notification per channel member who hasn't muted it (not the author, not anyone personally
-    // mentioned — they get the fuller notice below). No bot DM per member: that would flood everyone's DMs.
-    if (mentionsChannel(content)) {
+    // 5b. @channel, or @<group> (a user group's handle): one in-app notification per channel member it reaches who
+    // hasn't muted the channel (not the author, not anyone personally mentioned: they get the fuller notice below).
+    // A group reaches only its members who are in this channel. No bot DM per member: that would flood everyone's DMs.
+    const wholeChannel = mentionsChannel(content);
+    const groups = await findMentionedGroups(workspaceId, content);
+    if (wholeChannel || groups.length > 0) {
+      const handlesByUser = new Map<string, string[]>();
+      for (const g of groups) for (const id of g.userIds) handlesByUser.set(id, [...(handlesByUser.get(id) ?? []), `@${g.handle}`]);
+
       const channelMembers = await prisma.channelMember.findMany({
         where: { channelId, userId: { notIn: [authorId, ...mentionedIds] }, notificationPreference: { not: 'MUTED' } },
         select: { userId: true },
       });
-      if (channelMembers.length > 0) {
-        const notifs = await prisma.notification.createManyAndReturn({
-          data: channelMembers.map((m) => ({
-            userId: m.userId,
-            workspaceId,
-            type: 'MENTION' as const,
-            title: `${authorName} mentioned @channel in #${channel.name}`,
-            body: cleanSnippet,
-            channelId: channel.id,
-            messageId,
-          })),
-        });
+      const notifications = channelMembers.flatMap((m) => {
+        const label = wholeChannel ? '@channel' : handlesByUser.get(m.userId)?.join(' ');
+        return label
+          ? [{
+              userId: m.userId,
+              workspaceId,
+              type: 'MENTION' as const,
+              title: `${authorName} mentioned ${label} in #${channel.name}`,
+              body: cleanSnippet,
+              channelId: channel.id,
+              messageId,
+            }]
+          : [];
+      });
+      if (notifications.length > 0) {
+        const notifs = await prisma.notification.createManyAndReturn({ data: notifications });
         for (const n of notifs) io?.to(`user:${n.userId}`).emit(SOCKET_EVENTS.NOTIFICATION_NEW, n);
       }
     }

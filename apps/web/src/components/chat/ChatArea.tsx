@@ -46,6 +46,8 @@ import {
 import { EyeOff, ListChecks } from "lucide-react";
 import { addTodoFromMessage } from "../../lib/todos";
 import { useAnonStore } from "../../stores/anonStore";
+import { useUserGroups } from "../../stores/userGroupStore";
+import { groupsToMentions } from "../../lib/groupMentions";
 import { Avatar, tint, relativeTime } from "../project/projectViewUtils";
 import { AnonAvatar } from "./AnonAvatar";
 import { BotAvatar } from "../bot/BotAvatar";
@@ -443,6 +445,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         status: u.status,
       }));
   }, [members, channel.isAnonymous]);
+
+  // User groups can be @mentioned too, except where mentions don't reach anyone (anonymous rooms, 1:1 DMs).
+  const userGroups = useUserGroups(channel.workspaceId);
+  const composerMentions = React.useMemo(
+    () =>
+      channel.isAnonymous || channel.type === "DIRECT" || mentionUsers.length === 0
+        ? mentionUsers
+        : [...groupsToMentions(userGroups), ...mentionUsers],
+    [mentionUsers, userGroups, channel.isAnonymous, channel.type],
+  );
 
   // Messages sent here that the server hasn't confirmed yet (shown after the list as "sending" / "not sent")
   const pendingMessages = useChatStore((s) => s.pendingMessages);
@@ -2765,7 +2777,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             : `Message #${channel.name}`
                     }
                     showToolbar={showFormatting}
-                    mentionUsers={mentionUsers}
+                    mentionUsers={composerMentions}
                     onTyping={(text) => handleTyping(text)}
                     onPasteFiles={handlePasteFiles}
                     onSubmit={() => handleSendMessage()}

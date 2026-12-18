@@ -3,8 +3,9 @@
 import React, { useState } from 'react';
 import { Avatar } from '@/components/project/projectViewUtils';
 import { Channel, UserProfile } from '@orbit/types';
-import { UserPlus, X, Check, Search } from '@/components/ui/icons';
+import { UserPlus, X, Check, Search, Users } from '@/components/ui/icons';
 import { api } from '../../lib/api';
+import { useUserGroups } from '../../stores/userGroupStore';
 
 interface AddMembersDialogProps {
   channel: Channel;
@@ -26,6 +27,21 @@ export const AddMembersDialog: React.FC<AddMembersDialogProps> = ({
   const toggleSelect = (userId: string) => {
     setSelectedUserIds((prev) =>
       prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  };
+
+  // A group is a shortcut: selecting it ticks all of its people (still removable one by one); ticking again clears them.
+  const userGroups = useUserGroups(channel.workspaceId);
+  const groupRows = userGroups
+    .map((g) => ({
+      group: g,
+      ids: workspaceMembers.map((m) => m.user?.id).filter((id): id is string => !!id && g.memberIds.includes(id)),
+    }))
+    .filter(({ group, ids }) => ids.length > 0 && `${group.name} ${group.handle}`.toLowerCase().includes(search.toLowerCase()));
+
+  const toggleGroup = (ids: string[]) => {
+    setSelectedUserIds((prev) =>
+      ids.every((id) => prev.includes(id)) ? prev.filter((id) => !ids.includes(id)) : Array.from(new Set([...prev, ...ids]))
     );
   };
 
@@ -89,6 +105,37 @@ export const AddMembersDialog: React.FC<AddMembersDialogProps> = ({
 
         {/* Member List */}
         <div className="max-h-60 overflow-y-auto p-3 space-y-1">
+          {groupRows.map(({ group, ids }) => {
+            const allSelected = ids.every((id) => selectedUserIds.includes(id));
+            return (
+              <div
+                key={group.id}
+                onClick={() => toggleGroup(ids)}
+                className="flex items-center justify-between p-2 rounded-xl cursor-pointer transition hover:bg-[var(--theme-bg-surface)] text-[var(--theme-text)]"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--theme-bg-surface-hover)] text-[var(--theme-text-muted)]">
+                    <Users size={15} />
+                  </span>
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--theme-text)]">{group.name}</p>
+                    <p className="text-[10px] text-[var(--theme-text-muted)]">
+                      Group · {ids.length} {ids.length === 1 ? 'person' : 'people'}
+                    </p>
+                  </div>
+                </div>
+                <div
+                  className={`w-5 h-5 rounded-md flex items-center justify-center border ${
+                    allSelected
+                      ? 'bg-slack-green border-slack-green text-white'
+                      : 'border-[var(--theme-border)] bg-[var(--theme-bg-app)]'
+                  }`}
+                >
+                  {allSelected && <Check size={12} />}
+                </div>
+              </div>
+            );
+          })}
           {filteredMembers.map((member) => {
             const user: UserProfile = member.user;
             if (!user) return null;
