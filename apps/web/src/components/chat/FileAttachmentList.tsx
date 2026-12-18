@@ -1,7 +1,7 @@
-'use client';
+"use client";
 
-import React, { useState } from 'react';
-import { Attachment } from '@orbit/types';
+import React, { useCallback, useEffect, useState } from "react";
+import { Attachment } from "@orbit/types";
 import {
   FileText,
   FileCode,
@@ -17,14 +17,22 @@ import {
   Maximize2,
   File,
   PriorityUp,
-} from '@/components/ui/icons';
-import { downloadHref, fileHref } from '@/lib/fileUrls';
-import { FilePreviewModal } from './FilePreviewModal';
-import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+  ChevronLeft,
+  ChevronRight,
+} from "@/components/ui/icons";
+import { downloadHref, fileHref } from "@/lib/fileUrls";
+import { FilePreviewModal } from "./FilePreviewModal";
+import { VoiceMessagePlayer } from "./VoiceMessagePlayer";
 
 const fileTypeLabel = (fileName: string, category: string) => {
-  const ext = fileName.includes('.') ? fileName.split('.').pop()!.toUpperCase() : '';
-  return ext && ext.length <= 5 ? ext : category === 'other' ? 'File' : category.toUpperCase();
+  const ext = fileName.includes(".")
+    ? fileName.split(".").pop()!.toUpperCase()
+    : "";
+  return ext && ext.length <= 5
+    ? ext
+    : category === "other"
+      ? "File"
+      : category.toUpperCase();
 };
 
 interface FileAttachmentListProps {
@@ -33,71 +41,106 @@ interface FileAttachmentListProps {
 }
 
 export function formatFileSize(bytes: number): string {
-  if (!bytes || bytes === 0) return '0 B';
+  if (!bytes || bytes === 0) return "0 B";
   const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const sizes = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
 
 export function getFileCategory(
   fileType: string,
-  fileName: string
-): 'image' | 'video' | 'audio' | 'pdf' | 'doc' | 'sheet' | 'archive' | 'code' | 'other' {
-  const mime = (fileType || '').toLowerCase();
-  const ext = fileName ? fileName.substring(fileName.lastIndexOf('.')).toLowerCase() : '';
+  fileName: string,
+):
+  | "image"
+  | "video"
+  | "audio"
+  | "pdf"
+  | "doc"
+  | "sheet"
+  | "archive"
+  | "code"
+  | "other" {
+  const mime = (fileType || "").toLowerCase();
+  const ext = fileName
+    ? fileName.substring(fileName.lastIndexOf(".")).toLowerCase()
+    : "";
 
-  if (mime.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp'].includes(ext)) {
-    return 'image';
-  }
   if (
-    mime.startsWith('video/') ||
-    ['.mp4', '.webm', '.ogg', '.mov', '.m4v', '.avi', '.mkv'].includes(ext)
+    mime.startsWith("image/") ||
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"].includes(ext)
   ) {
-    return 'video';
-  }
-  if (mime.startsWith('audio/') || ['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac'].includes(ext)) {
-    return 'audio';
-  }
-  if (mime === 'application/pdf' || ext === '.pdf') {
-    return 'pdf';
+    return "image";
   }
   if (
-    mime.includes('spreadsheet') ||
-    mime.includes('excel') ||
-    ['.xls', '.xlsx', '.csv'].includes(ext)
+    mime.startsWith("video/") ||
+    [".mp4", ".webm", ".ogg", ".mov", ".m4v", ".avi", ".mkv"].includes(ext)
   ) {
-    return 'sheet';
+    return "video";
   }
   if (
-    mime.includes('word') ||
-    mime.includes('document') ||
-    mime.includes('presentation') ||
-    ['.doc', '.docx', '.ppt', '.pptx', '.txt', '.rtf'].includes(ext)
+    mime.startsWith("audio/") ||
+    [".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac"].includes(ext)
   ) {
-    return 'doc';
+    return "audio";
+  }
+  if (mime === "application/pdf" || ext === ".pdf") {
+    return "pdf";
   }
   if (
-    mime.includes('zip') ||
-    mime.includes('tar') ||
-    mime.includes('compressed') ||
-    ['.zip', '.tar', '.gz', '.tgz', '.rar', '.7z'].includes(ext)
+    mime.includes("spreadsheet") ||
+    mime.includes("excel") ||
+    [".xls", ".xlsx", ".csv"].includes(ext)
   ) {
-    return 'archive';
+    return "sheet";
   }
   if (
-    mime.includes('json') ||
-    mime.includes('javascript') ||
-    mime.includes('typescript') ||
+    mime.includes("word") ||
+    mime.includes("document") ||
+    mime.includes("presentation") ||
+    [".doc", ".docx", ".ppt", ".pptx", ".txt", ".rtf"].includes(ext)
+  ) {
+    return "doc";
+  }
+  if (
+    mime.includes("zip") ||
+    mime.includes("tar") ||
+    mime.includes("compressed") ||
+    [".zip", ".tar", ".gz", ".tgz", ".rar", ".7z"].includes(ext)
+  ) {
+    return "archive";
+  }
+  if (
+    mime.includes("json") ||
+    mime.includes("javascript") ||
+    mime.includes("typescript") ||
     [
-      '.js', '.jsx', '.ts', '.tsx', '.py', '.java', '.c', '.cpp', '.cs', '.go', '.rs',
-      '.php', '.rb', '.sh', '.html', '.css', '.json', '.yaml', '.yml', '.sql',
+      ".js",
+      ".jsx",
+      ".ts",
+      ".tsx",
+      ".py",
+      ".java",
+      ".c",
+      ".cpp",
+      ".cs",
+      ".go",
+      ".rs",
+      ".php",
+      ".rb",
+      ".sh",
+      ".html",
+      ".css",
+      ".json",
+      ".yaml",
+      ".yml",
+      ".sql",
     ].includes(ext)
   ) {
-    return 'code';
+    return "code";
   }
 
-  return 'other';
+  return "other";
 }
 
 export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
@@ -107,63 +150,98 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [previewFile, setPreviewFile] = useState<Attachment | null>(null);
 
-  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>(
+    {},
+  );
 
-  if (!attachments || attachments.length === 0) return null;
-
-  const activeAttachments = attachments.filter((a) => !a.isDeleted);
-  if (activeAttachments.length === 0) return null;
+  const activeAttachments = (attachments ?? []).filter((a) => !a.isDeleted);
 
   // A voice message is always shown by the voice player, whatever its file is called.
   const images = activeAttachments.filter(
-    (a) => !a.isVoiceMessage && getFileCategory(a.fileType, a.fileName) === 'image' && !failedImageIds[a.id]
+    (a) =>
+      !a.isVoiceMessage &&
+      getFileCategory(a.fileType, a.fileName) === "image" &&
+      !failedImageIds[a.id],
   );
   const nonImages = activeAttachments.filter(
-    (a) => a.isVoiceMessage || getFileCategory(a.fileType, a.fileName) !== 'image' || failedImageIds[a.id]
+    (a) =>
+      a.isVoiceMessage ||
+      getFileCategory(a.fileType, a.fileName) !== "image" ||
+      failedImageIds[a.id],
   );
+
+  const lightboxIndex = lightboxImage
+    ? images.findIndex((i) => i.id === lightboxImage.id)
+    : -1;
+  const hasMultiple = images.length > 1 && lightboxIndex >= 0;
+
+  const stepLightbox = useCallback(
+    (delta: number) => {
+      if (images.length < 2 || lightboxIndex < 0) return;
+      const next =
+        images[(lightboxIndex + delta + images.length) % images.length];
+      setLightboxImage(next);
+      setZoomLevel(1);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [images.map((i) => i.id).join("|"), lightboxIndex],
+  );
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft") stepLightbox(-1);
+      else if (e.key === "ArrowRight") stepLightbox(1);
+      else if (e.key === "Escape") setLightboxImage(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxImage, stepLightbox]);
+
+  if (activeAttachments.length === 0) return null;
 
   const getFullFileUrl = fileHref;
   const getDownloadUrl = (file: Attachment) => downloadHref(file.fileUrl);
 
   const renderFileIcon = (category: string) => {
     switch (category) {
-      case 'pdf':
+      case "pdf":
         return (
           <div className="w-9 h-9 rounded-lg bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-600 dark:text-red-400">
             <FileText size={18} />
           </div>
         );
-      case 'doc':
+      case "doc":
         return (
           <div className="w-9 h-9 rounded-lg bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-600 dark:text-blue-400">
             <FileText size={18} />
           </div>
         );
-      case 'sheet':
+      case "sheet":
         return (
           <div className="w-9 h-9 rounded-lg bg-green-500/15 border border-green-500/30 flex items-center justify-center text-green-600 dark:text-green-400">
             <FileSpreadsheet size={18} />
           </div>
         );
-      case 'archive':
+      case "archive":
         return (
           <div className="w-9 h-9 rounded-lg bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-600 dark:text-purple-400">
             <FileArchive size={18} />
           </div>
         );
-      case 'code':
+      case "code":
         return (
           <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400">
             <FileCode size={18} />
           </div>
         );
-      case 'video':
+      case "video":
         return (
           <div className="w-9 h-9 rounded-lg bg-pink-500/15 border border-pink-500/30 flex items-center justify-center text-pink-600 dark:text-pink-400">
             <Film size={18} />
           </div>
         );
-      case 'audio':
+      case "audio":
         return (
           <div className="w-9 h-9 rounded-lg bg-yellow-500/15 border border-yellow-500/30 flex items-center justify-center text-yellow-600 dark:text-yellow-400">
             <Music size={18} />
@@ -185,10 +263,10 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
         <div
           className={`grid gap-2 ${
             images.length === 1
-              ? 'grid-cols-1 max-w-md'
+              ? "grid-cols-1 max-w-md"
               : images.length === 2
-              ? 'grid-cols-2 max-w-lg'
-              : 'grid-cols-2 sm:grid-cols-3 max-w-xl'
+                ? "grid-cols-2 max-w-lg"
+                : "grid-cols-2 sm:grid-cols-3 max-w-xl"
           }`}
         >
           {images.map((img) => (
@@ -228,7 +306,10 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] text-[var(--theme-text)]">
-                  <span className="truncate max-w-[150px] font-medium" title={img.fileName}>
+                  <span
+                    className="truncate max-w-[150px] font-medium"
+                    title={img.fileName}
+                  >
                     {img.fileName}
                   </span>
                   <span className="text-[var(--theme-text-muted)] font-mono text-[10px]">
@@ -266,7 +347,13 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
 
       {/* 2. Audio & Video Player Cards */}
       {nonImages
-        .filter((a) => !a.isVoiceMessage && ['video', 'audio'].includes(getFileCategory(a.fileType, a.fileName)))
+        .filter(
+          (a) =>
+            !a.isVoiceMessage &&
+            ["video", "audio"].includes(
+              getFileCategory(a.fileType, a.fileName),
+            ),
+        )
         .map((media) => {
           const category = getFileCategory(media.fileType, media.fileName);
           return (
@@ -278,7 +365,10 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                 <div className="flex items-center gap-2 truncate">
                   {renderFileIcon(category)}
                   <div className="flex flex-col truncate">
-                    <span className="text-xs font-semibold text-[var(--theme-text)] truncate" title={media.fileName}>
+                    <span
+                      className="text-xs font-semibold text-[var(--theme-text)] truncate"
+                      title={media.fileName}
+                    >
                       {media.fileName}
                     </span>
                     <span className="text-[10px] text-[var(--theme-text-muted)] font-mono">
@@ -299,7 +389,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                 </div>
               </div>
 
-              {category === 'video' ? (
+              {category === "video" ? (
                 <video
                   controls
                   src={getFullFileUrl(media.fileUrl)}
@@ -318,7 +408,13 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
 
       {/* 3. Document, Archive, Code & Generic File Cards: click to preview (FilePreviewModal) */}
       {nonImages
-        .filter((a) => !a.isVoiceMessage && !['video', 'audio'].includes(getFileCategory(a.fileType, a.fileName)))
+        .filter(
+          (a) =>
+            !a.isVoiceMessage &&
+            !["video", "audio"].includes(
+              getFileCategory(a.fileType, a.fileName),
+            ),
+        )
         .map((file) => {
           const category = getFileCategory(file.fileType, file.fileName);
           return (
@@ -329,23 +425,29 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
               title={`Preview ${file.fileName}`}
               onClick={() => setPreviewFile(file)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
+                if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   setPreviewFile(file);
                 }
               }}
               className="flex items-center gap-[10px] w-[300px] max-w-full p-[10px] rounded-[10px] border transition group cursor-pointer hover:border-slack-green"
-              style={{ backgroundColor: 'var(--theme-bg-app)', borderColor: 'var(--theme-border)' }}
+              style={{
+                backgroundColor: "var(--theme-bg-app)",
+                borderColor: "var(--theme-border)",
+              }}
             >
               <span
                 className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                style={{ backgroundColor: 'var(--theme-bg-surface)', color: 'var(--theme-text-muted)' }}
+                style={{
+                  backgroundColor: "var(--theme-bg-surface)",
+                  color: "var(--theme-text-muted)",
+                }}
               >
-                {category === 'sheet' ? (
+                {category === "sheet" ? (
                   <FileSpreadsheet size={18} />
-                ) : category === 'archive' ? (
+                ) : category === "archive" ? (
                   <FileArchive size={18} />
-                ) : category === 'code' ? (
+                ) : category === "code" ? (
                   <FileCode size={18} />
                 ) : (
                   <FileText size={18} />
@@ -354,13 +456,17 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
               <div className="flex flex-col min-w-0 flex-1">
                 <span
                   className="text-[13px] font-semibold truncate"
-                  style={{ color: 'var(--theme-text)' }}
+                  style={{ color: "var(--theme-text)" }}
                   title={file.fileName}
                 >
                   {file.fileName}
                 </span>
-                <span className="text-xs truncate" style={{ color: 'var(--theme-text-muted)' }}>
-                  {fileTypeLabel(file.fileName, category)} · {formatFileSize(file.fileSize)}
+                <span
+                  className="text-xs truncate"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  {fileTypeLabel(file.fileName, category)} ·{" "}
+                  {formatFileSize(file.fileSize)}
                 </span>
               </div>
 
@@ -371,7 +477,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   title="Download file"
                   className="p-1 rounded-md transition opacity-0 group-hover:opacity-100 hover:bg-[var(--theme-fill-hover)]"
-                  style={{ color: 'var(--theme-text-muted)' }}
+                  style={{ color: "var(--theme-text-muted)" }}
                 >
                   <Download size={14} />
                 </a>
@@ -382,7 +488,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   title="Open in new tab"
                   className="p-0.5 rounded-md transition hover:bg-[var(--theme-fill-hover)]"
-                  style={{ color: 'var(--theme-text-muted)' }}
+                  style={{ color: "var(--theme-text-muted)" }}
                 >
                   <PriorityUp size={16} />
                 </a>
@@ -391,7 +497,10 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
           );
         })}
 
-      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
+      <FilePreviewModal
+        file={previewFile}
+        onClose={() => setPreviewFile(null)}
+      />
 
       {/* 4. Interactive Image Lightbox Modal */}
       {lightboxImage && (
@@ -399,7 +508,7 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
           className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex flex-col items-center justify-between p-4 animate-in fade-in duration-150 text-white"
           onClick={() => setLightboxImage(null)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') setLightboxImage(null);
+            if (e.key === "Escape") setLightboxImage(null);
           }}
           tabIndex={0}
         >
@@ -409,8 +518,11 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex flex-col">
-              <span className="font-bold text-sm truncate max-w-md text-white drop-shadow-sm">{lightboxImage.fileName}</span>
+              <span className="font-bold text-sm truncate max-w-md text-white drop-shadow-sm">
+                {lightboxImage.fileName}
+              </span>
               <span className="text-xs text-neutral-300 font-mono">
+                {hasMultiple && `${lightboxIndex + 1} / ${images.length} · `}
                 {formatFileSize(lightboxImage.fileSize)}
               </span>
             </div>
@@ -423,7 +535,9 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
               >
                 <ZoomOut size={18} />
               </button>
-              <span className="text-xs font-mono text-neutral-200">{Math.round(zoomLevel * 100)}%</span>
+              <span className="text-xs font-mono text-neutral-200">
+                {Math.round(zoomLevel * 100)}%
+              </span>
               <button
                 onClick={() => setZoomLevel((z) => Math.min(3, z + 0.25))}
                 title="Zoom In"
@@ -466,15 +580,36 @@ export const FileAttachmentList: React.FC<FileAttachmentListProps> = ({
             className="flex-1 flex items-center justify-center overflow-auto w-full p-4"
             onClick={(e) => e.stopPropagation()}
           >
+            {hasMultiple && (
+              <button
+                onClick={() => stepLightbox(-1)}
+                title="Previous (←)"
+                aria-label="Previous image"
+                className="fixed left-4 top-1/2 -translate-y-1/2 p-3 bg-black/50 hover:bg-black/80 text-white rounded-full transition z-10"
+              >
+                <ChevronLeft size={24} />
+              </button>
+            )}
             <img
+              key={lightboxImage.id}
               src={getFullFileUrl(lightboxImage.fileUrl)}
               alt={lightboxImage.fileName}
               style={{
                 transform: `scale(${zoomLevel})`,
-                transition: 'transform 0.15s ease-out',
+                transition: "transform 0.15s ease-out",
               }}
               className="max-h-[80vh] max-w-[90vw] object-contain rounded-lg shadow-2xl select-none"
             />
+            {hasMultiple && (
+              <button
+                onClick={() => stepLightbox(1)}
+                title="Next (→)"
+                aria-label="Next image"
+                className="fixed right-4 top-1/2 -translate-y-1/2 p-3 bg-black/50 hover:bg-black/80 text-white rounded-full transition z-10"
+              >
+                <ChevronRight size={24} />
+              </button>
+            )}
           </div>
         </div>
       )}

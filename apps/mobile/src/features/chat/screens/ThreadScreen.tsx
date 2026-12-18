@@ -15,6 +15,7 @@ import type { ScreenProps } from '@/navigation/types';
 import { Composer } from '../components/Composer';
 import { MessageActionsSheet } from '../components/MessageActionsSheet';
 import { MessageItem } from '../components/MessageItem';
+import { mentionMembersOf } from '../mentions';
 import { sendReply, toggleReaction, type StagedAttachment } from '../services/chatApi';
 import { useChatStore } from '../store';
 
@@ -123,7 +124,13 @@ export function ThreadScreen({ route, navigation }: ScreenProps<'Thread'>) {
             }
           />
         )}
-        <Composer channelId={channelId} placeholder="Reply…" onSend={handleSend} />
+        <Composer
+          channelId={channelId}
+          placeholder="Reply…"
+          onSend={handleSend}
+          mentionMembers={mentionMembersOf(channel)}
+          channelMention={!!channel && !isDirect(channel)}
+        />
       </KeyboardAvoidingView>
 
       <MessageActionsSheet message={actionTarget} onClose={() => setActionTarget(null)} onReact={handleReaction} />

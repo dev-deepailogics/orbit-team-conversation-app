@@ -12,10 +12,21 @@ const converter = new NodeHtmlMarkdown({
 
 // The editor's custom <codeblock> holds one line per row; turn it into a standard <pre><code>.
 const CODEBLOCK = /<codeblock>([\s\S]*?)<\/codeblock>/g;
+// A picked @mention: <mention text="Olivia Bennett" indicator="@" username="olivia">…</mention>.
+const MENTION = /<mention\b[^>]*\btext="([^"]*)"[^>]*>[\s\S]*?<\/mention>/g;
+// Letters only, so the converter leaves it alone; swapped back for the mention after conversion.
+const placeholder = (i: number) => `ORBITMENTION${i}X`;
 
 export function htmlToMarkdown(html: string): string {
+  // Mentions go out as plain "@Name", the form web writes and the server matches. Kept out of the converter, which
+  // would escape a username's "_" ("@john\_doe") and break the match.
+  const mentions: string[] = [];
   const prepared = html
     .replace(/​/g, '')
+    .replace(MENTION, (_, text: string) => {
+      mentions.push(`@${text.replace(/^@/, '')}`);
+      return placeholder(mentions.length - 1);
+    })
     .replace(CODEBLOCK, (_, inner: string) => {
       const lines = inner
         .replace(/<\/p>\s*<p[^>]*>/g, '\n')
@@ -24,5 +35,7 @@ export function htmlToMarkdown(html: string): string {
         .trim();
       return `<pre><code>${lines}</code></pre>`;
     });
-  return converter.translate(prepared).trim();
+  return mentions
+    .reduce((md, mention, i) => md.replace(placeholder(i), () => mention), converter.translate(prepared))
+    .trim();
 }

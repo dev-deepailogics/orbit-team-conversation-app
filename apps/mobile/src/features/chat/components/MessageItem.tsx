@@ -29,6 +29,9 @@ import { downloadFile } from '../download';
 import { openFilePreview, openGallery } from '../filePreview';
 import { PDF_THUMBNAIL_MAX_BYTES, PdfThumbnail } from './PdfThumbnail';
 import { MarkdownText } from './MarkdownText';
+import { mentionDirectoryOf } from '../mentions';
+import { useAuthStore } from '@/features/auth/store';
+import { useWorkspaceStore } from '@/features/workspaces/store';
 
 interface Props {
   message: Message;
@@ -59,6 +62,11 @@ export const MessageItem = memo(function MessageItemView({
   const media = attachments.filter(a => isMedia(a.fileType));
   const files = attachments.filter(a => !isMedia(a.fileType));
   const changeLabel = messageChangeLabel(m);
+  // Cached per members array (mentionDirectoryOf), so this selector returns the same array until members change.
+  const mentionMembers = useWorkspaceStore(s =>
+    mentionDirectoryOf(s.current?.channels.find(c => c.id === m.channelId), s.current?.members),
+  );
+  const myUsername = useAuthStore(s => s.user?.username);
 
   return (
     <View>
@@ -96,7 +104,7 @@ export const MessageItem = memo(function MessageItemView({
           ) : (
             !!m.content && (
               <View>
-                <MarkdownText content={m.content} />
+                <MarkdownText content={m.content} mentionMembers={mentionMembers} me={myUsername} />
                 {m.isEdited && <Text className="text-xs text-subtle">({changeLabel ?? 'edited'})</Text>}
               </View>
             )

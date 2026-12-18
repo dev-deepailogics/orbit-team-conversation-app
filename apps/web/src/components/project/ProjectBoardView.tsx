@@ -23,7 +23,14 @@ import { useClickOutside } from "../../lib/useClickOutside";
 import { useProjectStore } from "../../stores/projectStore";
 import { TicketModal } from "./TicketModal";
 import { TicketDetailModal } from "./TicketDetailModal";
-import { ProjectViewSwitcher } from "./ProjectViewSwitcher";
+import { ProjectViewSwitcher, isQaSection } from "./ProjectViewSwitcher";
+import { BacklogView } from "../qa/BacklogView";
+import { TestCasesView } from "../qa/TestCasesView";
+import { TestRunsView } from "../qa/TestRunsView";
+import { ReleasesView } from "../qa/ReleasesView";
+import { QaDashboardView } from "../qa/QaDashboardView";
+import { ProjectMembersModal } from "../qa/ProjectMembersModal";
+import { SeverityBadge } from "../qa/ui";
 import { HeaderUtilities } from "../layout/HeaderUtilities";
 import { ProjectListView } from "./ProjectListView";
 import { ProjectSummaryView } from "./ProjectSummaryView";
@@ -31,6 +38,9 @@ import { IssueChatModal } from "./IssueChatModal";
 import { IssueTimelineModal } from "./IssueTimelineModal";
 import {
   Plus,
+  Users,
+  FlaskConical,
+  Bug,
   Search,
   Filter,
   Calendar,
@@ -125,6 +135,7 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
   } = useProjectStore();
 
   const project = currentProject || initialProject;
+  const [showMembersModal, setShowMembersModal] = useState(false);
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState("");
@@ -834,7 +845,14 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
     board: "Project board. Drag tickets between columns to update their status.",
     list: "Project list. Sort and review every ticket in one table.",
     summary: "Project summary. Track progress, workload and recent activity.",
+    backlog: "Backlog and sprints. Plan epics, stories and bugs into sprints and releases.",
+    testcases: "Test cases. Write, version and link tests to requirements.",
+    testruns: "Test plans and runs. Schedule cycles, execute tests and raise defects.",
+    mytests: "My tests. The runs assigned to you.",
+    releases: "Releases. Quality gates, readiness and approval.",
+    qa: "Quality overview. Execution progress, pass rate, defects and coverage.",
   };
+  const qaSection = isQaSection(activeSection);
 
   return (
     <div
@@ -946,6 +964,14 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                     onClick={() => {
                       setShowProjectMenu(false);
                       handleOpenEditProject();
+                    }}
+                  />
+                  <MenuRow
+                    Icon={Users}
+                    label="Team & roles"
+                    onClick={() => {
+                      setShowProjectMenu(false);
+                      setShowMembersModal(true);
                     }}
                   />
                   <MenuRow
@@ -1081,7 +1107,7 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                 Loading all tickets…
               </span>
             )}
-            {activeSection === "summary" ? (
+            {qaSection ? null : activeSection === "summary" ? (
               <FilterMenu
                 plain
                 label="Range"
@@ -1166,10 +1192,12 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                 />
               </>
             )}
-            <PrimaryPill onClick={() => openCreateTicket()} disabled={columns.length === 0}>
-              <Plus size={14} />
-              Create ticket
-            </PrimaryPill>
+            {!qaSection && (
+              <PrimaryPill onClick={() => openCreateTicket()} disabled={columns.length === 0}>
+                <Plus size={14} />
+                Create ticket
+              </PrimaryPill>
+            )}
           </div>
         </div>
       </header>
@@ -1407,6 +1435,36 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
                             <PriorityPill priority={ticket.priority} size="sm" />
                           </div>
 
+                          {/* QA: bug severity, linked tests passing, open bugs */}
+                          {(ticket.severity || (ticket as any).qaSummary?.testsTotal > 0 || (ticket as any).qaSummary?.openDefects > 0) && (
+                            <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                              <SeverityBadge severity={ticket.severity} />
+                              {(ticket as any).qaSummary?.testsTotal > 0 && (
+                                <span
+                                  title="Linked tests passing"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
+                                  style={{
+                                    backgroundColor: "var(--theme-fill-hover)",
+                                    color: "var(--theme-text-muted)",
+                                  }}
+                                >
+                                  <FlaskConical size={10} />
+                                  {(ticket as any).qaSummary.testsPassed}/{(ticket as any).qaSummary.testsTotal}
+                                </span>
+                              )}
+                              {(ticket as any).qaSummary?.openDefects > 0 && (
+                                <span
+                                  title="Open bugs"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
+                                  style={{ backgroundColor: "rgba(220,38,38,0.12)", color: DANGER }}
+                                >
+                                  <Bug size={10} />
+                                  {(ticket as any).qaSummary.openDefects}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
                           {/* Quick actions (hover) */}
                           <div
                             className="absolute top-2 right-2 hidden group-hover:flex items-center gap-0.5 rounded-lg border p-0.5"
@@ -1594,7 +1652,24 @@ export const ProjectBoardView: React.FC<ProjectBoardViewProps> = ({
             onOpenTicket={setViewingDetailTicket}
           />
         )
+      ) : qaSection ? (
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+          {activeSection === "backlog" && <BacklogView projectId={project.id} />}
+          {activeSection === "testcases" && <TestCasesView projectId={project.id} />}
+          {activeSection === "testruns" && <TestRunsView projectId={project.id} members={members} />}
+          {activeSection === "mytests" && <TestRunsView projectId={project.id} members={members} view="mine" />}
+          {activeSection === "releases" && <ReleasesView projectId={project.id} />}
+          {activeSection === "qa" && <QaDashboardView projectId={project.id} />}
+        </div>
       ) : null}
+
+      {showMembersModal && (
+        <ProjectMembersModal
+          projectId={project.id}
+          members={members}
+          onClose={() => setShowMembersModal(false)}
+        />
+      )}
 
       {/* Ticket Create / Edit Modal */}
       {showTicketModal && (

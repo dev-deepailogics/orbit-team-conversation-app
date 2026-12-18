@@ -26,6 +26,9 @@ import {
 } from '@/components/ui/icons';
 import { WorkspaceMember, ProjectColumn } from '@orbit/types';
 import { TicketTypeIcon } from './TicketTypeIcon';
+import { SeverityBadge } from '../qa/ui';
+import { TicketQaPanel } from '../qa/TicketQaPanel';
+import { useProjectAccess } from '../../lib/qaApi';
 import { MarkdownRenderer } from '../chat/MarkdownRenderer';
 import { api } from '../../lib/api';
 import {
@@ -77,6 +80,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
   const [newChecklistItem, setNewChecklistItem] = useState('');
   const [isSavingChecklist, setIsSavingChecklist] = useState(false);
   // Attachments save to the ticket as soon as they change (upload, paste or remove)
+  const access = useProjectAccess(projectId);
   const upload = useTicketAttachmentUpload(
     workspaceId,
     Array.isArray(ticket.images) ? ticket.images : [],
@@ -305,7 +309,10 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
               )}
             </Field>
             <Field Icon={AlertTriangle} label="Type">
-              <TicketTypeIcon type={ticket.type} showLabel />
+              <span className="flex items-center gap-2">
+                <TicketTypeIcon type={ticket.type} showLabel />
+                <SeverityBadge severity={(ticket as any).severity} />
+              </span>
             </Field>
             <Field Icon={AlertTriangle} label="Priority">
               <PriorityPill priority={(ticket.priority || 'MEDIUM').toUpperCase()} size="lg" />
@@ -370,6 +377,11 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
           <Section title={`Attachments${upload.attachments.length ? ` · ${upload.attachments.length}` : ''}`}>
             <TicketAttachmentsField upload={upload} showEmpty />
+          </Section>
+
+          {/* QA: covering tests, traced bugs, origin run */}
+          <Section title="Tests & traceability">
+            <TicketQaPanel projectId={projectId} ticketId={ticket.id} canWrite={access.write} />
           </Section>
 
           {ticket.testPlan && (

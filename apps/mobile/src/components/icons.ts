@@ -3,6 +3,7 @@
 // Add new icons here; file names are lucide's kebab-case names (see node_modules/lucide-react-native/dist/esm/icons).
 export type { LucideIcon } from 'lucide-react-native';
 export { default as ArrowRight } from 'lucide-react-native/icons/arrow-right';
+export { default as AtSign } from 'lucide-react-native/icons/at-sign';
 export { default as Bell } from 'lucide-react-native/icons/bell';
 export { default as Bold } from 'lucide-react-native/icons/letter-b';
 export { default as Bot } from 'lucide-react-native/icons/bot';
@@ -44,6 +45,7 @@ export { default as Lock } from 'lucide-react-native/icons/lock';
 export { default as LogOut } from 'lucide-react-native/icons/log-out';
 export { default as Maximize2 } from 'lucide-react-native/icons/maximize-2';
 export { default as Play } from 'lucide-react-native/icons/play';
+export { default as Megaphone } from 'lucide-react-native/icons/megaphone';
 export { default as MessageCircle } from 'lucide-react-native/icons/message-circle';
 export { default as MessageSquareText } from 'lucide-react-native/icons/message-square-text';
 export { default as MessagesSquare } from 'lucide-react-native/icons/messages-square';
@@ -78,3 +80,9 @@ export { default as VideoOff } from 'lucide-react-native/icons/video-off';
 export { default as Volume1 } from 'lucide-react-native/icons/volume-1';
 export { default as Volume2 } from 'lucide-react-native/icons/volume-2';
 export { default as X } from 'lucide-react-native/icons/x';
+export { default as Brush } from 'lucide-react-native/icons/brush';
+export { default as Circle } from 'lucide-react-native/icons/circle';
+export { default as MoveUpRight } from 'lucide-react-native/icons/move-up-right';
+export { default as Square } from 'lucide-react-native/icons/square';
+export { default as Type } from 'lucide-react-native/icons/type';
+export { default as Undo2 } from 'lucide-react-native/icons/undo-2';

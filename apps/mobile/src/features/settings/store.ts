@@ -12,7 +12,6 @@ export const THEME_OPTIONS: { value: ThemePreference; label: string; hint: strin
 
 // A display preference, not a secret, so AsyncStorage (not the Keychain) is the right home.
 const STORAGE_KEY = 'orbit_theme';
-const COMPRESS_KEY = 'orbit_compress_uploads';
 const BOTS_KEY = 'orbit_bots_in_messages';
 
 export const isThemePreference = (v: unknown): v is ThemePreference => v === 'system' || v === 'light' || v === 'dark';
@@ -20,9 +19,6 @@ export const isThemePreference = (v: unknown): v is ThemePreference => v === 'sy
 interface SettingsState {
   theme: ThemePreference;
   setTheme: (theme: ThemePreference) => void;
-  // Shrink photos when attaching them. On by default, like Slack.
-  compressUploads: boolean;
-  setCompressUploads: (on: boolean) => void;
   // Bot messages also show in a conversation's Messages tab (they always have their own Bots tab). Off by default.
   botsInMessages: boolean;
   setBotsInMessages: (on: boolean) => void;
@@ -40,13 +36,6 @@ export const useSettingsStore = create<SettingsState>(set => ({
     AsyncStorage.setItem(STORAGE_KEY, theme).catch(() => {});
   },
 
-  compressUploads: true,
-
-  setCompressUploads: on => {
-    set({ compressUploads: on });
-    AsyncStorage.setItem(COMPRESS_KEY, on ? '1' : '0').catch(() => {});
-  },
-
   botsInMessages: false,
 
   setBotsInMessages: on => {
@@ -55,11 +44,10 @@ export const useSettingsStore = create<SettingsState>(set => ({
   },
 
   hydrate: async () => {
-    const stored = await AsyncStorage.getMany([STORAGE_KEY, COMPRESS_KEY, BOTS_KEY]).catch(
+    const stored = await AsyncStorage.getMany([STORAGE_KEY, BOTS_KEY]).catch(
       () => ({}) as Record<string, string | null>,
     );
     const saved = stored[STORAGE_KEY];
-    if (stored[COMPRESS_KEY]) set({ compressUploads: stored[COMPRESS_KEY] === '1' });
     if (stored[BOTS_KEY]) set({ botsInMessages: stored[BOTS_KEY] === '1' });
     if (!isThemePreference(saved) || saved === 'system') return;
     colorScheme.set(saved);

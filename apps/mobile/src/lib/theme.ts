@@ -30,6 +30,9 @@ const light = {
   overlay: '#000000',
   // Icons/text on the overlay (media viewer). White in both schemes: primaryForeground is dark in dark mode.
   overlayForeground: '#FFFFFF',
+  // Mentions of you and @channel (Slack's yellow); mentions of others use accent/accentForeground.
+  highlight: '#FEF3C7',
+  highlightForeground: '#92400E',
 };
 
 export type Palette = typeof light;
@@ -61,6 +64,8 @@ const dark: Palette = {
   codeBg: '#111615',
   overlay: '#000000',
   overlayForeground: '#FFFFFF',
+  highlight: '#4A3A12',
+  highlightForeground: '#FCD34D',
 };
 
 export const palettes: Record<Scheme, Palette> = { light, dark };
@@ -78,6 +83,15 @@ export const avatarTones = ['#0F2C59', '#1D6FE0', '#0B6E79', '#3B4CCA', '#BC1F4E
 export const onSwatch = '#FFFFFF';
 export const priorityColors = { LOW: '#868686', MEDIUM: '#1D6FE0', HIGH: '#E8912D', URGENT: '#E01E5A' };
 export const swatches = ['#6B7280', '#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6'];
+// Ink for the image editor: drawn into the photo itself, so the same in both schemes.
+export const inkColors = [
+  { name: 'Red', value: '#E01E5A' },
+  { name: 'White', value: '#FFFFFF' },
+  { name: 'Black', value: '#000000' },
+  { name: 'Yellow', value: '#ECB22E' },
+  { name: 'Green', value: '#2EB67D' },
+  { name: 'Blue', value: '#1D6FE0' },
+];
 
 // One family per weight: RN's Android can only pick custom fonts by file name (regular/bold/italic), so
 // each static Rubik face is addressed by its own name on both platforms. Use these (or font-* classes), never fontWeight.

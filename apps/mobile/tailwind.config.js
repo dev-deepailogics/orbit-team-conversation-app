@@ -29,6 +29,10 @@ module.exports = {
         input: v('input'),
         ring: v('primary'),
         subtle: v('subtle'),
+        highlight: {
+          DEFAULT: v('highlight'),
+          foreground: v('highlight-foreground'),
+        },
         overlay: {
           DEFAULT: v('overlay'),
           foreground: v('overlay-foreground'),

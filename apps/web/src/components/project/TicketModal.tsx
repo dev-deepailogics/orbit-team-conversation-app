@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import { ProjectColumn, Ticket, TicketPriority, TicketType, WorkspaceMember } from '@orbit/types';
+import { DefectSeverity, ProjectColumn, Ticket, TicketPriority, TicketType, WorkspaceMember } from '@orbit/types';
+import { SEVERITIES, SEVERITY_META } from '../qa/ui';
 import { TICKET_TYPES } from '../../lib/ticketTypes';
 import { TicketTypeIcon } from './TicketTypeIcon';
 import { api } from '../../lib/api';
@@ -45,6 +46,8 @@ export interface TicketDraft {
   columnId: string;
   priority: TicketPriority;
   type: TicketType;
+  // Defects (BUG tickets) only
+  severity?: DefectSeverity;
   assigneeId: string | null;
   dueDate: string;
   // Stored as-is: labels may be strings or { name, color } objects.
@@ -115,6 +118,11 @@ export const TicketFields: React.FC<{
     display: <TicketTypeIcon type={t.value} showLabel />,
   }));
 
+  const severityOptions: SelectOption<DefectSeverity>[] = SEVERITIES.map((sv) => ({
+    value: sv,
+    label: SEVERITY_META[sv].label,
+  }));
+
   return (
     <>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -166,6 +174,15 @@ export const TicketFields: React.FC<{
         <Field label="Type">
           <SelectField value={draft.type} options={typeOptions} onChange={(type) => onChange({ type })} />
         </Field>
+        {draft.type === 'BUG' && (
+          <Field label="Severity">
+            <SelectField
+              value={draft.severity ?? 'MAJOR'}
+              options={severityOptions}
+              onChange={(severity) => onChange({ severity })}
+            />
+          </Field>
+        )}
         <Field label="Assignee">
           <SelectField
             searchable
@@ -309,6 +326,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({
     columnId: ticket?.columnId || defaultColumnId || columns[0]?.id || '',
     priority: ticket?.priority || 'MEDIUM',
     type: (ticket?.type as TicketType) || 'TASK',
+    severity: (ticket as any)?.severity || 'MAJOR',
     assigneeId: ticket?.assigneeId || null,
     dueDate: ticket?.dueDate ? new Date(ticket.dueDate).toISOString().split('T')[0] : '',
     labels: Array.isArray(ticket?.labels) ? ticket!.labels : [],
@@ -338,6 +356,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({
       columnId: draft.columnId,
       priority: draft.priority,
       type: draft.type,
+      severity: draft.type === 'BUG' ? (draft.severity ?? 'MAJOR') : null,
       assigneeId: draft.assigneeId || null,
       dueDate: draft.dueDate ? new Date(draft.dueDate).toISOString() : null,
       images: upload.attachments,
