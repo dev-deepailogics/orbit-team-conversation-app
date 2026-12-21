@@ -1,9 +1,8 @@
 'use client';
 
 import React from 'react';
-import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { Terminal, ArrowRight, Github, Sparkles, ShieldCheck } from '@/components/ui/icons';
+import { Terminal, Github, Sparkles, ShieldCheck } from '@/components/ui/icons';
 
 export function CtaBanner() {
   return (
@@ -27,17 +26,6 @@ export function CtaBanner() {
           <p className="mt-6 mb-8 text-base sm:text-xl text-zinc-300 max-w-2xl mx-auto leading-relaxed">
             Eliminate per-seat SaaS subscription taxes and regain full data privacy. Spin up your dedicated Zerorbit node in under 60 seconds.
           </p>
-
-          {/* CTAs */}
-          <div className="flex items-center justify-center gap-4">
-            <Link
-              href="https://wondercraftz.com/contact"
-              className="px-8 py-4 rounded-full bg-gradient-to-r from-indigo-500 via-indigo-600 to-cyan-500 text-white font-bold text-sm hover:opacity-95 transition-all shadow-xl shadow-indigo-600/30 flex items-center justify-center gap-2"
-            >
-              <span>Launch Interactive Web App</span>
-              <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
 
           {/* Trust points */}
           <div className="mt-8 pt-8 border-t border-white/10 flex flex-wrap items-center justify-center gap-6 text-xs text-zinc-400">

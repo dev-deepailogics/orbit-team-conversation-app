@@ -219,13 +219,6 @@ export function PricingView() {
                 </li>
               </ul>
             </div>
-
-            <Link
-              href="/contact"
-              className="w-full py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 text-center text-xs font-mono font-bold text-slate-900 dark:text-white transition-colors"
-            >
-              Contact Enterprise Sales
-            </Link>
           </div>
         </div>
       </section>

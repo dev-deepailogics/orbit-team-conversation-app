@@ -1,10 +1,8 @@
 'use client';
 
 import React, { useRef } from 'react';
-import Link from 'next/link';
 import { motion, useScroll, useTransform } from 'framer-motion';
 import {
-  ArrowRight,
   Shield,
   MessageSquare,
   Video,
@@ -148,22 +146,6 @@ export function HomeView() {
           >
             A unified workspace designed for modern team productivity. Chat in channels, brainstorm on collaborative whiteboard canvases, organize agile tickets, author rich documents, and manage team availability — all in one place.
           </motion.p>
-
-          {/* CTA */}
-          <motion.div
-            initial={{ opacity: 0, y: 24 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.6, ease: [0.22, 1, 0.36, 1] }}
-            className="flex items-center justify-center gap-4 mb-16"
-          >
-            <Link
-              href="https://wondercraftz.com/contact"
-              className="px-8 py-4 rounded-full bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:opacity-95 text-white font-bold text-sm transition-all shadow-xl shadow-indigo-600/25 flex items-center justify-center gap-2 group"
-            >
-              <span>Book a Demo</span>
-              <ArrowRight className="w-4 h-4 text-cyan-200 group-hover:translate-x-1 transition-transform" />
-            </Link>
-          </motion.div>
 
           {/* Oversized Kinetic Typography on Scroll */}
           <motion.div

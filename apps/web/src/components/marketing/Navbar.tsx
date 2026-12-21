@@ -24,7 +24,6 @@ interface NavLinkItem {
 const NAV_LINKS: NavLinkItem[] = [
   { label: 'Features', href: '/features' },
   { label: 'About', href: '/about' },
-  { label: 'Contact', href: 'https://wondercraftz.com/contact' },
 ];
 
 export function Navbar() {
