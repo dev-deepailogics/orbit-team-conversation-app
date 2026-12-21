@@ -37,8 +37,8 @@ export const metadata: Metadata = {
     apple: '/apple-icon.png',
   },
   title: {
-    default: 'Zerorbit - All-in-One Team Collaboration Workspace',
-    template: '%s | Zerorbit',
+    default: 'Zerorbits - All-in-One Team Collaboration Workspace',
+    template: '%s | Zerorbits',
   },
   description:
     'The unified team collaboration workspace. Chat channels, interactive canvas whiteboard, agile ticket boards, rich collaborative docs, team availability, and calling.',
@@ -53,18 +53,18 @@ export const metadata: Metadata = {
     'team chat',
     'voice and video calling',
   ],
-  authors: [{ name: 'Zerorbit Core Team' }],
+  authors: [{ name: 'Zerorbits Core Team' }],
   openGraph: {
-    title: 'Zerorbit - All-in-One Team Collaboration Workspace',
+    title: 'Zerorbits - All-in-One Team Collaboration Workspace',
     description:
       'All-in-one team workspace: channels, interactive whiteboard canvas, project tickets, collaborative documents, team availability, and calling.',
     url: 'https://zerorbits.com',
-    siteName: 'Zerorbit',
+    siteName: 'Zerorbits',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Zerorbit - All-in-One Team Collaboration Workspace',
+    title: 'Zerorbits - All-in-One Team Collaboration Workspace',
     description:
       'All-in-one team workspace: channels, interactive whiteboard canvas, project tickets, collaborative documents, team availability, and calling.',
   },

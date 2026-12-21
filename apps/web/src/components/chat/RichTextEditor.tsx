@@ -31,6 +31,9 @@ export interface MentionUser {
   displayName: string;
   avatarUrl?: string | null;
   status?: string;
+  /** A user group: `username` is its @handle and `displayName` its name. Picking it inserts `@handle`. */
+  isGroup?: boolean;
+  memberCount?: number;
 }
 
 export interface RichTextEditorRef {
@@ -401,6 +404,7 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
       // MarkdownRenderer maps the display name back to the member when the message is shown, and the server matches
       // @display name for notifications. @channel and names that would break the mention link keep the username.
       const display = user.displayName?.trim();
+      if (user.isGroup) return user.username; // the server notifies a group by its handle, never by its name
       return user !== CHANNEL_MENTION && display && !/[[\]()@]/.test(display) ? display : user.username;
     };
 
@@ -1228,7 +1232,7 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
                         : 'text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)]'
                     }`}
                   >
-                    {u === CHANNEL_MENTION ? (
+                    {u === CHANNEL_MENTION || u.isGroup ? (
                       <span className="shrink-0 w-5 h-5 rounded flex items-center justify-center bg-[var(--theme-bg-surface-hover)]">
                         <Users size={12} />
                       </span>
@@ -1250,6 +1254,7 @@ export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>
                         }`}
                       >
                         @{u.username}
+                        {u.isGroup && u.memberCount !== undefined && ` · ${u.memberCount} ${u.memberCount === 1 ? 'person' : 'people'}`}
                       </span>
                     </div>
                   </div>

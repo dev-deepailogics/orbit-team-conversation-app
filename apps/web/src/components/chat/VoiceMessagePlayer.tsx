@@ -51,6 +51,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({ src, dur
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fixingRef = useRef(false); // true while resolveDuration briefly jumps to the end: its events are not real
   const pendingSeekRef = useRef<number | null>(null);
+  const seekRef = useRef<(ms: number) => Promise<void>>(async () => {}); // seek() is declared after play(), which uses it
   const blobUrlRef = useRef<string | null>(null); // the downloaded clip, played from memory
   const generationRef = useRef(0); // bumped whenever playback is torn down, so a download that finishes late is dropped
   const [status, setStatus] = useState<Status>('idle');
@@ -165,18 +166,28 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({ src, dur
       audio = createAudio(url);
     }
     audio.playbackRate = rate;
-    if (pendingSeekRef.current !== null) {
-      audio.currentTime = pendingSeekRef.current / 1000; // before metadata this sets where playback will start
-      pendingSeekRef.current = null;
-    }
+    // A point picked before the clip loaded: start playing (muted), then jump there with seek(), which first works out
+    // the length. Recorded WebM can't seek until then, so setting currentTime here would quietly start from 0.
+    const startAt = pendingSeekRef.current;
+    pendingSeekRef.current = null;
+    if (startAt !== null) audio.muted = true;
     try {
       await audio.play();
     } catch (err) {
+      audio.muted = false;
       // A quick pause (or another message starting) interrupts play(): not an error.
       if ((err as DOMException)?.name === 'AbortError') return;
       console.warn('Voice message could not be played', err);
       setStatus('error');
       releasePlayback(id);
+      return;
+    }
+    if (startAt !== null) {
+      try {
+        await seekRef.current(startAt);
+      } finally {
+        audio.muted = false;
+      }
     }
   }, [id, rate, loadSource, createAudio]);
 
@@ -198,12 +209,14 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({ src, dur
   };
 
   const seek = useCallback(
-    async (ms: number) => {
+    // `andPlay`: a click on the waveform plays from there; keyboard steps only move the position.
+    async (ms: number, andPlay = false) => {
       const target = Math.max(0, Math.min(total, ms));
       setPositionMs(target);
       const audio = audioRef.current;
       if (!audio || audio.readyState < 1) {
         pendingSeekRef.current = target; // nothing loaded yet: playback will start from here
+        if (andPlay) void play();
         return;
       }
       const wasPlaying = !audio.paused;
@@ -218,10 +231,12 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({ src, dur
       if (audioRef.current !== audio) return; // disposed meanwhile
       audio.currentTime = target / 1000;
       if (wasPlaying) audio.play().catch(() => setStatus('paused'));
+      else if (andPlay) void play();
       else setStatus('paused');
     },
-    [total],
+    [total, play],
   );
+  seekRef.current = seek;
 
   const cycleRate = () => {
     const next = nextPlaybackRate(rate);
@@ -248,7 +263,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({ src, dur
     if (scrubMs === null) return;
     const target = msAt(e.clientX);
     setScrubMs(null);
-    void seek(target);
+    void seek(target, true);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     const current = scrubMs ?? positionMs;
@@ -327,6 +342,19 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({ src, dur
                 />
               );
             })}
+            {/* Slider thumb (like the mobile player's): marks the position, grows while dragged. */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute top-1/2 rounded-full transition-[width,height] duration-100"
+              style={{
+                width: scrubMs !== null ? 16 : 12,
+                height: scrubMs !== null ? 16 : 12,
+                left: `${progress * 100}%`,
+                transform: 'translate(-50%, -50%)',
+                background: 'var(--theme-primary)',
+                boxShadow: '0 0 0 2px var(--theme-bg-surface)',
+              }}
+            />
           </div>
           <span className="shrink-0 text-[11px] tabular-nums w-[34px] text-right" style={{ color: 'var(--theme-text-muted)' }}>
             {formatDuration(active ? shownMs : total)}

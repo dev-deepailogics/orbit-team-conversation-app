@@ -134,7 +134,7 @@ export function PricingView() {
               <div className="text-xs font-mono text-indigo-600 dark:text-indigo-400 uppercase tracking-wider mb-2 font-semibold">
                 Managed Platform
               </div>
-              <h2 className="font-display font-bold text-2xl text-slate-900 dark:text-white mb-2">Zerorbit Cloud Pro</h2>
+              <h2 className="font-display font-bold text-2xl text-slate-900 dark:text-white mb-2">Zerorbits Cloud Pro</h2>
               <p className="text-xs text-slate-600 dark:text-zinc-400 mb-6">
                 Zero devops headache. High-speed global edge clusters managed by our team.
               </p>
@@ -219,13 +219,6 @@ export function PricingView() {
                 </li>
               </ul>
             </div>
-
-            <Link
-              href="/contact"
-              className="w-full py-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 text-center text-xs font-mono font-bold text-slate-900 dark:text-white transition-colors"
-            >
-              Contact Enterprise Sales
-            </Link>
           </div>
         </div>
       </section>
@@ -237,7 +230,7 @@ export function PricingView() {
             <span>BILLING & DEPLOYMENT FAQS</span>
           </div>
           <h2 className="font-display font-black text-3xl sm:text-4xl text-slate-900 dark:text-white tracking-tight">
-            Frequently asked questions about Zerorbit pricing
+            Frequently asked questions about Zerorbits pricing
           </h2>
         </div>
 

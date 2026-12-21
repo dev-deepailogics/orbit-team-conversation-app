@@ -1,3 +1,18 @@
+/** Message markdown → one line of plain text: the OS notification shows its body literally, so `**bold**` would print asterisks. */
+export function toPlainText(markdown: string, maxLength = 200): string {
+  const text = (markdown ?? '')
+    .replace(/```\w*\n?([\s\S]*?)```/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(?:#{1,6}|>)\s?/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+    .replace(/(\*\*|__|~~)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(\*|_|`)(?=\S)([^\n]*?\S)\1/g, '$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length > maxLength ? `${text.slice(0, maxLength - 1).trimEnd()}…` : text;
+}
+
 export class DesktopNotifier {
   private static pending: Promise<boolean> | null = null;
 
@@ -32,7 +47,7 @@ export class DesktopNotifier {
 
     try {
       const notif = new Notification(title, {
-        body,
+        body: toPlainText(body),
         icon: icon || '/api/avatar/identicon/svg?seed=orbit',
         silent: true, // We use our sound manager for audio
       });

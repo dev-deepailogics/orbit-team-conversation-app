@@ -27,7 +27,7 @@ export const IncomingCallDialog: React.FC<IncomingCallDialogProps> = ({ onAccept
 
   if (!incomingCall || isActive) return null;
 
-  const title = incomingCall.channelType === 'DIRECT'
+  const title = (incomingCall.channelType === 'DIRECT' || incomingCall.channelType === 'GROUP_DIRECT')
     ? `Incoming Call from ${incomingCall.callerName}`
     : `${incomingCall.callerName} started a Call in #${incomingCall.channelName}`;
 

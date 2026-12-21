@@ -11,6 +11,7 @@ module.exports = {
     // lucide's react-native entries are .mjs, which the preset doesn't transform; its CJS build needs no transform.
     // In-memory AsyncStorage (the native module doesn't exist under Jest).
     '^@react-native-async-storage/async-storage$': '<rootDir>/node_modules/@react-native-async-storage/async-storage/lib/module/jest/AsyncStorageMock.js',
+    '^@react-native-clipboard/clipboard$': '<rootDir>/node_modules/@react-native-clipboard/clipboard/jest/clipboard-mock.js',
     '^lucide-react-native/icons/(.*)$': '<rootDir>/node_modules/lucide-react-native/dist/cjs/icons/$1.js',
   },
 };

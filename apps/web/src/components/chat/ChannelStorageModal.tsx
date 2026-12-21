@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/icons';
 import { api } from '../../lib/api';
 import { downloadHref, fileHref } from '../../lib/fileUrls';
+import { channelDisplayName, isDirectChannel } from '../../lib/channelName';
 import { formatFileSize, getFileCategory } from './FileAttachmentList';
 import { FilePreviewModal } from './FilePreviewModal';
 
@@ -149,7 +150,7 @@ export const ChannelStorageModal: React.FC<ChannelStorageModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-[var(--theme-text)] flex items-center gap-2">
-                <span>#{channel.name}</span>
+                <span>{isDirectChannel(channel) ? '' : '#'}{channelDisplayName(channel, currentUser?.id)}</span>
                 <span className="text-xs font-normal text-[var(--theme-text-muted)]">Files & Storage</span>
               </h2>
               <p className="text-xs text-[var(--theme-text-muted)] mt-0.5">

@@ -11,10 +11,14 @@ import { discardStagedUpload } from '../../lib/stagedUploads';
 import { useAnonStore } from '../../stores/anonStore';
 import { loadDraft, saveDraft, clearDraft } from '../../lib/drafts';
 import { useChatStore } from '../../stores/chatStore';
+import { useUserGroups } from '../../stores/userGroupStore';
+import { groupsToMentions } from '../../lib/groupMentions';
 import { EmojiPickerPopover } from './EmojiPickerPopover';
 import { AnonAvatar } from './AnonAvatar';
 import { BotAvatar } from '../bot/BotAvatar';
 import { getTopEmojis, recordEmojiUsage } from '../../lib/emojiStore';
+import { MessageEditBox } from './MessageEditBox';
+import { saveMessageEdit, type MessageEdit } from '../../lib/messageEdit';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { PollCard } from './PollCard';
 import { RichTextEditor, RichTextEditorRef } from './RichTextEditor';
@@ -139,7 +143,6 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
   const [topEmojis, setTopEmojis] = useState<string[]>(['👍', '❤️', '🔥', '🎉', '🚀']);
   const [showFormatting, setShowFormatting] = useState(true);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
-  const [editContent, setEditContent] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [deleteConfirmMessage, setDeleteConfirmMessage] = useState<Message | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -162,18 +165,13 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
     );
   const isSuperAdmin = currentUser?.systemRole === 'SUPER_ADMIN';
 
-  const handleSaveEdit = async (messageId: string) => {
-    if (!editContent.trim()) return;
+  const handleSaveEdit = async (message: Message, edit: MessageEdit) => {
     setIsSavingEdit(true);
     try {
-      const res = await api.patch(`/api/messages/${messageId}`, {
-        content: editContent.trim(),
-      });
-      useChatStore.getState().updateMessage(res.data);
+      useChatStore.getState().updateMessage(await saveMessageEdit(message, edit));
       setEditingMessageId(null);
-      setEditContent('');
     } catch (err: any) {
-      alert(err.response?.data?.error || 'Failed to edit message');
+      alert(err.response?.data?.error || uploadErrorMessage(err, 'Failed to edit message'));
     } finally {
       setIsSavingEdit(false);
     }
@@ -181,7 +179,6 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
 
   const handleCancelEdit = () => {
     setEditingMessageId(null);
-    setEditContent('');
   };
 
   const handleDeleteMessage = async () => {
@@ -244,6 +241,17 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
         status: u.status,
       }));
   }, [members, isParentAnon]);
+
+  // User groups can be @mentioned too, except where mentions don't reach anyone (anonymous rooms, 1:1 DMs).
+  const userGroups = useUserGroups(currentWorkspace?.id);
+  const channelType = useChatStore((s) => (s.currentChannel?.id === parentMessage.channelId ? s.currentChannel.type : undefined));
+  const composerMentions = React.useMemo(
+    () =>
+      isParentAnon || channelType === 'DIRECT' || mentionUsers.length === 0
+        ? mentionUsers
+        : [...groupsToMentions(userGroups), ...mentionUsers],
+    [mentionUsers, userGroups, isParentAnon, channelType],
+  );
 
   const handleMentionClick = (username: string) => {
     if (isParentAnon) return;
@@ -568,46 +576,17 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                 </span>
               </div>
             ) : editingMessageId === parentMessage.id ? (
-              <div className="mt-2 space-y-2">
-                <textarea
-                  value={editContent}
-                  onChange={(e) => setEditContent(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSaveEdit(parentMessage.id);
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      handleCancelEdit();
-                    }
-                  }}
-                  rows={2}
-                  autoFocus
-                  className="w-full text-xs p-2 rounded-lg bg-[var(--theme-bg-surface)] border border-[var(--theme-border)] text-[var(--theme-text)] focus:outline-none focus:ring-1 focus:ring-slack-activeChannel resize-y"
-                  placeholder="Edit message..."
-                />
-                <div className="flex items-center justify-between text-[10px] text-[var(--theme-text-muted)]">
-                  <span>escape to cancel • enter to save</span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleCancelEdit}
-                      disabled={isSavingEdit}
-                      className="px-2 py-0.5 rounded text-[10px] border border-[var(--theme-border)] text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] transition"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSaveEdit(parentMessage.id)}
-                      disabled={isSavingEdit || !editContent.trim()}
-                      className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slack-green text-white transition flex items-center gap-1"
-                    >
-                      {isSavingEdit ? 'Saving...' : 'Save'}
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <MessageEditBox
+                initialValue={parentMessage.content}
+                attachments={parentMessage.attachments}
+                workspaceId={currentWorkspace?.id ?? ''}
+                channelId={parentMessage.channelId}
+                uploaderId={currentUser?.id}
+                mentionUsers={composerMentions}
+                isSaving={isSavingEdit}
+                onSave={(edit) => handleSaveEdit(parentMessage, edit)}
+                onCancel={handleCancelEdit}
+              />
             ) : (
               <>
                 {parentMessage.poll ? (
@@ -728,7 +707,6 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                 <button
                   onClick={() => {
                     setEditingMessageId(parentMessage.id);
-                    setEditContent(parentMessage.content);
                   }}
                   title="Edit message"
                   className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
@@ -856,46 +834,18 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                     </span>
                   </div>
                 ) : editingMessageId === reply.id ? (
-                  <div className="mt-2 space-y-2">
-                    <textarea
-                      value={editContent}
-                      onChange={(e) => setEditContent(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          handleSaveEdit(reply.id);
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          handleCancelEdit();
-                        }
-                      }}
-                      rows={2}
-                      autoFocus
-                      className="w-full text-xs p-2 rounded-lg bg-[var(--theme-bg-surface)] border border-[var(--theme-border)] text-[var(--theme-text)] focus:outline-none focus:ring-1 focus:ring-slack-activeChannel resize-y"
-                      placeholder="Edit reply..."
-                    />
-                    <div className="flex items-center justify-between text-[10px] text-[var(--theme-text-muted)]">
-                      <span>escape to cancel • enter to save</span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={handleCancelEdit}
-                          disabled={isSavingEdit}
-                          className="px-2 py-0.5 rounded text-[10px] border border-[var(--theme-border)] text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] transition"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSaveEdit(reply.id)}
-                          disabled={isSavingEdit || !editContent.trim()}
-                          className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slack-green text-white transition flex items-center gap-1"
-                        >
-                          {isSavingEdit ? 'Saving...' : 'Save'}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                  <MessageEditBox
+                    initialValue={reply.content}
+                    attachments={reply.attachments}
+                    workspaceId={currentWorkspace?.id ?? ''}
+                    channelId={reply.channelId}
+                    uploaderId={currentUser?.id}
+                    mentionUsers={composerMentions}
+                    isSaving={isSavingEdit}
+                    placeholder="Edit reply..."
+                    onSave={(edit) => handleSaveEdit(reply, edit)}
+                    onCancel={handleCancelEdit}
+                  />
                 ) : (
                   <>
                     {/* Quoted Message in Thread */}
@@ -1031,7 +981,6 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
                     <button
                       onClick={() => {
                         setEditingMessageId(reply.id);
-                        setEditContent(reply.content);
                       }}
                       title="Edit reply"
                       className="p-1 text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:bg-[var(--theme-bg-surface-hover)] rounded transition"
@@ -1185,7 +1134,7 @@ export const ThreadSidebar: React.FC<ThreadSidebarProps> = ({
             autoFocus={true}
             placeholder={isParentAnon ? 'Reply anonymously...' : 'Reply...'}
             showToolbar={showFormatting}
-            mentionUsers={mentionUsers}
+            mentionUsers={composerMentions}
             minHeight="44px"
             onTyping={(text) => {
               setContent(text);

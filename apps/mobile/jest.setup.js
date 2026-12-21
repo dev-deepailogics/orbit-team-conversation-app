@@ -20,3 +20,5 @@ jest.mock('react-native-reanimated', () => {
 jest.mock('react-native-compressor', () => ({ Image: { compress: jest.fn() }, Video: { compress: jest.fn() } }));
 // Skia's own jestSetup loads CanvasKit (wasm), far more than tests that never open the image editor need.
 jest.mock('@shopify/react-native-skia', () => ({}));
+// Nitro module with no native side under Jest; tests never record.
+jest.mock('react-native-nitro-sound', () => ({ createSound: jest.fn() }));

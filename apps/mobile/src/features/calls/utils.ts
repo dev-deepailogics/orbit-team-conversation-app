@@ -9,7 +9,7 @@ export function resolveLiveKitUrl(url: string, serverUrl: string): string {
 }
 
 export function incomingCallTitle(call: IncomingCall): string {
-  return call.channelType === 'DIRECT'
+  return (call.channelType === 'DIRECT' || call.channelType === 'GROUP_DIRECT')
     ? `Incoming call from ${call.callerName}`
     : `${call.callerName} started a call in #${call.channelName}`;
 }

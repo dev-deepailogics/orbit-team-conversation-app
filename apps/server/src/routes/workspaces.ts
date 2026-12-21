@@ -374,6 +374,8 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       await prisma.channelMember.deleteMany({
         where: { userId: memberUserId, channel: { workspaceId, type: 'PUBLIC' } },
       });
+      // Guests can't be in user groups either.
+      await prisma.userGroupMember.deleteMany({ where: { userId: memberUserId, group: { workspaceId } } });
     }
 
     const member = await prisma.workspaceMember.update({
@@ -453,6 +455,9 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
         channelId: { in: channels.map((c) => c.id) },
       },
     });
+
+    // ...and from the workspace's user groups, so @group never reaches (or adds) someone who is no longer in it.
+    await prisma.userGroupMember.deleteMany({ where: { userId: memberUserId, group: { workspaceId } } });
 
     if (fastify.io) {
       fastify.io.in(`user:${memberUserId}`).socketsLeave(availabilityViewersRoom(workspaceId));

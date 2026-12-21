@@ -17,6 +17,7 @@ import { Channel, Message, UserProfile } from '@orbit/types';
 import { api } from '../../lib/api';
 import { useChatStore } from '../../stores/chatStore';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { channelDisplayName, isDirectChannel } from '../../lib/channelName';
 import { useTimeFormat } from '../../lib/timeFormat';
 
 interface PinnedMessagesModalProps {
@@ -104,7 +105,7 @@ export const PinnedMessagesModal: React.FC<PinnedMessagesModalProps> = ({
                   {pinnedMessages.length}
                 </span>
               </h2>
-              <p className="text-xs text-[var(--theme-text-muted)]">#{channel.name}</p>
+              <p className="text-xs text-[var(--theme-text-muted)]">{isDirectChannel(channel) ? '' : '#'}{channelDisplayName(channel, currentUser?.id)}</p>
             </div>
           </div>
 

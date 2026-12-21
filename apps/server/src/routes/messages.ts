@@ -63,8 +63,12 @@ const reactionSchema = z.object({
   emoji: z.string().min(1),
 });
 
+// Text, plus optionally files to add and ids of the message's own files to remove. The text may be empty only if
+// the message still has a file afterwards (checked in the route, which knows what the message holds).
 const editMessageSchema = z.object({
-  content: z.string().min(1, 'Message content cannot be empty'),
+  content: z.string(),
+  attachments: z.array(attachmentInputSchema).max(10).optional(),
+  removeAttachmentIds: z.array(z.string()).max(50).optional(),
 });
 
 // The full set of options the voter now picks; [] takes their vote back
@@ -612,10 +616,40 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       return reply.status(400).send({ error: parseResult.error.errors[0].message });
     }
 
+    const { content, attachments: added, removeAttachmentIds } = parseResult.data;
+
+    // Files being removed must be this message's own; files being added must be the caller's own uploads (same
+    // checks as sending). Both are settled before anything changes, so a rejected edit changes nothing.
+    const kept = await prisma.attachment.findMany({
+      where: { messageId, isDeleted: false },
+      select: { id: true, fileKey: true },
+    });
+    const removed = kept.filter((a) => removeAttachmentIds?.includes(a.id));
+    const prepared = await prepareAttachments(userId, access.channel.workspaceId, added);
+    if (!prepared.ok) return reply.status(400).send({ error: prepared.error });
+    if (!content.trim() && kept.length - removed.length + prepared.items.length === 0) {
+      return reply.status(400).send({ error: 'Message content cannot be empty' });
+    }
+
+    if (removed.length > 0) {
+      await prisma.attachment.updateMany({ where: { id: { in: removed.map((a) => a.id) }, messageId }, data: { isDeleted: true } });
+      await deleteUnusedFiles(removed.map((a) => a.fileKey));
+      for (const a of removed) {
+        const payload = { fileId: a.id, messageId, channelId: access.message.channelId, workspaceId: access.channel.workspaceId };
+        fastify.io?.to(`channel:${access.message.channelId}`).emit(SOCKET_EVENTS.FILE_DELETE, payload);
+      }
+    }
+    await applyAttachments(prepared.items, {
+      messageId,
+      channelId: access.message.channelId,
+      workspaceId: access.channel.workspaceId,
+      uploaderId: userId,
+    });
+
     const updated = await prisma.message.update({
       where: { id: messageId },
       data: {
-        content: parseResult.data.content,
+        content: content.trim(),
         isEdited: true,
       },
       include: {

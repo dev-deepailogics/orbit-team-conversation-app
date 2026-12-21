@@ -88,7 +88,7 @@ export default function LoginPage() {
   return (
     <AuthShell
       title="Welcome back"
-      subtitle="Sign in to your Zerorbit workspace"
+      subtitle="Sign in to your Zerorbits workspace"
     >
       <AuthError message={error} />
 

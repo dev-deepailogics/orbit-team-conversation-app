@@ -5,6 +5,8 @@ import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin
 import { getMessaging, type MulticastMessage } from 'firebase-admin/messaging';
 import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
+import { toPlainText } from './plainText.js';
+import { isDirectChannel } from './channelName.js';
 
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || '';
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || '';
@@ -113,7 +115,7 @@ export interface CallPush {
 // Android gets data only so the app draws its own ringing notification with Answer/Decline (apps/mobile index.js).
 // iOS has no such hook without CallKit/PushKit, so it gets a plain alert; tapping it rings in-app.
 export async function notifyCallStarted(userIds: string[], call: CallPush) {
-  const title = call.channelType === 'DIRECT' ? `Incoming call from ${call.callerName}` : `${call.callerName} started a call in #${call.channelName}`;
+  const title = isDirectChannel(call.channelType) ? `Incoming call from ${call.callerName}` : `${call.callerName} started a call in #${call.channelName}`;
   await multicast(userIds, `call:${call.channelId}`, {
     data: { type: 'call', ...call },
     android: { priority: 'high', ttl: 30_000 },
@@ -237,8 +239,8 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
     : msg.user?.displayName || msg.user?.username || msg.bot?.name || 'New message';
   const where = isDM ? '' : ` in #${msg.channel.name}`;
   const title = msg.parentMessageId ? `${sender} replied in a thread${where}` : `${sender}${where}`;
-  const text = content.trim();
-  const bodyText = text ? text.slice(0, 160) : isVoice ? 'Sent a voice message' : attachments ? 'Sent an attachment' : 'New message';
+  const text = toPlainText(content, 160);
+  const bodyText = text ? text :isVoice ? 'Sent a voice message' : attachments ? 'Sent an attachment' : 'New message';
 
   // A tap opens the conversation (an override can point elsewhere, e.g. at the message someone was mentioned in).
   // Thread replies open the thread itself (the web app reads ?threadId= on load) and stack per thread, like mobile.

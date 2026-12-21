@@ -146,6 +146,19 @@ export interface Workspace {
   };
 }
 
+/** A named set of workspace members: added to a channel together, or @mentioned by its handle (@sales). */
+export interface UserGroup {
+  id: string;
+  workspaceId: string;
+  name: string;
+  /** The @mention token: lowercase letters, digits, "-" and "_". Never changes after creation. */
+  handle: string;
+  description: string | null;
+  memberIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WorkspaceMember {
   id: string;
   workspaceId: string;

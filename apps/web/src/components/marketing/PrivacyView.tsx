@@ -36,19 +36,19 @@ export function PrivacyView() {
             1. The Self-Hosted Zero-Telemetry Guarantee
           </h2>
           <p>
-            When you run Zerorbit using our official Docker Compose distribution or directly from source on your own VPS or private cloud, <strong>zero telemetry or conversation logs are sent back to Zerorbit or any third party</strong>.
+            When you run Zerorbits using our official Docker Compose distribution or directly from source on your own VPS or private cloud, <strong>zero telemetry or conversation logs are sent back to Zerorbits or any third party</strong>.
           </p>
           <p>
-            Zerorbit does not include Google Analytics, Facebook Pixels, Sentry phone-home telemetry, or hidden tracking beacons. Your user records, channels, direct messages, passwords, and file uploads are stored strictly in your local PostgreSQL database and disk volume.
+            Zerorbits does not include Google Analytics, Facebook Pixels, Sentry phone-home telemetry, or hidden tracking beacons. Your user records, channels, direct messages, passwords, and file uploads are stored strictly in your local PostgreSQL database and disk volume.
           </p>
         </div>
 
         <div className="space-y-4">
           <h2 className="font-display font-bold text-xl text-slate-900 dark:text-white">
-            2. Managed Cloud Services (Zerorbit Cloud Pro)
+            2. Managed Cloud Services (Zerorbits Cloud Pro)
           </h2>
           <p>
-            For customers utilizing our managed cloud infrastructure (Zerorbit Cloud Pro), we collect only the minimal data necessary to deliver the service:
+            For customers utilizing our managed cloud infrastructure (Zerorbits Cloud Pro), we collect only the minimal data necessary to deliver the service:
           </p>
           <ul className="list-disc pl-6 space-y-2 text-slate-600 dark:text-zinc-400">
             <li><strong>Account Information:</strong> Name, work email address, hashed passwords (salted with bcrypt, cost factor 12), and profile avatar URLs.</li>
@@ -62,10 +62,10 @@ export function PrivacyView() {
             3. WebRTC Audio & Video Calling Privacy
           </h2>
           <p>
-            Zerorbit audio and video calls are routed through a containerized WebRTC calling engine. Media streams (audio tracks, video frames, and screen share captures) are encrypted in transit using DTLS-SRTP.
+            Zerorbits audio and video calls are routed through a containerized WebRTC calling engine. Media streams (audio tracks, video frames, and screen share captures) are encrypted in transit using DTLS-SRTP.
           </p>
           <p>
-            Zerorbit does <strong>not</strong> record, transcribe, or store audio/video calling streams on server disks unless the workspace administrator explicitly enables call archiving.
+            Zerorbits does <strong>not</strong> record, transcribe, or store audio/video calling streams on server disks unless the workspace administrator explicitly enables call archiving.
           </p>
         </div>
 
@@ -83,7 +83,7 @@ export function PrivacyView() {
             5. Security & Encryption Standards
           </h2>
           <p>
-            All network communication to Zerorbit instances is mandated over TLS 1.3. WebSocket connections upgrade through secure <code className="text-indigo-600 dark:text-indigo-400 font-mono">wss://</code> protocols. Databases are encrypted at rest with AES-256.
+            All network communication to Zerorbits instances is mandated over TLS 1.3. WebSocket connections upgrade through secure <code className="text-indigo-600 dark:text-indigo-400 font-mono">wss://</code> protocols. Databases are encrypted at rest with AES-256.
           </p>
         </div>
 
@@ -92,7 +92,7 @@ export function PrivacyView() {
             6. Subprocessors
           </h2>
           <p>
-            For customers on our managed Zerorbit Cloud Pro plan, we utilize tier-1 sovereign infrastructure providers including Hetzner Cloud (EU) and AWS (US-East). We maintain signed Data Processing Agreements (DPAs) in compliance with GDPR Art. 28.
+            For customers on our managed Zerorbits Cloud Pro plan, we utilize tier-1 sovereign infrastructure providers including Hetzner Cloud (EU) and AWS (US-East). We maintain signed Data Processing Agreements (DPAs) in compliance with GDPR Art. 28.
           </p>
         </div>
 

@@ -23,6 +23,7 @@ import { prisma } from "@orbit/db";
 import { UPLOAD_LIMITS } from "@orbit/types";
 import { authRoutes } from "./routes/auth.js";
 import { workspaceRoutes } from "./routes/workspaces.js";
+import { userGroupRoutes } from "./routes/userGroups.js";
 import { channelRoutes } from "./routes/channels.js";
 import { messageRoutes } from "./routes/messages.js";
 import { huddleRoutes } from "./routes/huddles.js";
@@ -329,6 +330,7 @@ async function bootstrap() {
   // Register Routes
   await fastify.register(authRoutes, { prefix: "/api/auth" });
   await fastify.register(workspaceRoutes, { prefix: "/api/workspaces" });
+  await fastify.register(userGroupRoutes, { prefix: "/api/workspaces" });
   await fastify.register(channelRoutes, { prefix: "/api/channels" });
   await fastify.register(messageRoutes, { prefix: "/api/messages" });
   await fastify.register(huddleRoutes, { prefix: "/api/huddles" });

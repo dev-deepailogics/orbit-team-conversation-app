@@ -1,4 +1,4 @@
-import type { Attachment, Message, MessageSource, Reaction } from '@orbit/types';
+import type { Attachment, Message, MessageSource, Reaction, VoiceMessageMeta } from '@orbit/types';
 import { api } from '@/lib/api';
 
 export interface MessagePage {
@@ -31,7 +31,10 @@ export async function getMessages(
 }
 
 // What /api/files/upload returns: stored on disk, but only saved to the DB once the message is sent.
-export type StagedAttachment = Pick<Attachment, 'fileUrl' | 'fileName' | 'fileType' | 'fileSize' | 'fileKey' | 'storageProvider'>;
+// `voice` is added to a recorded voice message so the server marks it as one.
+export type StagedAttachment = Pick<Attachment, 'fileUrl' | 'fileName' | 'fileType' | 'fileSize' | 'fileKey' | 'storageProvider'> & {
+  voice?: VoiceMessageMeta;
+};
 
 export interface LocalFile {
   uri: string;
@@ -53,6 +56,12 @@ export async function uploadFile(channelId: string, file: LocalFile): Promise<St
 
 export async function sendMessage(channelId: string, content: string, attachments: StagedAttachment[] = []): Promise<Message> {
   const res = await api.post<Message>(`/api/channels/${channelId}/messages`, { content, attachments });
+  return res.data;
+}
+
+// Quoting a message from another channel is a forward: the server copies its content and files into the target.
+export async function forwardMessage(channelId: string, messageId: string): Promise<Message> {
+  const res = await api.post<Message>(`/api/channels/${channelId}/messages`, { quotedMessageId: messageId });
   return res.data;
 }
 

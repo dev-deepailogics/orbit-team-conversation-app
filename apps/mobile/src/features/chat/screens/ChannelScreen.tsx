@@ -282,6 +282,8 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
           onTyping={handleTyping}
           mentionMembers={mentionMembersOf(channel)}
           channelMention={!direct}
+          // Not in anonymous channels: a voice gives you away.
+          voice={!!channel && !channel.isAnonymous}
         />
       </KeyboardAvoidingView>
 

@@ -2,9 +2,10 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Channel } from '@orbit/types';
-import { Hash, Lock, Mask, Search } from '@/components/ui/icons';
+import { Hash, Lock, Mask, Search, Users } from '@/components/ui/icons';
 import { api } from '../../lib/api';
 import { useChatStore } from '../../stores/chatStore';
+import { useUserGroups } from '../../stores/userGroupStore';
 import { Avatar } from '../project/projectViewUtils';
 import {
   ModalShell,
@@ -70,6 +71,22 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
       .filter((u) => !q || `${u.displayName} ${u.username} ${u.email || ''}`.toLowerCase().includes(q));
   }, [people, picked, query]);
 
+  // A group is a shortcut for adding all of its people at once; they then show up (and can be removed) one by one.
+  const userGroups = useUserGroups(workspaceId);
+  const groupMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const pickedIds = new Set(picked.map((p) => p.id));
+    return userGroups
+      .filter((g) => !q || `${g.name} ${g.handle}`.toLowerCase().includes(q))
+      .map((g) => ({ group: g, toAdd: people.filter((u) => g.memberIds.includes(u.id) && !pickedIds.has(u.id)) }))
+      .filter((m) => m.toAdd.length > 0);
+  }, [userGroups, people, picked, query]);
+
+  const addGroup = (toAdd: any[]) => {
+    setPicked((p) => [...p, ...toAdd]);
+    setQuery('');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const finalName = toChannelName(name).replace(/^-+|-+$/g, '');
@@ -93,14 +110,17 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
         type: isPrivate ? 'PRIVATE' : 'PUBLIC',
         isAnonymous,
       });
+      // The add-members response is the channel with everyone in it; the create response only has its creator.
+      let channel: Channel = res.data;
       if (picked.length) {
         try {
-          await api.post(`/api/channels/${res.data.id}/members`, { userIds: picked.map((p) => p.id) });
+          const added = await api.post<Channel>(`/api/channels/${res.data.id}/members`, { userIds: picked.map((p) => p.id) });
+          channel = added.data;
         } catch (err) {
           console.error('Channel created, but adding members failed', err);
         }
       }
-      onCreated(res.data);
+      onCreated(channel);
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to create channel');
       setIsSubmitting(false);
@@ -232,7 +252,28 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
                 className="absolute left-0 right-0 top-full mt-1 z-[60] max-h-60 overflow-y-auto rounded-xl border p-1 shadow-xl"
                 style={{ backgroundColor: 'var(--theme-bg-app)', borderColor: 'var(--theme-border)' }}
               >
-                {matches.length === 0 && (
+                {groupMatches.map(({ group, toAdd }) => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    onClick={() => addGroup(toAdd)}
+                    className="w-full h-10 px-2.5 rounded-lg flex items-center gap-2.5 text-left transition hover:bg-[var(--theme-fill-hover)]"
+                  >
+                    <span
+                      className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: 'var(--theme-bg-surface-hover)', color: 'var(--theme-text-muted)' }}
+                    >
+                      <Users size={13} />
+                    </span>
+                    <span className="text-sm font-medium truncate" style={{ color: 'var(--theme-text)' }}>
+                      {group.name}
+                    </span>
+                    <span className="text-xs truncate" style={{ color: 'var(--theme-text-muted)' }}>
+                      Group · add {toAdd.length} {toAdd.length === 1 ? 'person' : 'people'}
+                    </span>
+                  </button>
+                ))}
+                {matches.length === 0 && groupMatches.length === 0 && (
                   <p className="px-2.5 py-2 text-[13px]" style={{ color: 'var(--theme-text-muted)' }}>
                     {people.length === 0
                       ? 'No one else is in this workspace yet'

@@ -24,7 +24,6 @@ interface NavLinkItem {
 const NAV_LINKS: NavLinkItem[] = [
   { label: 'Features', href: '/features' },
   { label: 'About', href: '/about' },
-  { label: 'Contact', href: 'https://wondercraftz.com/contact' },
 ];
 
 export function Navbar() {
@@ -81,7 +80,7 @@ export function Navbar() {
           <Link
             href="/"
             className="flex items-center gap-2.5 group focus:outline-none text-slate-900 dark:text-white"
-            aria-label="Zerorbit Home"
+            aria-label="Zerorbits Home"
           >
             <Lockup mark={36} color="currentColor" />
           </Link>
@@ -140,7 +139,7 @@ export function Navbar() {
             >
               <span className="absolute inset-0 bg-gradient-to-r from-indigo-500 via-purple-500 to-cyan-400 rounded-full animate-gradient opacity-90 group-hover:opacity-100 transition-opacity" />
               <span className="relative px-4 py-2 rounded-full bg-indigo-600 text-white dark:bg-zinc-950 dark:text-white flex items-center gap-1.5 group-hover:bg-opacity-90 transition-all font-semibold shadow-sm">
-                <span>Open Zerorbit</span>
+                <span>Open Zerorbits</span>
                 <ArrowRight className="w-4 h-4 text-cyan-200 dark:text-cyan-400 group-hover:translate-x-0.5 transition-transform" />
               </span>
             </Link>

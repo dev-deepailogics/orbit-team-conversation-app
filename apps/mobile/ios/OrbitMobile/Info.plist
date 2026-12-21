@@ -36,7 +36,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Orbit uses your camera when you turn on video in a call.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Orbit uses your microphone so others can hear you in calls.</string>
+	<string>Orbit uses your microphone so others can hear you in calls and to record voice messages.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Orbit saves photos and videos you download to your library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -492,7 +492,16 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
           select: { id: true, username: true, displayName: true, avatarUrl: true },
         },
         channel: {
-          select: { id: true, name: true, type: true },
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            // DM channels have a generated name ("dm-gbNg-wU1k"): show the other people instead.
+            members: {
+              where: { userId: { not: userId } },
+              select: { user: { select: { displayName: true, username: true } } },
+            },
+          },
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -535,7 +544,17 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       formattedTotal: formatBytes(totalBytes),
       fileCount: attachments.length,
       categories,
-      recentFiles: attachments.slice(0, 30),
+      recentFiles: attachments.slice(0, 30).map(({ channel, ...file }) => ({
+        ...file,
+        channel: channel && {
+          id: channel.id,
+          type: channel.type,
+          name:
+            channel.type === 'DIRECT' || channel.type === 'GROUP_DIRECT'
+              ? channel.members.map((m) => m.user.displayName || m.user.username).join(', ') || 'Direct message'
+              : channel.name,
+        },
+      })),
     });
   });
 

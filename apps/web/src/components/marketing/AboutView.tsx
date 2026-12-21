@@ -35,7 +35,7 @@ const VALUES = [
     icon: Zap,
     title: 'Ludicrous Speed & Unified Flow',
     description:
-      'We obsess over latency and flow. From instant chat updates to zero-lag whiteboard drawing and real-time ticket sync, Zerorbit brings your team into one responsive environment.',
+      'We obsess over latency and flow. From instant chat updates to zero-lag whiteboard drawing and real-time ticket sync, Zerorbits brings your team into one responsive environment.',
   },
   {
     icon: Code2,
@@ -104,7 +104,7 @@ export function AboutView() {
           </h1>
 
           <p className="text-base sm:text-xl text-slate-600 dark:text-zinc-400 max-w-2xl mx-auto leading-relaxed mb-10">
-            Zerorbit was founded on a simple conviction: modern teams deserve an all-in-one platform where messaging, whiteboarding, project tickets, documents, and availability work seamlessly together.
+            Zerorbits was founded on a simple conviction: modern teams deserve an all-in-one platform where messaging, whiteboarding, project tickets, documents, and availability work seamlessly together.
           </p>
         </div>
       </section>
@@ -122,7 +122,7 @@ export function AboutView() {
             This fragmentation creates silos, slows down decision-making, and piles on expensive per-seat software subscription fees.
           </p>
           <p className="text-indigo-600 dark:text-indigo-400 font-semibold">
-            We built Zerorbit to bring everything together into a unified, high-speed workspace. Chat in channels, ideate on collaborative whiteboard canvases, organize project tickets, create rich documents, and view live team availability — all in one place.
+            We built Zerorbits to bring everything together into a unified, high-speed workspace. Chat in channels, ideate on collaborative whiteboard canvases, organize project tickets, create rich documents, and view live team availability — all in one place.
           </p>
         </div>
       </section>
@@ -207,7 +207,7 @@ export function AboutView() {
             Built with a global community
           </h2>
           <p className="text-sm text-slate-600 dark:text-zinc-400 leading-relaxed mb-8">
-            Zerorbit is maintained by Wondercraftz engineers and contributors across 30+ countries. Whether writing code, reporting bugs, or drafting documentation, your contribution is welcomed.
+            Zerorbits is maintained by Wondercraftz engineers and contributors across 30+ countries. Whether writing code, reporting bugs, or drafting documentation, your contribution is welcomed.
           </p>
           {/* <a
             href="https://github.com"

@@ -83,6 +83,7 @@ model User {
   // Relations
   ownedWorkspaces   Workspace[]       @relation("WorkspaceOwner")
   memberships       WorkspaceMember[]
+  userGroupMemberships UserGroupMember[]
   channelMemberships ChannelMember[]
   messages          Message[]
   reactions         Reaction[]
@@ -205,6 +206,7 @@ model Workspace {
   attachments Attachment[]
   canvases    Canvas[]
   recordings  Recording[]
+  userGroups  UserGroup[]
 
   @@index([slug])
   @@index([ownerId])
@@ -224,6 +226,38 @@ model WorkspaceMember {
 
   @@unique([workspaceId, userId])
   @@index([workspaceId])
+  @@index([userId])
+}
+
+// A named set of workspace members ("Sales"): added to a channel in one go, or @mentioned by its handle (@sales) to
+// notify all of them. Members are plain workspace members (never guests); membership rows go when either side goes.
+model UserGroup {
+  id          String   @id @default(uuid())
+  workspaceId String
+  name        String
+  // The @mention token: lowercase letters, digits, "-" and "_". Fixed once created so mentions in old messages stay valid.
+  handle      String
+  description String?
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  members   UserGroupMember[]
+
+  @@unique([workspaceId, handle])
+  @@index([workspaceId])
+}
+
+model UserGroupMember {
+  groupId  String
+  userId   String
+  addedAt  DateTime @default(now())
+
+  group UserGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, userId])
   @@index([userId])
 }
 

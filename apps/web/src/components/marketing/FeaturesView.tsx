@@ -52,7 +52,7 @@ export function FeaturesView() {
         <div className="max-w-4xl mx-auto">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-400 text-xs font-mono mb-6">
             <Sparkles className="w-3.5 h-3.5 text-cyan-500 dark:text-cyan-400" />
-            <span>DEEP DIVE INTO ZERORBIT CAPABILITIES</span>
+            <span>DEEP DIVE INTO ZERORBITS CAPABILITIES</span>
           </div>
 
           <h1 className="font-display font-black text-4xl sm:text-6xl lg:text-7xl text-slate-900 dark:text-white tracking-tight leading-[1.05] mb-6">
@@ -60,7 +60,7 @@ export function FeaturesView() {
           </h1>
 
           <p className="text-base sm:text-xl text-slate-600 dark:text-zinc-400 max-w-2xl mx-auto leading-relaxed mb-10">
-            Explore Zerorbit's full workspace suite: interactive whiteboard canvas, project ticket tracking, rich collaborative documents, team availability check-ins, and focused channels with voice calling.
+            Explore Zerorbits' full workspace suite: interactive whiteboard canvas, project ticket tracking, rich collaborative documents, team availability check-ins, and focused channels with voice calling.
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-4">
@@ -91,7 +91,7 @@ export function FeaturesView() {
             </h2>
 
             <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 leading-relaxed">
-              Main channels shouldn't become chaotic firehoses. Zerorbit introduces threaded discussions that keep side conversations nested and organized without cluttering your team’s main feed.
+              Main channels shouldn't become chaotic firehoses. Zerorbits introduces threaded discussions that keep side conversations nested and organized without cluttering your team’s main feed.
             </p>
 
             <ul className="space-y-3 text-sm text-slate-700 dark:text-zinc-300">
@@ -256,7 +256,7 @@ export function FeaturesView() {
             </h2>
 
             <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 leading-relaxed">
-              No need to switch to Zoom or Google Meet for ad-hoc standups. Zerorbit includes high-performance WebRTC media calling that delivers broadcast-grade audio, multi-party video grids, and crisp desktop screen sharing directly inside your channels.
+              No need to switch to Zoom or Google Meet for ad-hoc standups. Zerorbits includes high-performance WebRTC media calling that delivers broadcast-grade audio, multi-party video grids, and crisp desktop screen sharing directly inside your channels.
             </p>
 
             <ul className="space-y-3 text-sm text-slate-700 dark:text-zinc-300">
@@ -289,7 +289,7 @@ export function FeaturesView() {
             </h2>
 
             <p className="text-sm sm:text-base text-slate-600 dark:text-zinc-400 leading-relaxed">
-              Ditch external whiteboard tools. Zerorbit features an infinite collaborative canvas where your team can sketch diagrams, wireframe user interfaces, place color-coded sticky notes, draw geometric shapes, and brainstorm with live multiplayer cursors.
+              Ditch external whiteboard tools. Zerorbits features an infinite collaborative canvas where your team can sketch diagrams, wireframe user interfaces, place color-coded sticky notes, draw geometric shapes, and brainstorm with live multiplayer cursors.
             </p>
 
             <ul className="space-y-3 text-sm text-slate-700 dark:text-zinc-300">

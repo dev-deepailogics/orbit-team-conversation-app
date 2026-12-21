@@ -121,6 +121,10 @@ test('only authors edit; authors and workspace admins delete; nothing once delet
   expect(messagePermissions(msg({ userId: 'u2' }), 'me', false)).toEqual({ canEdit: false, canDelete: false });
   expect(messagePermissions(msg({ userId: 'u2' }), 'me', true)).toEqual({ canEdit: false, canDelete: true });
   expect(messagePermissions(msg({ userId: 'me', isDeleted: true }), 'me', true)).toEqual({ canEdit: false, canDelete: false });
+  // A forward (quote from another channel) is a read-only copy; a same-channel quote is still editable.
+  const fwd = msg({ userId: 'me', quotedMessage: msg({ id: 'q', channelId: 'c2' }) });
+  expect(messagePermissions(fwd, 'me', false)).toEqual({ canEdit: false, canDelete: true });
+  expect(messagePermissions(msg({ userId: 'me', quotedMessage: msg({ id: 'q' }) }), 'me', false).canEdit).toBe(true);
 });
 
 describe('messageChangeLabel', () => {
