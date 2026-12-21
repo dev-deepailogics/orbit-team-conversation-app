@@ -68,6 +68,8 @@ import { getTopEmojis, recordEmojiUsage } from "../../lib/emojiStore";
 import { CanvasView } from "../whiteboard/CanvasView";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { RichTextEditor, RichTextEditorRef } from "./RichTextEditor";
+import { MessageEditBox } from "./MessageEditBox";
+import { saveMessageEdit, type MessageEdit } from "../../lib/messageEdit";
 import { useRecorderStore } from "../../stores/recorderStore";
 import {
   FileAttachmentList,
@@ -339,7 +341,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showSidePanel, setShowSidePanel] = useState(false);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
-  const [editContent, setEditContent] = useState("");
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [deleteConfirmMessage, setDeleteConfirmMessage] =
     useState<Message | null>(null);
@@ -890,27 +891,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
-  const handleSaveEdit = async (messageId: string) => {
-    if (!editContent.trim()) return;
+  const handleSaveEdit = async (message: Message, edit: MessageEdit) => {
     setIsSavingEdit(true);
     try {
-      const res = await api.patch(`/api/messages/${messageId}`, {
-        content: editContent.trim(),
-      });
-      useChatStore.getState().updateMessage(res.data);
+      useChatStore.getState().updateMessage(await saveMessageEdit(message, edit));
       setEditingMessageId(null);
-      setEditContent("");
     } catch (err: any) {
-      alert(err.response?.data?.error || "Failed to edit message");
+      alert(err.response?.data?.error || uploadErrorMessage(err, "Failed to edit message"));
     } finally {
       setIsSavingEdit(false);
     }
   };
 
-  const handleCancelEdit = () => {
-    setEditingMessageId(null);
-    setEditContent("");
-  };
+  const handleCancelEdit = () => setEditingMessageId(null);
 
   const handleDeleteMessage = async () => {
     if (!deleteConfirmMessage) return;
@@ -2019,96 +2012,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                   </span>
                                 </div>
                               ) : editingMessageId === msg.id ? (
-                                <div className="mt-2 space-y-2">
-                                  <textarea
-                                    value={editContent}
-                                    onChange={(e) =>
-                                      setEditContent(e.target.value)
-                                    }
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter" && !e.shiftKey) {
-                                        e.preventDefault();
-                                        handleSaveEdit(msg.id);
-                                      } else if (e.key === "Escape") {
-                                        e.preventDefault();
-                                        handleCancelEdit();
-                                      }
-                                    }}
-                                    rows={3}
-                                    autoFocus
-                                    className="w-full text-sm p-2.5 rounded-lg border focus:outline-none focus:ring-1 resize-y"
-                                    style={{
-                                      backgroundColor:
-                                        "var(--theme-bg-surface)",
-                                      borderColor: "var(--theme-border)",
-                                      color: "var(--theme-text-primary)",
-                                    }}
-                                    placeholder="Edit message..."
-                                  />
-                                  <div className="flex items-center justify-between text-xs">
-                                    <span
-                                      style={{
-                                        color: "var(--theme-text-muted)",
-                                      }}
-                                      className="text-[11px]"
-                                    >
-                                      escape to{" "}
-                                      <button
-                                        type="button"
-                                        onClick={handleCancelEdit}
-                                        className="underline hover:opacity-80"
-                                      >
-                                        cancel
-                                      </button>{" "}
-                                      • enter to{" "}
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSaveEdit(msg.id)}
-                                        className="underline hover:opacity-80"
-                                      >
-                                        save
-                                      </button>
-                                    </span>
-                                    <div className="flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={handleCancelEdit}
-                                        disabled={isSavingEdit}
-                                        className="px-3 py-1 rounded text-xs font-medium border hover:bg-black/5 dark:hover:bg-[var(--theme-bg-surface-hover)] transition"
-                                        style={{
-                                          borderColor: "var(--theme-border)",
-                                          color: "var(--theme-text-primary)",
-                                        }}
-                                      >
-                                        Cancel
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSaveEdit(msg.id)}
-                                        disabled={
-                                          isSavingEdit || !editContent.trim()
-                                        }
-                                        className="px-3 py-1 rounded text-xs font-semibold text-[var(--theme-primary-text)] transition flex items-center gap-1.5 shadow-sm"
-                                        style={{
-                                          backgroundColor:
-                                            "var(--theme-primary)",
-                                        }}
-                                      >
-                                        {isSavingEdit ? (
-                                          <>
-                                            <Loader2
-                                              size={12}
-                                              className="animate-spin"
-                                            />
-                                            <span>Saving...</span>
-                                          </>
-                                        ) : (
-                                          "Save Changes"
-                                        )}
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
+                                <MessageEditBox
+                                  initialValue={msg.content}
+                                  attachments={msg.attachments}
+                                  workspaceId={channel.workspaceId}
+                                  channelId={channel.id}
+                                  uploaderId={currentUser?.id}
+                                  mentionUsers={composerMentions}
+                                  isSaving={isSavingEdit}
+                                  onSave={(edit) => handleSaveEdit(msg, edit)}
+                                  onCancel={handleCancelEdit}
+                                />
                               ) : (
                                 <>
                                   {/* Quoted Message Preview Box */}
@@ -2488,7 +2402,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                       : []),
                                     { key: "todo", label: "Add to to-dos", Icon: ListChecks, onClick: () => addTodoFromMessage(msg) },
                                     ...(canEdit
-                                      ? [{ key: "edit", label: "Edit message", Icon: Pencil, onClick: () => { setEditingMessageId(msg.id); setEditContent(msg.content); } }]
+                                      ? [{ key: "edit", label: "Edit message", Icon: Pencil, onClick: () => setEditingMessageId(msg.id) }]
                                       : []),
                                     ...(canDelete
                                       ? [{ key: "delete", label: "Delete message", Icon: Trash2, danger: true, onClick: () => setDeleteConfirmMessage(msg) }]
