@@ -6,6 +6,7 @@ import { getMessaging, type MulticastMessage } from 'firebase-admin/messaging';
 import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
 import { toPlainText } from './plainText.js';
+import { isDirectChannel } from './channelName.js';
 
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || '';
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || '';
@@ -114,7 +115,7 @@ export interface CallPush {
 // Android gets data only so the app draws its own ringing notification with Answer/Decline (apps/mobile index.js).
 // iOS has no such hook without CallKit/PushKit, so it gets a plain alert; tapping it rings in-app.
 export async function notifyCallStarted(userIds: string[], call: CallPush) {
-  const title = call.channelType === 'DIRECT' ? `Incoming call from ${call.callerName}` : `${call.callerName} started a call in #${call.channelName}`;
+  const title = isDirectChannel(call.channelType) ? `Incoming call from ${call.callerName}` : `${call.callerName} started a call in #${call.channelName}`;
   await multicast(userIds, `call:${call.channelId}`, {
     data: { type: 'call', ...call },
     android: { priority: 'high', ttl: 30_000 },

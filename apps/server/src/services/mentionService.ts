@@ -6,6 +6,7 @@ import { messageIdWithPushOverride } from './pushService.js';
 import { unreadMessageSql } from './unread.js';
 import { findMentionedGroups } from './userGroups.js';
 import { toPlainText } from './plainText.js';
+import { isDirectChannel } from './channelName.js';
 
 export async function handleMessageMentions({
   workspaceId,
@@ -65,6 +66,8 @@ export async function handleMessageMentions({
     const mentionedIds = new Set(matchMentionedUserIds(content, candidates, authorId));
     const uniqueTargets = candidates.filter((u) => mentionedIds.has(u.id));
     // Plain text for the notification body; the bot DM below quotes it inside markdown, where plain text is fine too.
+    // A DM's own name is generated ("dm-ab12-cd34"), so it is never shown: say what kind of conversation it is.
+    const channelLabel = isDirectChannel(channel.type) ? 'a direct message' : `#${channel.name}`;
     const cleanSnippet = toPlainText(content, 250);
 
     // 5b. @channel, or @<group> (a user group's handle): one in-app notification per channel member it reaches who
@@ -87,7 +90,7 @@ export async function handleMessageMentions({
               userId: m.userId,
               workspaceId,
               type: 'MENTION' as const,
-              title: `${authorName} mentioned ${label} in #${channel.name}`,
+              title: `${authorName} mentioned ${label} in ${channelLabel}`,
               body: cleanSnippet,
               channelId: channel.id,
               messageId,
@@ -114,8 +117,8 @@ export async function handleMessageMentions({
     );
 
     const locationText = parentMessageId
-      ? `in a thread in [#${channel.name}](channel://${channel.id})`
-      : `in [#${channel.name}](channel://${channel.id})`;
+      ? `in a thread in [${channelLabel}](channel://${channel.id})`
+      : `in [${channelLabel}](channel://${channel.id})`;
     // In-app link the web app opens at that exact message (and its thread): message://<channel>/<message>[/<parent>]
     const messageLink = `message://${channel.id}/${messageId}${parentMessageId ? `/${parentMessageId}` : ''}`;
 
@@ -127,7 +130,7 @@ export async function handleMessageMentions({
           userId: targetUser.id,
           workspaceId,
           type: 'MENTION',
-          title: `${authorName} mentioned you in #${channel.name}`,
+          title: `${authorName} mentioned you in ${channelLabel}`,
           body: cleanSnippet,
           channelId: channel.id,
           messageId,

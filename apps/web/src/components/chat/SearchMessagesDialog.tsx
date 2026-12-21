@@ -28,6 +28,8 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { FilePreviewModal } from './FilePreviewModal';
 import { downloadHref } from '../../lib/fileUrls';
 import { useTimeFormat } from '../../lib/timeFormat';
+import { channelDisplayName, isDirectChannel } from '../../lib/channelName';
+import { useAuthStore } from '../../stores/authStore';
 
 interface SearchMessagesDialogProps {
   isOpen: boolean;
@@ -138,6 +140,7 @@ export const SearchMessagesDialog: React.FC<SearchMessagesDialogProps> = ({
 }) => {
   const timeFormat = useTimeFormat();
   const [query, setQuery] = useState('');
+  const myId = useAuthStore((s) => s.user?.id);
   const [selectedChannelId, setSelectedChannelId] = useState<string>(currentChannel?.id || 'all');
   const [selectedUserId, setSelectedUserId] = useState<string>('all');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
@@ -456,10 +459,10 @@ export const SearchMessagesDialog: React.FC<SearchMessagesDialogProps> = ({
 
   const channelOptions = [
     { value: 'all', label: `All of ${workspace.name}` },
-    ...(currentChannel ? [{ value: currentChannel.id, label: `#${currentChannel.name} (current)` }] : []),
+    ...(currentChannel ? [{ value: currentChannel.id, label: `${isDirectChannel(currentChannel) ? '@' : '#'}${channelDisplayName(currentChannel, myId)} (current)` }] : []),
     ...channels
       .filter((c) => c.id !== currentChannel?.id)
-      .map((c) => ({ value: c.id, label: `${c.type === 'DIRECT' ? '@' : '#'} ${c.name}` })),
+      .map((c) => ({ value: c.id, label: `${isDirectChannel(c) ? '@' : '#'} ${channelDisplayName(c, myId)}` })),
   ];
   const personOptions = [
     { value: 'all', label: 'Anyone' },
