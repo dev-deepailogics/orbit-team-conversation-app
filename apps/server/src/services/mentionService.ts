@@ -5,6 +5,7 @@ import { extractMentionTokens, matchMentionedUserIds, mentionsChannel } from './
 import { messageIdWithPushOverride } from './pushService.js';
 import { unreadMessageSql } from './unread.js';
 import { findMentionedGroups } from './userGroups.js';
+import { toPlainText } from './plainText.js';
 
 export async function handleMessageMentions({
   workspaceId,
@@ -63,7 +64,8 @@ export async function handleMessageMentions({
     const candidates = members.map((m) => m.user).filter((u): u is NonNullable<typeof u> => !!u);
     const mentionedIds = new Set(matchMentionedUserIds(content, candidates, authorId));
     const uniqueTargets = candidates.filter((u) => mentionedIds.has(u.id));
-    const cleanSnippet = content.length > 250 ? `${content.slice(0, 247)}...` : content;
+    // Plain text for the notification body; the bot DM below quotes it inside markdown, where plain text is fine too.
+    const cleanSnippet = toPlainText(content, 250);
 
     // 5b. @channel, or @<group> (a user group's handle): one in-app notification per channel member it reaches who
     // hasn't muted the channel (not the author, not anyone personally mentioned: they get the fuller notice below).
