@@ -33,7 +33,7 @@ const FOOTER_COLUMNS = [
   {
     title: "Company",
     links: [
-      { label: "About Zerorbit", href: "/about" },
+      { label: "About Zerorbits", href: "/about" },
       { label: "Manifesto", href: "/about#manifesto" },
       { label: "Brand Assets", href: "/about" },
     ],

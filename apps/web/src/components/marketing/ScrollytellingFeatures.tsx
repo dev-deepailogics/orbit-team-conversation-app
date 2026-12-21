@@ -105,7 +105,7 @@ export function ScrollytellingFeatures() {
           Engineered from the ground up for high-velocity teams
         </h2>
         <p className="mt-4 text-base text-slate-600 dark:text-zinc-400">
-          Click or scroll through the core pillars that make Zerorbit radically faster and more secure than legacy team messengers.
+          Click or scroll through the core pillars that make Zerorbits radically faster and more secure than legacy team messengers.
         </p>
       </div>
 

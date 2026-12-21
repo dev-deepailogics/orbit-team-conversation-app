@@ -34,7 +34,7 @@ const POSTS = [
   },
   {
     slug: 'migrating-slack-bots-to-orbit',
-    title: 'Migrating 200+ Slack Bots and Incoming Webhooks to Zerorbit in 15 Minutes',
+    title: 'Migrating 200+ Slack Bots and Incoming Webhooks to Zerorbits in 15 Minutes',
     excerpt:
       'How Orbit’s drop-in Slack xoxb- token emulation allows your CI/CD pipelines, Sentry alerts, and custom bots to switch endpoints without changing payload formats.',
     category: 'Tutorials',
@@ -82,9 +82,9 @@ const POSTS = [
   },
   {
     slug: 'vps-deployment-docker-guide',
-    title: 'Running Zerorbit in Production on a $20 VPS: Sizing, Backups, and Reverse Proxy',
+    title: 'Running Zerorbits in Production on a $20 VPS: Sizing, Backups, and Reverse Proxy',
     excerpt:
-      'Everything you need to know about spinning up Zerorbit with Docker Compose, Nginx SSL certificates, and automated PostgreSQL backup cron jobs.',
+      'Everything you need to know about spinning up Zerorbits with Docker Compose, Nginx SSL certificates, and automated PostgreSQL backup cron jobs.',
     category: 'DevOps',
     readTime: '5 min read',
     date: 'Sep 19, 2026',
@@ -127,7 +127,7 @@ export function BlogView() {
           </div>
 
           <h1 className="font-display font-black text-4xl sm:text-6xl lg:text-7xl text-slate-900 dark:text-white tracking-tight leading-[1.05] mb-6">
-            Zerorbit Engineering & Resources
+            Zerorbits Engineering & Resources
           </h1>
 
           <p className="text-base sm:text-xl text-slate-600 dark:text-zinc-400 max-w-2xl mx-auto leading-relaxed mb-8">

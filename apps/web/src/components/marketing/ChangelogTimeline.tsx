@@ -61,7 +61,7 @@ const ENTRIES: ChangelogEntry[] = [
     date: 'October 12, 2026',
     title: 'Slack-Compatible Bearer Token (xoxb-) Bot Engine',
     summary:
-      'Seamlessly point your Slack bots, incoming webhooks, and slash commands directly at your Zerorbit instance without rewriting third-party integrations.',
+      'Seamlessly point your Slack bots, incoming webhooks, and slash commands directly at your Zerorbits instance without rewriting third-party integrations.',
     category: 'New',
     tags: ['Developer API', 'Bots', 'Webhooks'],
     highlights: [

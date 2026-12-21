@@ -28,7 +28,7 @@ export function WhatsNewView() {
           </div>
 
           <h1 className="font-display font-black text-4xl sm:text-6xl lg:text-7xl text-slate-900 dark:text-white tracking-tight leading-[1.05] mb-6">
-            What's new in Zerorbit
+            What's new in Zerorbits
           </h1>
 
           <p className="text-base sm:text-xl text-slate-600 dark:text-zinc-400 max-w-2xl mx-auto leading-relaxed mb-8">

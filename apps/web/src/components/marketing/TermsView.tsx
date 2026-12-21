@@ -25,7 +25,7 @@ export function TermsView() {
           </h1>
 
           <p className="text-base text-slate-600 dark:text-zinc-400 max-w-xl mx-auto">
-            Please read these terms carefully before accessing or using Zerorbit self-hosted software or managed cloud services.
+            Please read these terms carefully before accessing or using Zerorbits self-hosted software or managed cloud services.
           </p>
         </div>
       </section>
@@ -36,7 +36,7 @@ export function TermsView() {
             1. Acceptance of Terms
           </h2>
           <p>
-            By downloading, deploying, accessing, or using Zerorbit (including the self-hosted codebase, Docker images, and cloud-hosted tiers), you agree to be bound by these Terms of Service. If you are entering into this agreement on behalf of a company or organization, you represent that you have authority to bind that entity.
+            By downloading, deploying, accessing, or using Zerorbits (including the self-hosted codebase, Docker images, and cloud-hosted tiers), you agree to be bound by these Terms of Service. If you are entering into this agreement on behalf of a company or organization, you represent that you have authority to bind that entity.
           </p>
         </div>
 
@@ -45,7 +45,7 @@ export function TermsView() {
             2. Platform Licensing & Usage
           </h2>
           <p>
-            The core Zerorbit repository is licensed under community licensing guidelines. You are free to inspect, modify, and self-host the software in accordance with the terms of that license.
+            The core Zerorbits repository is licensed under community licensing guidelines. You are free to inspect, modify, and self-host the software in accordance with the terms of that license.
           </p>
           <p>
             You agree not to remove, alter, or obscure any copyright notices, trademarks, or proprietary markings present in the source distributions.
@@ -57,12 +57,12 @@ export function TermsView() {
             3. Acceptable Use Policy
           </h2>
           <p>
-            You agree not to use Zerorbit (either self-hosted or cloud-hosted) to:
+            You agree not to use Zerorbits (either self-hosted or cloud-hosted) to:
           </p>
           <ul className="list-disc pl-6 space-y-2 text-slate-600 dark:text-zinc-400">
             <li>Engage in unlawful harassment, distribution of malicious payloads, or phishing attacks.</li>
             <li>Attempt to reverse-engineer or disrupt our managed cloud servers or other tenants.</li>
-            <li>Circumvent licensing keys or usage tiers on Zerorbit Cloud Pro clusters.</li>
+            <li>Circumvent licensing keys or usage tiers on Zerorbits Cloud Pro clusters.</li>
           </ul>
         </div>
 
@@ -71,7 +71,7 @@ export function TermsView() {
             4. Managed Subscriptions & Service Level Agreements
           </h2>
           <p>
-            For customers on paid plans (Zerorbit Cloud Pro and Enterprise), fees are billed in advance on a monthly or annual cadence. We commit to a 99.99% uptime availability for core message delivery and WebRTC SFU routing. In the event of an unscheduled outage exceeding our SLA, service credits will be issued according to your Enterprise agreement.
+            For customers on paid plans (Zerorbits Cloud Pro and Enterprise), fees are billed in advance on a monthly or annual cadence. We commit to a 99.99% uptime availability for core message delivery and WebRTC SFU routing. In the event of an unscheduled outage exceeding our SLA, service credits will be issued according to your Enterprise agreement.
           </p>
         </div>
 
@@ -80,7 +80,7 @@ export function TermsView() {
             5. Disclaimer of Warranties & Limitation of Liability
           </h2>
           <p>
-            To the maximum extent permitted by applicable law, the self-hosted edition is provided "AS IS", without warranty of any kind. Zerorbit Inc. shall not be liable for any indirect, incidental, punitive, or consequential damages resulting from data loss or server misconfigurations on self-hosted instances.
+            To the maximum extent permitted by applicable law, the self-hosted edition is provided "AS IS", without warranty of any kind. Zerorbits Inc. shall not be liable for any indirect, incidental, punitive, or consequential damages resulting from data loss or server misconfigurations on self-hosted instances.
           </p>
         </div>
 
