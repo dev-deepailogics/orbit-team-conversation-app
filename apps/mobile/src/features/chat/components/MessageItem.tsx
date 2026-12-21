@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { Image, Platform, Pressable, View } from 'react-native';
-import { ChevronRight, Download, Play } from '@/components/icons';
+import { ChevronRight, Download, Forward, Play } from '@/components/icons';
 import type { Message } from '@orbit/types';
 import { Avatar } from '@/components/Avatar';
 import { Text } from '@/components/ui/text';
@@ -18,6 +18,7 @@ import {
   isVideo,
   previewKind,
   deletedLabel,
+  isForward,
   isNewDay,
   messageChangeLabel,
   senderAvatarUrl,
@@ -97,6 +98,18 @@ export const MessageItem = memo(function MessageItemView({
               </Text>
               {!!m.bot && <Text className="rounded bg-muted px-1 text-2xs font-bold text-muted-foreground">APP</Text>}
               <Text className="text-xs text-muted-foreground">{formatTime(m.createdAt)}</Text>
+            </View>
+          )}
+
+          {!m.isDeleted && isForward(m) && (
+            <View className="flex-row items-center gap-1">
+              <Forward size={12} color={colors.mutedForeground} />
+              <Text className="shrink text-xs text-muted-foreground" numberOfLines={1}>
+                Forwarded from {senderName(m.quotedMessage!)}
+                {m.quotedMessage!.channel && !['DIRECT', 'GROUP_DIRECT'].includes(m.quotedMessage!.channel.type)
+                  ? ` in #${m.quotedMessage!.channel.name}`
+                  : ''}
+              </Text>
             </View>
           )}
 

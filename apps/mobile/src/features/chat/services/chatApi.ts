@@ -59,6 +59,12 @@ export async function sendMessage(channelId: string, content: string, attachment
   return res.data;
 }
 
+// Quoting a message from another channel is a forward: the server copies its content and files into the target.
+export async function forwardMessage(channelId: string, messageId: string): Promise<Message> {
+  const res = await api.post<Message>(`/api/channels/${channelId}/messages`, { quotedMessageId: messageId });
+  return res.data;
+}
+
 export interface ThreadPage {
   parent: Message;
   replies: Message[]; // oldest → newest

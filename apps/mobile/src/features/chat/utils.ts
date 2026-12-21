@@ -13,10 +13,13 @@ import { SERVER_URL } from '@/lib/config';
 // Socket payloads for normal channels don't carry isSelf, so fall back to comparing ids.
 export const isMine = (m: Message, myId: string | undefined) => !!m.isSelf || (!!myId && m.userId === myId);
 
-// Mirrors apps/server/src/routes/messages.ts: only authors edit; authors and workspace admins delete.
+// A forward quotes a message from another channel; it's a read-only copy.
+export const isForward = (m: Message) => !!m.quotedMessage && m.quotedMessage.channelId !== m.channelId;
+
+// Mirrors apps/server/src/routes/messages.ts: only authors edit (never forwards); authors and workspace admins delete.
 export function messagePermissions(m: Message, myId: string | undefined, isAdmin: boolean) {
   const mine = !m.bot && !m.isDeleted && isMine(m, myId);
-  return { canEdit: mine, canDelete: !m.isDeleted && (mine || isAdmin) };
+  return { canEdit: mine && !isForward(m), canDelete: !m.isDeleted && (mine || isAdmin) };
 }
 
 export function senderName(m: Message): string {
