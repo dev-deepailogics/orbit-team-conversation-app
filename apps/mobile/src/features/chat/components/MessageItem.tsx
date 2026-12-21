@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Image, Pressable, View } from 'react-native';
+import { Image, Platform, Pressable, View } from 'react-native';
 import { ChevronRight, Download, Play } from '@/components/icons';
 import type { Message } from '@orbit/types';
 import { Avatar } from '@/components/Avatar';
@@ -29,6 +29,8 @@ import { downloadFile } from '../download';
 import { openFilePreview, openGallery } from '../filePreview';
 import { PDF_THUMBNAIL_MAX_BYTES, PdfThumbnail } from './PdfThumbnail';
 import { MarkdownText } from './MarkdownText';
+import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+import { playableOn } from '../voice';
 import { mentionDirectoryOf } from '../mentions';
 import { useAuthStore } from '@/features/auth/store';
 import { useWorkspaceStore } from '@/features/workspaces/store';
@@ -59,8 +61,10 @@ export const MessageItem = memo(function MessageItemView({
   const reactions = groupReactions(m.reactions, myId);
   const name = senderName(m);
   const attachments = (m.attachments ?? []).filter(a => !a.isDeleted);
-  const media = attachments.filter(a => isMedia(a.fileType));
-  const files = attachments.filter(a => !isMedia(a.fileType));
+  // A voice message is always shown by the voice player, whatever its file is.
+  const voices = attachments.filter(a => a.isVoiceMessage);
+  const media = attachments.filter(a => !a.isVoiceMessage && isMedia(a.fileType));
+  const files = attachments.filter(a => !a.isVoiceMessage && !isMedia(a.fileType));
   const changeLabel = messageChangeLabel(m);
   // Cached per members array (mentionDirectoryOf), so this selector returns the same array until members change.
   const mentionMembers = useWorkspaceStore(s =>
@@ -109,6 +113,30 @@ export const MessageItem = memo(function MessageItemView({
               </View>
             )
           )}
+
+          {!m.isDeleted &&
+            voices.map(v => (
+              <View key={v.id} className="mt-1.5 max-w-[340px] rounded-xl border border-border py-1.5 pl-2 pr-1">
+                <VoiceMessagePlayer
+                  uri={fileUrl(v)}
+                  authed
+                  durationMs={v.durationMs ?? 0}
+                  waveform={v.waveform}
+                  playable={playableOn(Platform.OS, v.fileType, v.fileName)}
+                  trailing={
+                    <Pressable
+                      onPress={() => downloadFile(v)}
+                      hitSlop={8}
+                      className="h-9 w-9 items-center justify-center rounded-full active:bg-muted"
+                      accessibilityRole="button"
+                      accessibilityLabel="Download voice message"
+                    >
+                      <Download size={17} color={colors.mutedForeground} />
+                    </Pressable>
+                  }
+                />
+              </View>
+            ))}
 
           {!m.isDeleted && media.length > 0 && (
             <View className="mt-1.5 flex-row flex-wrap gap-1.5">

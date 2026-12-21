@@ -86,3 +86,6 @@ export { default as MoveUpRight } from 'lucide-react-native/icons/move-up-right'
 export { default as Square } from 'lucide-react-native/icons/square';
 export { default as Type } from 'lucide-react-native/icons/type';
 export { default as Undo2 } from 'lucide-react-native/icons/undo-2';
+export { default as Pause } from 'lucide-react-native/icons/pause';
+export { default as RotateCcw } from 'lucide-react-native/icons/rotate-ccw';
+export { default as TriangleAlert } from 'lucide-react-native/icons/triangle-alert';

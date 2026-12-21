@@ -130,6 +130,7 @@ export function ThreadScreen({ route, navigation }: ScreenProps<'Thread'>) {
           onSend={handleSend}
           mentionMembers={mentionMembersOf(channel)}
           channelMention={!!channel && !isDirect(channel)}
+          voice={!!channel && !channel.isAnonymous}
         />
       </KeyboardAvoidingView>
 

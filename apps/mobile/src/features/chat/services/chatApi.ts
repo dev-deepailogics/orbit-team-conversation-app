@@ -1,4 +1,4 @@
-import type { Attachment, Message, MessageSource, Reaction } from '@orbit/types';
+import type { Attachment, Message, MessageSource, Reaction, VoiceMessageMeta } from '@orbit/types';
 import { api } from '@/lib/api';
 
 export interface MessagePage {
@@ -31,7 +31,10 @@ export async function getMessages(
 }
 
 // What /api/files/upload returns: stored on disk, but only saved to the DB once the message is sent.
-export type StagedAttachment = Pick<Attachment, 'fileUrl' | 'fileName' | 'fileType' | 'fileSize' | 'fileKey' | 'storageProvider'>;
+// `voice` is added to a recorded voice message so the server marks it as one.
+export type StagedAttachment = Pick<Attachment, 'fileUrl' | 'fileName' | 'fileType' | 'fileSize' | 'fileKey' | 'storageProvider'> & {
+  voice?: VoiceMessageMeta;
+};
 
 export interface LocalFile {
   uri: string;

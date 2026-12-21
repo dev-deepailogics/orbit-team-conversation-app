@@ -59,8 +59,9 @@ export const MIN_BAR = 4;
 
 /**
  * Turns the loudness samples taken while recording (any number, 0-1 each) into exactly `bars` integers 0-100 for the
- * waveform: each bar is the loudest sample in its slice, and the whole thing is scaled so the loudest bar is full height
- * (a quiet speaker still gets a readable waveform). Silence gives a flat line. Never returns NaN or out-of-range values.
+ * waveform: each bar is the loudest sample in its slice, and the whole thing is scaled so the 95th-percentile bar is full
+ * height (a quiet speaker still gets a readable waveform, and one loud click can't flatten it). Silence gives a flat
+ * line. Never returns NaN or out-of-range values.
  */
 export function toWaveform(samples: ArrayLike<number>, bars: number = VOICE_MESSAGE_LIMITS.waveformBars): number[] {
   const count = Math.max(1, Math.floor(bars));
@@ -80,9 +81,12 @@ export function toWaveform(samples: ArrayLike<number>, bars: number = VOICE_MESS
     for (let i = from; i < to && i < clean.length; i++) peak = Math.max(peak, clean[i]);
     peaks.push(peak);
   }
-  const loudest = Math.max(...peaks);
-  if (loudest <= 0) return peaks.map(() => MIN_BAR);
-  return peaks.map((p) => Math.max(MIN_BAR, Math.min(100, Math.round((p / loudest) * 100))));
+  // Scaled to the 95th-percentile bar, not the loudest: one tap or plosive would otherwise flatten the speech around it.
+  // The few bars above it are capped at full height.
+  const sorted = [...peaks].sort((a, b) => a - b);
+  const reference = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] || sorted[sorted.length - 1];
+  if (reference <= 0) return peaks.map(() => MIN_BAR);
+  return peaks.map((p) => Math.max(MIN_BAR, Math.min(100, Math.round((p / reference) * 100))));
 }
 
 /** Clamps whatever came back from the server (older rows, odd data) to bars that can be drawn. */
