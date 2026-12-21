@@ -120,7 +120,7 @@ export function VoiceRecorderBar({ onSend, onClose }: Props) {
               {live.map((level, i) => (
                 <View
                   key={i}
-                  className="w-[3px] rounded-full bg-destructive"
+                  className="w-[3px] rounded-full bg-link"
                   style={{ height: `${Math.max(MIN_BAR, level * 100)}%` }}
                 />
               ))}

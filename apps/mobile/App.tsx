@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { ActivityIndicator, StatusBar, View } from 'react-native';
 import { DefaultTheme, NavigationContainer, type Theme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
@@ -144,22 +145,27 @@ function App() {
   }, [hydrateSettings]);
 
   return (
-    <SafeAreaProvider>
-      {/* Theme tokens (bg-background, text-foreground, …) resolve from these variables, modals included. */}
-      <View style={cssVars} className="flex-1 bg-background">
-        <StatusBar barStyle={scheme === 'dark' ? 'light-content' : 'dark-content'} />
-        <NavigationContainer ref={navigationRef} theme={navTheme[scheme]}>
-          <RootNavigator />
-          <NotificationHost />
-          <CallHost />
-          {/* Next to the navigator, not inside a screen: a Modal in a screen that's covered (e.g. the tabs under a pushed
-              channel) never shows on iOS. Opened with openFilePreview()/openGallery() from chat, threads and search. */}
-          <FilePreview />
-          <ImageViewer />
-        </NavigationContainer>
-      </View>
-    </SafeAreaProvider>
+    // Gestures (e.g. the voice message slider) need this root; modals keep their own, as Android requires.
+    <GestureHandlerRootView style={ROOT}>
+      <SafeAreaProvider>
+        {/* Theme tokens (bg-background, text-foreground, …) resolve from these variables, modals included. */}
+        <View style={cssVars} className="flex-1 bg-background">
+          <StatusBar barStyle={scheme === 'dark' ? 'light-content' : 'dark-content'} />
+          <NavigationContainer ref={navigationRef} theme={navTheme[scheme]}>
+            <RootNavigator />
+            <NotificationHost />
+            <CallHost />
+            {/* Next to the navigator, not inside a screen: a Modal in a screen that's covered (e.g. the tabs under a pushed
+                channel) never shows on iOS. Opened with openFilePreview()/openGallery() from chat, threads and search. */}
+            <FilePreview />
+            <ImageViewer />
+          </NavigationContainer>
+        </View>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
+
+const ROOT = { flex: 1 };
 
 export default App;

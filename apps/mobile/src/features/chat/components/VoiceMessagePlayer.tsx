@@ -7,12 +7,13 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { ActivityIndicator, Pressable, View } from 'react-native';
 import {
-  ActivityIndicator,
-  Pressable,
-  View,
-  type GestureResponderEvent,
-} from 'react-native';
+  GestureDetector,
+  useExclusiveGestures,
+  usePanGesture,
+  useTapGesture,
+} from 'react-native-gesture-handler';
 import Video, { type VideoRef } from 'react-native-video';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Pause, Play, TriangleAlert } from '@/components/icons';
@@ -82,10 +83,16 @@ export function VoiceMessagePlayer({
   const [width, setWidth] = useState(0);
   const loaded = useRef(false);
   const pendingSeekMs = useRef<number | null>(null);
+  // Played to the end: rewound on the next play, not in onEnd. A seek keeps the player's paused state from when it was
+  // called, and in onEnd `paused` hasn't reached the native player yet, so rewinding there started it again (a loop).
+  const ended = useRef(false);
   const retried = useRef(false);
   const bars = useMemo(() => safeWaveform(waveform), [waveform]);
   const totalMs = durationMs > 0 ? durationMs : loadedMs;
-  const progress = totalMs > 0 ? Math.min(1, positionMs / totalMs) : 0;
+  // Where the finger is while dragging the slider (null otherwise): the bars, thumb and time follow it.
+  const [scrubMs, setScrubMs] = useState<number | null>(null);
+  const shownPositionMs = scrubMs ?? positionMs;
+  const progress = totalMs > 0 ? Math.min(1, shownPositionMs / totalMs) : 0;
 
   const pause = useCallback(() => setPlaying(false), []);
   useEffect(() => () => release(id), [id]);
@@ -94,6 +101,8 @@ export function VoiceMessagePlayer({
     claim(id, pause);
     setStarted(true);
     if (!loaded.current) setBuffering(true);
+    else if (ended.current) video.current?.seek(0); // still paused here, so it stays paused until `paused` flips
+    ended.current = false;
     setPlaying(true);
   };
 
@@ -104,20 +113,50 @@ export function VoiceMessagePlayer({
     } else play();
   };
 
-  const seekTo = (ms: number) => {
+  // `andPlay`: a tap on the waveform plays from there; screen-reader steps only move the position.
+  const seekTo = (ms: number, andPlay = false) => {
     const target = Math.max(0, Math.min(totalMs || ms, ms));
     setPositionMs(target);
-    if (loaded.current) video.current?.seek(target / 1000);
-    else {
-      pendingSeekMs.current = target;
-      play(); // a tap on the waveform of an unplayed clip starts it there
+    if (loaded.current) {
+      ended.current = false;
+      // Sent while still paused, so the player stays paused until `paused` flips (see `ended`).
+      video.current?.seek(target / 1000);
+      if (andPlay && !playing) play();
+    } else {
+      pendingSeekMs.current = target; // applied in onLoad
+      if (andPlay) play();
     }
   };
 
-  const onWavePress = (e: GestureResponderEvent) => {
-    if (width > 0 && totalMs > 0)
-      seekTo((e.nativeEvent.locationX / width) * totalMs);
-  };
+  const msAt = (x: number) =>
+    width > 0 && totalMs > 0 ? Math.max(0, Math.min(1, x / width)) * totalMs : 0;
+  // Gesture callbacks read the latest render's values through this, whatever the hooks kept from earlier renders.
+  const latest = useRef({ msAt, seekTo });
+  latest.current = { msAt, seekTo };
+
+  const canSeek = playable && !failed && totalMs > 0;
+  // WhatsApp-style slider: drag anywhere on the waveform (or its thumb) and playback continues from where you let go.
+  // Horizontal only, so a vertical swipe still scrolls the message list.
+  const pan = usePanGesture({
+    enabled: canSeek,
+    runOnJS: true,
+    maxPointers: 1,
+    activeOffsetX: [-6, 6],
+    failOffsetY: [-12, 12],
+    onActivate: e => setScrubMs(latest.current.msAt(e.x)),
+    onUpdate: e => setScrubMs(latest.current.msAt(e.x)),
+    onDeactivate: e => {
+      if (!e.canceled) latest.current.seekTo(latest.current.msAt(e.x), true);
+    },
+    onFinalize: () => setScrubMs(null),
+  });
+  // A tap (no drag) plays from that point.
+  const tap = useTapGesture({
+    enabled: canSeek,
+    runOnJS: true,
+    onActivate: e => latest.current.seekTo(latest.current.msAt(e.x), true),
+  });
+  const waveGesture = useExclusiveGestures(pan, tap);
 
   const cycleRate = () => {
     const next = RATES[(RATES.indexOf(rate) + 1) % RATES.length];
@@ -143,7 +182,9 @@ export function VoiceMessagePlayer({
   };
 
   const unavailable = !playable || failed;
-  const shownMs = started || positionMs > 0 ? positionMs : totalMs;
+  const shownMs =
+    scrubMs !== null || started || positionMs > 0 ? shownPositionMs : totalMs;
+  const thumbSize = scrubMs !== null ? 18 : 13; // grows under the finger, like WhatsApp's
 
   return (
     <View className="flex-row items-center gap-2">
@@ -181,45 +222,56 @@ export function VoiceMessagePlayer({
       </Pressable>
 
       <View className="flex-1">
-        <Pressable
-          onPress={onWavePress}
-          disabled={unavailable}
-          onLayout={e => setWidth(e.nativeEvent.layout.width)}
-          className="h-8 justify-center"
-          accessibilityRole="adjustable"
-          accessibilityLabel="Voice message position"
-          accessibilityValue={{
-            text: `${formatDuration(positionMs)} of ${formatDuration(totalMs)}`,
-          }}
-          accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-          onAccessibilityAction={e =>
-            seekTo(
-              positionMs +
-                (e.nativeEvent.actionName === 'increment'
-                  ? SEEK_STEP_MS
-                  : -SEEK_STEP_MS),
-            )
-          }
-        >
-          {/* Bars ignore touches so locationX is measured from the waveform's left edge, not a bar's. */}
+        <GestureDetector gesture={waveGesture}>
           <View
-            pointerEvents="none"
-            className="h-full flex-row items-center gap-px"
+            onLayout={e => setWidth(e.nativeEvent.layout.width)}
+            className="h-9 justify-center"
+            accessible
+            accessibilityRole="adjustable"
+            accessibilityLabel="Voice message position"
+            accessibilityValue={{
+              text: `${formatDuration(shownPositionMs)} of ${formatDuration(totalMs)}`,
+            }}
+            accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+            onAccessibilityAction={e =>
+              seekTo(
+                positionMs +
+                  (e.nativeEvent.actionName === 'increment'
+                    ? SEEK_STEP_MS
+                    : -SEEK_STEP_MS),
+              )
+            }
           >
-            {bars.map((h, i) => (
+            <View
+              pointerEvents="none"
+              className="h-8 flex-row items-center gap-px"
+            >
+              {bars.map((h, i) => (
+                <View
+                  key={i}
+                  className={cn(
+                    'flex-1 rounded-full',
+                    (i + 0.5) / bars.length <= progress
+                      ? 'bg-link'
+                      : 'bg-muted-foreground/40',
+                  )}
+                  style={{ height: `${h}%` }}
+                />
+              ))}
+            </View>
+            {canSeek && width > 0 && (
               <View
-                key={i}
-                className={cn(
-                  'flex-1 rounded-full',
-                  (i + 0.5) / bars.length <= progress
-                    ? 'bg-link'
-                    : 'bg-muted-foreground/40',
-                )}
-                style={{ height: `${h}%` }}
+                pointerEvents="none"
+                className="absolute rounded-full bg-link"
+                style={{
+                  width: thumbSize,
+                  height: thumbSize,
+                  left: progress * width - thumbSize / 2,
+                }}
               />
-            ))}
+            )}
           </View>
-        </Pressable>
+        </GestureDetector>
         {unavailable && (
           <Text className="text-2xs text-muted-foreground" numberOfLines={1}>
             {failed
@@ -273,11 +325,11 @@ export function VoiceMessagePlayer({
             }
           }}
           onBuffer={e => setBuffering(e.isBuffering)}
-          onProgress={e => setPositionMs(e.currentTime * 1000)}
+          onProgress={e => !ended.current && setPositionMs(e.currentTime * 1000)}
           onEnd={() => {
+            ended.current = true;
             setPlaying(false);
             setPositionMs(0);
-            video.current?.seek(0);
             release(id);
           }}
           onError={onError}
