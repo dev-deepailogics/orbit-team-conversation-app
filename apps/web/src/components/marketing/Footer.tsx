@@ -1,68 +1,63 @@
-'use client';
+"use client";
 
-import React, { useState } from 'react';
-import Link from 'next/link';
-import { Lockup } from '@/components/brand/BrandMark';
+import React, { useState } from "react";
+import Link from "next/link";
+import { Lockup } from "@/components/brand/BrandMark";
 import {
-  Github,
-  Twitter,
-  Disc as Discord,
-  Linkedin,
   CheckCircle2,
   ArrowRight,
   ShieldCheck,
   Server,
   Zap,
-} from '@/components/ui/icons';
+} from "@/components/ui/icons";
 
 const FOOTER_COLUMNS = [
   {
-    title: 'Product',
+    title: "Product",
     links: [
-      { label: 'Real-time Channels', href: '/features#channels' },
-      { label: 'Audio & Video Calling', href: '/features' },
-      { label: 'Message Threads', href: '/features#threads' },
-      { label: 'Bot & Webhook API', href: '/features#bots' },
-      { label: 'Project Boards', href: '/features#projects' },
+      { label: "Real-time Channels", href: "/features#channels" },
+      { label: "Audio & Video Calling", href: "/features" },
+      { label: "Message Threads", href: "/features#threads" },
+      { label: "Bot & Webhook API", href: "/features#bots" },
+      { label: "Project Boards", href: "/features#projects" },
     ],
   },
   {
-    title: 'Resources',
+    title: "Resources",
     links: [
-      { label: 'System Architecture', href: '/about#architecture' },
-      { label: 'Self-Hosting Specs', href: 'https://github.com' },
-      { label: 'Data Sovereignty', href: '/about#sovereignty' },
+      { label: "System Architecture", href: "/about#architecture" },
+      { label: "Self-Hosting Specs", href: "https://github.com" },
+      { label: "Data Sovereignty", href: "/about#sovereignty" },
     ],
   },
   {
-    title: 'Company',
+    title: "Company",
     links: [
-      { label: 'About Zerorbit', href: '/about' },
-      { label: 'Manifesto', href: '/about#manifesto' },
-      { label: 'Careers', href: '/about#careers' },
-      { label: 'Brand Assets', href: '/about' },
+      { label: "About Zerorbit", href: "/about" },
+      { label: "Manifesto", href: "/about#manifesto" },
+      { label: "Brand Assets", href: "/about" },
     ],
   },
   {
-    title: 'Legal & Trust',
+    title: "Legal & Trust",
     links: [
-      { label: 'Privacy Policy', href: '/privacy' },
-      { label: 'Terms of Service', href: '/terms' },
-      { label: 'Security Overview', href: '/privacy#security' },
-      { label: 'Subprocessors', href: '/privacy#subprocessors' },
+      { label: "Privacy Policy", href: "/privacy" },
+      { label: "Terms of Service", href: "/terms" },
+      { label: "Security Overview", href: "/privacy#security" },
+      { label: "Subprocessors", href: "/privacy#subprocessors" },
     ],
   },
 ];
 
 export function Footer() {
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState("");
   const [subscribed, setSubscribed] = useState(false);
 
   const handleSubscribe = (e: React.FormEvent) => {
     e.preventDefault();
     if (email) {
       setSubscribed(true);
-      setEmail('');
+      setEmail("");
     }
   };
 
@@ -75,12 +70,17 @@ export function Footer() {
         {/* Top Newsletter & Brand Header */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 pb-14 border-b border-slate-200 dark:border-white/10">
           <div className="lg:col-span-5 space-y-4">
-            <Link href="/" className="inline-flex items-center gap-2.5 text-slate-900 dark:text-white">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-2.5 text-slate-900 dark:text-white"
+            >
               <Lockup mark={32} color="currentColor" />
             </Link>
 
             <p className="text-slate-600 dark:text-zinc-400 max-w-sm text-sm leading-relaxed">
-              The high-performance team communication platform. Self-hostable, end-to-end encrypted voice and video calling, and fully Slack-compatible bot engine.
+              The high-performance team communication platform. Self-hostable,
+              end-to-end encrypted voice and video calling, and fully
+              Slack-compatible bot engine.
             </p>
           </div>
 
@@ -90,13 +90,17 @@ export function Footer() {
                 Get developer changelogs & release notes
               </h4>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mb-4">
-                No marketing spam. Only engineering breakthroughs, security advisories, and architecture RFCs.
+                No marketing spam. Only engineering breakthroughs, security
+                advisories, and architecture RFCs.
               </p>
 
               {subscribed ? (
                 <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-sm">
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>You are subscribed! Check your inbox for the release newsletter.</span>
+                  <span>
+                    You are subscribed! Check your inbox for the release
+                    newsletter.
+                  </span>
                 </div>
               ) : (
                 <form onSubmit={handleSubscribe} className="flex gap-2">
@@ -144,55 +148,15 @@ export function Footer() {
           ))}
         </div>
 
-        {/* Bottom Bar: Copyright & Socials */}
+        {/* Bottom Bar: Copyright */}
         <div className="pt-8 border-t border-slate-200 dark:border-white/10 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
           <div className="flex flex-wrap items-center gap-4 text-slate-500 dark:text-zinc-500">
-            <span>© {new Date().getFullYear()} Zerorbit Inc.</span>
+            <span>© {new Date().getFullYear()} Zerorbits</span>
             <span className="hidden sm:inline">•</span>
             <span>Crafted for engineering teams worldwide.</span>
-          </div>
-
-          <div className="flex items-center gap-4 text-slate-600 dark:text-zinc-400">
-            <a
-              href="https://github.com"
-              target="_blank"
-              rel="noreferrer"
-              className="p-2 rounded-lg bg-white dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white transition-colors border border-slate-200 dark:border-white/5 shadow-sm"
-              aria-label="GitHub Repository"
-            >
-              <Github className="w-4 h-4" />
-            </a>
-            <a
-              href="https://twitter.com"
-              target="_blank"
-              rel="noreferrer"
-              className="p-2 rounded-lg bg-white dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white transition-colors border border-slate-200 dark:border-white/5 shadow-sm"
-              aria-label="X (Twitter)"
-            >
-              <Twitter className="w-4 h-4" />
-            </a>
-            <a
-              href="https://discord.com"
-              target="_blank"
-              rel="noreferrer"
-              className="p-2 rounded-lg bg-white dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white transition-colors border border-slate-200 dark:border-white/5 shadow-sm"
-              aria-label="Discord Community"
-            >
-              <Discord className="w-4 h-4" />
-            </a>
-            <a
-              href="https://linkedin.com"
-              target="_blank"
-              rel="noreferrer"
-              className="p-2 rounded-lg bg-white dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white transition-colors border border-slate-200 dark:border-white/5 shadow-sm"
-              aria-label="LinkedIn"
-            >
-              <Linkedin className="w-4 h-4" />
-            </a>
           </div>
         </div>
       </div>
     </footer>
   );
 }
-
