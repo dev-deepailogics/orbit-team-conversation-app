@@ -1,5 +1,6 @@
 import type { UserAvailabilityRecord } from '@orbit/types';
-import { formatElapsed, presenceLabel, presenceOf, workedSeconds } from '@/features/availability/utils';
+import { useAvailabilityStore } from '@/features/availability/store';
+import { breakEmoji, formatElapsed, isOnline, peerStatusLabel, presenceLabel, presenceOf, workedSeconds } from '@/features/availability/utils';
 
 const t = (iso: string) => new Date(iso).getTime();
 const rec = (over: Partial<UserAvailabilityRecord> = {}): UserAvailabilityRecord => ({
@@ -42,4 +43,32 @@ test('formatElapsed', () => {
   expect(formatElapsed(45)).toBe('45s');
   expect(formatElapsed(12 * 60)).toBe('12m');
   expect(formatElapsed(83 * 60)).toBe('1h 23m');
+});
+
+test('online follows socket status, break reason follows the open break', () => {
+  expect(isOnline('ONLINE')).toBe(true);
+  expect(isOnline('IN_HUDDLE')).toBe(true);
+  expect(isOnline('OFFLINE')).toBe(false);
+  expect(isOnline(undefined)).toBe(false);
+
+  const store = useAvailabilityStore.getState;
+  store().setOnline('u', 'ONLINE');
+  const open = { id: 'b', availabilityId: 'a', breakReason: 'Lunch', breakDurationMinutes: 0,
+    breakStartTime: '2026-11-23T12:00:00Z', availableAfterBreak: null } as never;
+  store().setPresence('u', rec({ isOnBreak: true, breaks: [open] }));
+  expect(peerStatusLabel(store().online.u, store().team.u, store().breakReasons.u)).toBe('Active · On break · Lunch');
+
+  store().setOnline('u', 'OFFLINE');
+  store().setPresence('u', rec());
+  expect(peerStatusLabel(store().online.u, store().team.u, store().breakReasons.u)).toBe('Offline · Working');
+  expect(store().breakReasons.u).toBeUndefined();
+});
+
+test('breakEmoji: stored emoji first, else the preset, else a pause', () => {
+  expect(breakEmoji('🍽️ Lunch · back at 2')).toBe('🍽️');
+  expect(breakEmoji('👨‍👩‍👧 Family')).toBe('👨‍👩‍👧');
+  expect(breakEmoji('Tea Break')).toBe('☕');
+  expect(breakEmoji('Namaz · Asr')).toBe('🕌');
+  expect(breakEmoji('')).toBe('⏸️');
+  expect(breakEmoji(undefined)).toBe('⏸️');
 });

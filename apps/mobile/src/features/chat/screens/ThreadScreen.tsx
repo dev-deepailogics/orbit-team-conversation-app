@@ -96,9 +96,13 @@ export function ThreadScreen({ route, navigation }: ScreenProps<'Thread'>) {
                 onToggleReaction={handleReaction}
               />
             )}
-            // Opens on the newest replies (like a channel); earlier ones load as you scroll up, ending at the parent,
-            // and new replies still follow you down.
-            maintainVisibleContentPosition={{ startRenderingFromBottom: true, autoscrollToBottomThreshold: 0.2 }}
+            // Long threads (older replies unloaded) open on the newest replies; earlier ones load as you scroll up,
+            // ending at the parent. Fully loaded threads open at the parent: startRenderingFromBottom pads short
+            // content down to the composer, leaving a gap under the header. New replies still follow you down.
+            maintainVisibleContentPosition={{
+              startRenderingFromBottom: thread.hasMore,
+              autoscrollToBottomThreshold: 0.2,
+            }}
             onStartReached={loadOlderReplies}
             keyboardShouldPersistTaps="handled"
             ListHeaderComponent={

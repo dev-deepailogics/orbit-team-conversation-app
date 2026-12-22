@@ -1,4 +1,4 @@
-import type { UserAvailabilityRecord } from '@orbit/types';
+import type { UserAvailabilityRecord, UserStatus } from '@orbit/types';
 import { api } from '@/lib/api';
 
 // apps/server/src/routes/availability.ts
@@ -15,7 +15,7 @@ export const getCurrent = () => get('/current');
 // Members without viewTeamAvailability get presence-only records for others; enough for the dots.
 export const getTeam = (workspaceId: string) =>
   api
-    .get<{ team: { user: { id: string }; availability: UserAvailabilityRecord | null }[] }>(`/api/availability/team/${workspaceId}`)
+    .get<{ team: { user: { id: string; status?: UserStatus }; availability: UserAvailabilityRecord | null }[] }>(`/api/availability/team/${workspaceId}`)
     .then(r => r.data.team ?? []);
 export const checkIn = () => post('/checkin');
 export const startBreak = (reason: string) => post('/break/start', { reason });
