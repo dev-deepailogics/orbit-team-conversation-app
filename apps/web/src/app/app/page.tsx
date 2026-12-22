@@ -938,7 +938,7 @@ export default function AppDashboard() {
       const sender = msg.user?.displayName || msg.bot?.name || "New Message";
       DesktopNotifier.send(
         msg.parentMessageId ? `${sender} replied in a thread` : sender,
-        msg.content,
+        msg.notifyBody ?? msg.content,
         msg.user?.avatarUrl || msg.bot?.avatarUrl,
         async () => {
           window.focus();
@@ -1276,6 +1276,16 @@ export default function AppDashboard() {
     cancelThreadOpening();
     setActiveThread(null);
   };
+
+  // A thread belongs to the conversation, so it closes when another view (projects, docs, canvas, mail,
+  // video library, organization control) takes the main area. Opening a channel or thread resets these
+  // views first, so a thread opened from a notification or search is never closed by this.
+  const featureViewOpen =
+    showCanvasHub || showDocsHub || showMailHub || showOrgControl || showProjectsPanel || showVideoLibrary || !!currentProject;
+  useEffect(() => {
+    if (featureViewOpen) closeThread();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [featureViewOpen]);
 
   const handleLoadOlderReplies = async () => {
     const { activeThread: thread, threadNextCursor } = useChatStore.getState();

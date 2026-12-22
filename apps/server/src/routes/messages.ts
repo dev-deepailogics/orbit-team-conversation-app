@@ -12,6 +12,7 @@ import { ACTIVITY_CHANNEL, postActivity } from '../services/systemBot.js';
 import { castPollVote, pollInclude, PollVoteError, toPollView } from '../services/pollService.js';
 import { deleteUnusedFiles, fileKeyFromUrl } from '../services/storedFiles.js';
 import { sendOnce } from '../services/sendOnce.js';
+import { notifyBody } from '../services/notifyBody.js';
 
 export const MIN_SEARCH_LENGTH = 3;
 
@@ -417,8 +418,9 @@ export const messageRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       if (fastify.io) {
         const threadPeople = await getThreadAlertRecipientIds(parent.id, parent.channelId, userId, content || '');
         const alert = access.channel.isAnonymous ? publicReply : fullReplyMessage;
+        const body = notifyBody(alert.content, alert.attachments ?? []);
         for (const id of threadPeople) {
-          fastify.io.to(`user:${id}`).emit(SOCKET_EVENTS.THREAD_REPLY_NOTIFY, { ...alert, isThreadReply: true });
+          fastify.io.to(`user:${id}`).emit(SOCKET_EVENTS.THREAD_REPLY_NOTIFY, { ...alert, notifyBody: body, isThreadReply: true });
         }
       }
 
