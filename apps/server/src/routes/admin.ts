@@ -7,6 +7,11 @@ import {
   ACTIVITY_CHANNEL_TOPIC,
 } from "../services/systemBot.js";
 import { revokeAllForUser } from "../services/tokens.js";
+import {
+  OffboardingError,
+  offboardUser,
+  reactivateUser,
+} from "../services/offboarding.js";
 import { audit } from "../services/audit.js";
 import { withoutStorageSettingsOf } from "../services/workspaceStorage.js";
 import {
@@ -123,6 +128,7 @@ export const adminRoutes: FastifyPluginAsync = async (
           systemRole: true,
           status: true,
           disabled: true,
+          isActive: true,
           createdAt: true,
           updatedAt: true,
           memberships: {
@@ -206,62 +212,64 @@ export const adminRoutes: FastifyPluginAsync = async (
       const { userId } = request.params as { userId: string };
       const callerId = (request.user as { id: string }).id;
 
-      const bodySchema = z.object({
-        disabled: z.boolean(),
-      });
+      // `disabled` and `isActive` are two spellings of the same thing: either one marks the person as left.
+      const bodySchema = z
+        .object({
+          disabled: z.boolean().optional(),
+          isActive: z.boolean().optional(),
+          transferOwnershipTo: z.string().min(1).optional(),
+        })
+        .refine((b) => b.disabled !== undefined || b.isActive !== undefined);
 
       const parseResult = bodySchema.safeParse(request.body);
       if (!parseResult.success) {
         return reply
           .status(400)
-          .send({ error: "disabled boolean value is required" });
+          .send({ error: "disabled or isActive boolean value is required" });
       }
 
-      const { disabled } = parseResult.data;
+      const { transferOwnershipTo } = parseResult.data;
+      const inactive =
+        parseResult.data.disabled === true || parseResult.data.isActive === false;
 
-      if (callerId === userId && disabled) {
+      if (callerId === userId && inactive) {
         return reply
           .status(400)
           .send({ error: "You cannot disable your own Super Admin account" });
       }
 
-      const updatedUser = await prisma.user.update({
+      const target = await prisma.user.findUnique({
         where: { id: userId },
-        data: {
-          disabled,
-          ...(disabled ? { status: "OFFLINE" } : {}),
-        },
-        select: {
-          id: true,
-          email: true,
-          username: true,
-          displayName: true,
-          systemRole: true,
-          disabled: true,
-        },
+        select: { id: true },
       });
+      if (!target) return reply.status(404).send({ error: "User not found" });
 
-      if (disabled) await revokeAllForUser(userId);
-      audit(request, {
-        action: disabled ? "admin.user_disable" : "admin.user_enable",
-        actorId: callerId,
-        targetType: "user",
-        targetId: userId,
-      });
-
-      if (disabled && fastify.io) {
-        // Notify the deactivated user's sockets to immediately log out
-        fastify.io.to(`user:${userId}`).emit("account:deactivated", {
-          message: "Your account has been deactivated by an administrator.",
+      const ctx = { request, io: fastify.io, actorId: callerId };
+      try {
+        if (!inactive) {
+          const user = await reactivateUser(userId, ctx);
+          return reply.send({ success: true, user });
+        }
+        const result = await offboardUser(userId, ctx, { transferOwnershipTo });
+        const user = await prisma.user.findUnique({
+          where: { id: userId },
+          select: {
+            id: true,
+            email: true,
+            username: true,
+            displayName: true,
+            systemRole: true,
+            disabled: true,
+            isActive: true,
+          },
         });
-        // Disconnect all sockets belonging to this user
-        const userSockets = await fastify.io
-          .in(`user:${userId}`)
-          .fetchSockets();
-        userSockets.forEach((s) => s.disconnect(true));
+        return reply.send({ success: true, user, ...result });
+      } catch (err) {
+        if (err instanceof OffboardingError) {
+          return reply.status(err.status).send({ error: err.message });
+        }
+        throw err;
       }
-
-      return reply.send({ success: true, user: updatedUser });
     },
   );
 

@@ -226,6 +226,14 @@ export default function AdminDashboardPage() {
   // Handle Toggle Enable / Disable User
   const handleToggleUserDisabled = async (targetUser: AdminUser) => {
     const willDisable = !targetUser.disabled;
+    if (
+      willDisable &&
+      !window.confirm(
+        `Deactivate "${targetUser.displayName}"?\n\nThey will be signed out and removed from every workspace, channel, group and project. Their messages stay. Workspaces they own pass to another admin.`
+      )
+    ) {
+      return;
+    }
     try {
       await api.patch(`/api/admin/users/${targetUser.id}/status`, {
         disabled: willDisable,
@@ -233,7 +241,7 @@ export default function AdminDashboardPage() {
       showFeedback(
         'success',
         willDisable
-          ? `User "${targetUser.displayName}" disabled (login blocked)`
+          ? `User "${targetUser.displayName}" deactivated and removed from all workspaces`
           : `User "${targetUser.displayName}" re-enabled successfully`
       );
       fetchAdminData();

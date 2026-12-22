@@ -1171,7 +1171,28 @@ export default function AppDashboard() {
       router.push("/login");
     };
 
+    // Someone was removed from the workspace: drop them from the roster and channel lists right away.
+    const onMemberRemoved = (payload: { workspaceId: string; userId: string }) => {
+      if (!currentWorkspace || payload?.workspaceId !== currentWorkspace.id) return;
+      api
+        .get(`/api/workspaces/${currentWorkspace.id}`)
+        .then((res) => {
+          setMembers(res.data.members || []);
+          setChannels(res.data.channels || []);
+        })
+        .catch(() => {});
+    };
+    // We were removed from a workspace: leave it (loadWorkspaces opens another one, or the empty state).
+    const onWorkspaceKicked = (payload: { workspaceId: string; message?: string }) => {
+      if (currentWorkspace && payload?.workspaceId === currentWorkspace.id) {
+        alert(payload.message || "You have been removed from this workspace.");
+      }
+      loadWorkspaces();
+    };
+
     socket.on("account:deactivated", onAccountDeactivated);
+    socket.on("workspace:member_removed", onMemberRemoved);
+    socket.on("workspace:kicked", onWorkspaceKicked);
     socket.on("message:new", onNewMessage);
     socket.on("thread:reply_notify", onThreadReplyNotify);
     socket.on("message:notify", onMessageNotify);
@@ -1208,6 +1229,8 @@ export default function AppDashboard() {
 
     return () => {
       socket.off("account:deactivated", onAccountDeactivated);
+      socket.off("workspace:member_removed", onMemberRemoved);
+      socket.off("workspace:kicked", onWorkspaceKicked);
       socket.off("message:new", onNewMessage);
       socket.off("thread:reply_notify", onThreadReplyNotify);
       socket.off("message:notify", onMessageNotify);
