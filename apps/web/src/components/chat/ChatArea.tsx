@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { MessageMoreMenu } from "./MessageMoreMenu";
 import { CopyMessageButton } from "./CopyMessageButton";
-import { Channel, Message, MessageSource, UserProfile } from "@orbit/types";
+import { Channel, Message, MessageSource, UserProfile, UserStatus } from "@orbit/types";
 import {
   Hash,
   Lock,
@@ -85,6 +85,8 @@ import { PinnedMessagesModal } from "./PinnedMessagesModal";
 import { AnonymousPersonaModal } from "../channel/AnonymousPersonaModal";
 import { UserHoverCard } from "./UserHoverCard";
 import { Presence, PRESENCE_STYLE } from "../availability/useTeamPresence";
+import { StatusEmoji } from "../availability/StatusEmoji";
+import { isLiveOnline } from "../channel/useLiveUserStatus";
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 import { ForwardMessageDialog } from "./ForwardMessageDialog";
 import { PollCard } from "./PollCard";
@@ -232,6 +234,10 @@ interface ChatAreaProps {
   messagesFrom?: MessageSource | null;
   onChangeMessagesFrom?: (from: MessageSource) => void;
   presence?: Record<string, Presence>;
+  /** Reason of each current break (userId -> reason), shown in the DM header instead of "Offline". */
+  breakReasons?: Record<string, string>;
+  /** Whether each member is connected to Orbit right now: the green / black dot, same as the sidebar. */
+  liveStatus?: Record<string, UserStatus>;
   onHuddleUser?: (user: UserProfile) => void;
   onOpenQuickCanvas?: () => void;
 }
@@ -269,6 +275,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   messagesFrom = null,
   onChangeMessagesFrom,
   presence = {},
+  breakReasons = {},
+  liveStatus = {},
   onHuddleUser,
   onOpenQuickCanvas,
 }) => {
@@ -1060,10 +1068,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   name={dmName}
                   src={(dmPeer ?? currentUser)?.avatarUrl}
                   size={44}
-                  presence={
-                    presence[(dmPeer ?? currentUser)?.id || ""] || "offline"
-                  }
-                  dot={14}
+                  inOrbit={isLiveOnline(
+                    liveStatus[(dmPeer ?? currentUser)?.id || ""],
+                  )}
+                  dot={12}
                 />
               </button>
             ) : (
@@ -1101,6 +1109,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 >
                   {getDirectChannelTitle()}
                 </button>
+                {isDirect && (
+                  <StatusEmoji
+                    className="text-[20px]"
+                    presence={presence[(dmPeer ?? currentUser)?.id || ""] || "offline"}
+                    breakReason={breakReasons[(dmPeer ?? currentUser)?.id || ""]}
+                  />
+                )}
                 {channel.isAnonymous && (
                   <span
                     className="h-[22px] px-[9px] rounded-[11px] flex items-center gap-[5px] text-[11px] font-semibold shrink-0"
@@ -1143,32 +1158,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 style={{ color: "var(--theme-text-muted)" }}
               >
                 {isDirect
-                  ? (() => {
-                      const p =
-                        presence[(dmPeer ?? currentUser)?.id || ""] ||
-                        "offline";
-                      return (
-                        <>
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{
-                              backgroundColor:
-                                p === "offline"
-                                  ? "transparent"
-                                  : PRESENCE_COLOR[p],
-                              border:
-                                p === "offline"
-                                  ? `1.5px solid ${PRESENCE_COLOR.offline}`
-                                  : undefined,
-                            }}
-                          />
-                          {PRESENCE_STYLE[p].label}
-                          {dmPeer?.customStatusText
-                            ? ` · ${dmPeer.customStatusText}`
-                            : ""}
-                        </>
-                      );
-                    })()
+                  ? dmPeer?.customStatusText || null
                   : channel.isAnonymous
                     ? channel.description ||
                       channel.topic ||

@@ -1893,6 +1893,8 @@ export default function AppDashboard() {
           onSelectUserDM={handleSelectUserDM}
           onSelectChannel={handleSelectChannel}
           presence={presence}
+          breakReasons={breakReasons}
+          liveStatus={liveStatus}
           onHuddleUser={async (u) => {
             const dm = await handleSelectUserDM(u);
             if (dm) handleStartHuddle(dm);
