@@ -938,7 +938,7 @@ export default function AppDashboard() {
       const sender = msg.user?.displayName || msg.bot?.name || "New Message";
       DesktopNotifier.send(
         msg.parentMessageId ? `${sender} replied in a thread` : sender,
-        msg.content,
+        msg.notifyBody ?? msg.content,
         msg.user?.avatarUrl || msg.bot?.avatarUrl,
         async () => {
           window.focus();
@@ -1171,7 +1171,28 @@ export default function AppDashboard() {
       router.push("/login");
     };
 
+    // Someone was removed from the workspace: drop them from the roster and channel lists right away.
+    const onMemberRemoved = (payload: { workspaceId: string; userId: string }) => {
+      if (!currentWorkspace || payload?.workspaceId !== currentWorkspace.id) return;
+      api
+        .get(`/api/workspaces/${currentWorkspace.id}`)
+        .then((res) => {
+          setMembers(res.data.members || []);
+          setChannels(res.data.channels || []);
+        })
+        .catch(() => {});
+    };
+    // We were removed from a workspace: leave it (loadWorkspaces opens another one, or the empty state).
+    const onWorkspaceKicked = (payload: { workspaceId: string; message?: string }) => {
+      if (currentWorkspace && payload?.workspaceId === currentWorkspace.id) {
+        alert(payload.message || "You have been removed from this workspace.");
+      }
+      loadWorkspaces();
+    };
+
     socket.on("account:deactivated", onAccountDeactivated);
+    socket.on("workspace:member_removed", onMemberRemoved);
+    socket.on("workspace:kicked", onWorkspaceKicked);
     socket.on("message:new", onNewMessage);
     socket.on("thread:reply_notify", onThreadReplyNotify);
     socket.on("message:notify", onMessageNotify);
@@ -1208,6 +1229,8 @@ export default function AppDashboard() {
 
     return () => {
       socket.off("account:deactivated", onAccountDeactivated);
+      socket.off("workspace:member_removed", onMemberRemoved);
+      socket.off("workspace:kicked", onWorkspaceKicked);
       socket.off("message:new", onNewMessage);
       socket.off("thread:reply_notify", onThreadReplyNotify);
       socket.off("message:notify", onMessageNotify);
@@ -1276,6 +1299,16 @@ export default function AppDashboard() {
     cancelThreadOpening();
     setActiveThread(null);
   };
+
+  // A thread belongs to the conversation, so it closes when another view (projects, docs, canvas, mail,
+  // video library, organization control) takes the main area. Opening a channel or thread resets these
+  // views first, so a thread opened from a notification or search is never closed by this.
+  const featureViewOpen =
+    showCanvasHub || showDocsHub || showMailHub || showOrgControl || showProjectsPanel || showVideoLibrary || !!currentProject;
+  useEffect(() => {
+    if (featureViewOpen) closeThread();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [featureViewOpen]);
 
   const handleLoadOlderReplies = async () => {
     const { activeThread: thread, threadNextCursor } = useChatStore.getState();
@@ -1860,6 +1893,8 @@ export default function AppDashboard() {
           onSelectUserDM={handleSelectUserDM}
           onSelectChannel={handleSelectChannel}
           presence={presence}
+          breakReasons={breakReasons}
+          liveStatus={liveStatus}
           onHuddleUser={async (u) => {
             const dm = await handleSelectUserDM(u);
             if (dm) handleStartHuddle(dm);

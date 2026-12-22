@@ -181,6 +181,12 @@ export async function verifyChannelAccess(
     }
   }
 
+  // A 1:1 DM with someone who is gone (removed or deactivated) no longer exists for the person who stayed.
+  if (await directPeerHasLeft(userId, channel)) {
+    reply.status(404).send({ error: 'Channel not found' });
+    return null;
+  }
+
   return { channel, isSuperAdmin: false };
 }
 
@@ -241,4 +247,19 @@ export async function verifyQuotable(
     return null;
   }
   return access.message;
+}
+
+
+/** True for a 1:1 DM whose other side is gone (removed from the workspace, or deactivated). Such DMs are hidden. */
+export async function directPeerHasLeft(
+  userId: string,
+  channel: { type: string; workspaceId: string; members: { userId: string }[] },
+): Promise<boolean> {
+  if (channel.type !== 'DIRECT') return false;
+  const peers = channel.members.map((m) => m.userId).filter((id) => id !== userId);
+  if (!peers.length) return false;
+  const present = await prisma.workspaceMember.count({
+    where: { workspaceId: channel.workspaceId, userId: { in: peers } },
+  });
+  return present < peers.length;
 }

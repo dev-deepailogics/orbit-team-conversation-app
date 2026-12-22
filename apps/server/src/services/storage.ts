@@ -204,6 +204,9 @@ const driverOf = (fileKey: string) => (isS3Key(fileKey) ? objectStorage : isDriv
 /** Where a stored file is, from its key. */
 export const storageTargetOf = (fileKey: string): StorageTarget => (isS3Key(fileKey) ? 'mega' : isDriveKey(fileKey) ? 'drive' : 'server');
 
+/** Provider names as the storage screens show them. */
+export const STORAGE_LABELS: Record<StorageTarget, string> = { server: 'Orbit Server (VPS)', drive: 'Google Drive', mega: 'MEGA S4' };
+
 export const STORAGE_NAMES: Record<StorageTarget, string> = { server: 'the Orbit server', drive: 'Google Drive', mega: 'MEGA S4' };
 
 /** Whether the workspace can store files there now: MEGA S4 (its own bucket or Orbit's shared one) or a usable Drive. */

@@ -14,10 +14,36 @@ import {
   isTrackReference,
   useCreateLayoutContext,
   usePinnedTracks,
+  useTrackRefContext,
   useTracks,
 } from '@livekit/components-react';
 import type { TrackReferenceOrPlaceholder } from '@livekit/components-core';
 import { RoomEvent, Track } from 'livekit-client';
+import { fileHref } from '../../lib/fileUrls';
+import { isUploadedAvatar } from '../project/projectViewUtils';
+
+/** The participant's uploaded profile picture (sent in their call token's metadata); none keeps LiveKit's default avatar. */
+const uploadedAvatarOf = (metadata?: string): string | null => {
+  if (!metadata) return null;
+  try {
+    const { avatarUrl } = JSON.parse(metadata) as { avatarUrl?: string | null };
+    return isUploadedAvatar(avatarUrl) ? fileHref(avatarUrl) : null;
+  } catch {
+    return null;
+  }
+};
+
+/** A call tile that shows the person's profile picture instead of the generic avatar when the camera is off. */
+const CallTile: React.FC = () => {
+  const { participant } = useTrackRefContext();
+  const avatar = uploadedAvatarOf(participant.metadata);
+  return (
+    <ParticipantTile
+      data-has-avatar={avatar ? 'true' : undefined}
+      style={avatar ? ({ '--call-avatar': `url("${avatar}")` } as React.CSSProperties) : undefined}
+    />
+  );
+};
 
 const sameTrack = (a?: TrackReferenceOrPlaceholder, b?: TrackReferenceOrPlaceholder) =>
   !!a && !!b && a.participant.identity === b.participant.identity && a.source === b.source;
@@ -82,7 +108,7 @@ export const CallConference: React.FC = () => {
             <div className="lk-focus-layout-wrapper">
               <FocusLayoutContainer>
                 <CarouselLayout tracks={carouselTracks}>
-                  <ParticipantTile />
+                  <CallTile />
                 </CarouselLayout>
                 <FocusLayout trackRef={focusTrack} />
               </FocusLayoutContainer>
@@ -90,7 +116,7 @@ export const CallConference: React.FC = () => {
           ) : (
             <div className="lk-grid-layout-wrapper">
               <GridLayout tracks={tracks}>
-                <ParticipantTile />
+                <CallTile />
               </GridLayout>
             </div>
           )}

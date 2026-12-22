@@ -20,11 +20,27 @@ export const PresenceAvatar: React.FC<{
   src?: string | null;
   size: number;
   presence?: Presence;
+  /** When set, the badge shows whether they are in Orbit right now (green / black), like the sidebar, not check-in presence. */
+  inOrbit?: boolean;
   dot?: number;
-}> = ({ name, src, size, presence, dot = Math.round(size * 0.36) }) => (
+}> = ({ name, src, size, presence, inOrbit, dot = Math.round(size * 0.36) }) => (
   <span className="relative shrink-0" style={{ width: size, height: size }}>
     <Avatar name={name} src={src} size={size} />
-    {presence && (
+    {inOrbit !== undefined && (
+      <span
+        title={inOrbit ? 'In Orbit right now' : 'Not in Orbit'}
+        className="absolute rounded-full"
+        style={{
+          right: 0,
+          bottom: 0,
+          width: dot,
+          height: dot,
+          backgroundColor: inOrbit ? '#10b981' : '#000000',
+          boxShadow: '0 0 0 2px var(--theme-bg-app)',
+        }}
+      />
+    )}
+    {presence && inOrbit === undefined && (
       <span
         className="absolute rounded-full flex items-center justify-center"
         style={{

@@ -2,7 +2,8 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS, UPLOAD_LIMITS, uploadRejectionReason } from '@orbit/types';
 import path from 'path';
-import { storageDriver, classifyFileType, formatBytes, StorageUnavailableError } from '../services/storage.js';
+import { storageDriver, classifyFileType, formatBytes, StorageUnavailableError, storageTargetOf, STORAGE_LABELS } from '../services/storage.js';
+import { uploadTarget } from '../services/workspaceStorage.js';
 import { deleteUnusedFiles } from '../services/storedFiles.js';
 import { verifyChannelAccess } from '../utils/security.js';
 import { audit } from '../services/audit.js';
@@ -617,10 +618,17 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       color: data.color,
     }));
 
+    // Where the files really are comes from their keys, so a channel moved between MEGA, Drive and the server
+    // reports what it holds now. An empty channel reports where its next upload will go.
+    const targets = new Set(attachments.map((att) => storageTargetOf(att.fileKey)));
+    if (targets.size === 0) targets.add(await uploadTarget(access.channel.workspaceId, channelId));
+    const storageProviders = [...targets].map((t) => STORAGE_LABELS[t]);
+
     return reply.send({
       totalBytes,
       formattedTotal: formatBytes(totalBytes),
       fileCount: attachments.length,
+      storageProviders,
       categories,
       files: attachments,
     });

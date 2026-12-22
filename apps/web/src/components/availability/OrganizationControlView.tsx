@@ -305,6 +305,27 @@ export const OrganizationControlView: React.FC<
     }
   };
 
+  // Remove someone from the workspace (admin action): they vanish from members, channels, groups and projects.
+  const removeMember = async (userId: string, name: string) => {
+    if (
+      !window.confirm(
+        `Remove ${name} from ${workspace.name}?\n\nThey will be taken out of every channel, group and project here and lose access. Their past messages stay.`,
+      )
+    ) {
+      return;
+    }
+    setRoleError(null);
+    setSavingRoleFor(userId);
+    try {
+      await api.delete(`/api/workspaces/${workspace.id}/members/${userId}`);
+      setTeamMembers((prev) => prev.filter((m) => m.user.id !== userId));
+    } catch (err: any) {
+      setRoleError(err.response?.data?.error || "Failed to remove member");
+    } finally {
+      setSavingRoleFor(null);
+    }
+  };
+
   // Live stopwatch calculation
   useEffect(() => {
     if (!availability || !availability.isAvailable) {
@@ -1425,6 +1446,7 @@ export const OrganizationControlView: React.FC<
                               m.role}
                           </span>
                         ) : (
+                          <div className="flex items-center gap-2">
                           <select
                             value={m.role}
                             disabled={savingRoleFor === m.user.id}
@@ -1447,6 +1469,15 @@ export const OrganizationControlView: React.FC<
                               </option>
                             ))}
                           </select>
+                            <button
+                              type="button"
+                              disabled={savingRoleFor === m.user.id}
+                              onClick={() => removeMember(m.user.id, m.user.displayName)}
+                              className="text-xs font-semibold rounded-lg px-2 py-1.5 text-red-500 hover:bg-red-500/10 disabled:opacity-40"
+                            >
+                              Remove
+                            </button>
+                          </div>
                         )}
                       </div>
                     );

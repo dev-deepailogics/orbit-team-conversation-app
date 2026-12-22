@@ -6,6 +6,7 @@ import { getMessaging, type MulticastMessage } from 'firebase-admin/messaging';
 import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS } from '@orbit/types';
 import { toPlainText } from './plainText.js';
+import { notifyBody, type NotifyFile } from './notifyBody.js';
 import { isDirectChannel } from './channelName.js';
 
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || '';
@@ -212,6 +213,18 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
     return;
   }
 
+  // A message with no text says what it carries ("Sent a video"). Its files are created right after it, so wait for them.
+  let files: NotifyFile[] = [];
+  if (!toPlainText(content)) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    files = await prisma.attachment.findMany({
+      where: { messageId: msg.id, isDeleted: false },
+      select: { fileName: true, fileType: true, isVoiceMessage: true },
+      take: 20,
+    });
+  }
+  const bodyText = notifyBody(content, files);
+
   // In-app alert (chime + desktop notification) for a top-level message, to exactly these people, right away. Thread
   // replies are alerted by the reply route (thread:reply_notify), which also counts them as unread.
   if (!msg.parentMessageId && io) {
@@ -221,17 +234,12 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
       channelId: msg.channelId,
       parentMessageId: null,
       content: msg.content,
+      notifyBody: bodyText,
       user: msg.user ? (anonymous ? { displayName: 'Someone' } : { displayName: msg.user.displayName || msg.user.username, avatarUrl: msg.user.avatarUrl }) : null,
       bot: msg.bot ? { name: msg.bot.name, avatarUrl: msg.bot.avatarUrl } : null,
     });
   }
   if (!pushEnabled && !initFcm()) return;
-
-  // Give attachments created right after the message a moment to land, so the push can say "Sent an attachment".
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  const sentFiles = await prisma.attachment.findMany({ where: { messageId: msg.id }, select: { isVoiceMessage: true }, take: 20 });
-  const attachments = sentFiles.length;
-  const isVoice = sentFiles.some((f) => f.isVoiceMessage);
 
   const isDM = msg.channel.type === 'DIRECT' || msg.channel.type === 'GROUP_DIRECT';
   const sender = msg.channel.isAnonymous
@@ -239,8 +247,6 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
     : msg.user?.displayName || msg.user?.username || msg.bot?.name || 'New message';
   const where = isDM ? '' : ` in #${msg.channel.name}`;
   const title = msg.parentMessageId ? `${sender} replied in a thread${where}` : `${sender}${where}`;
-  const text = toPlainText(content, 160);
-  const bodyText = text ? text :isVoice ? 'Sent a voice message' : attachments ? 'Sent an attachment' : 'New message';
 
   // A tap opens the conversation (an override can point elsewhere, e.g. at the message someone was mentioned in).
   // Thread replies open the thread itself (the web app reads ?threadId= on load) and stack per thread, like mobile.

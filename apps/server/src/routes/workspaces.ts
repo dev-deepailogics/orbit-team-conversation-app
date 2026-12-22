@@ -1,5 +1,6 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { audit } from '../services/audit.js';
+import { OffboardingError, removeFromWorkspace, isAccountInactive } from '../services/offboarding.js';
 import { sanitizeChannelForViewer } from '../services/anonymousService.js';
 import { prisma } from '@orbit/db';
 import { z } from 'zod';
@@ -216,10 +217,16 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       return reply.status(404).send({ error: 'Workspace not found' });
     }
 
+    // A 1:1 DM with someone who is gone (removed or deactivated) disappears for the person who stayed.
+    const roster = new Set(workspace.members.map((m) => m.userId));
+    const stillThere = workspace.channels.filter(
+      (c) => c.type !== 'DIRECT' || c.members.every((m) => roster.has(m.userId)),
+    );
+
     // Anonymous channels list their members by real name only, never with character names.
     return reply.send({
       ...withoutStorageSettingsOf(workspace),
-      channels: workspace.channels.map((c) => sanitizeChannelForViewer(c, userId)),
+      channels: stillThere.map((c) => sanitizeChannelForViewer(c, userId)),
     });
   });
 
@@ -269,6 +276,10 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
     const targetWorkspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { slug: true } });
     if (!targetUser || !targetWorkspace || isForeignDemoUser(targetUser.email, targetWorkspace.slug)) {
       return reply.status(404).send({ error: `User "${emailOrUsername}" not found. Ensure they have signed up first.` });
+    }
+
+    if (isAccountInactive(targetUser)) {
+      return reply.status(400).send({ error: `${targetUser.displayName} is deactivated and can't be added to a workspace` });
     }
 
     // Check if already in workspace
@@ -427,53 +438,16 @@ export const workspaceRoutes: FastifyPluginAsync = async (fastify: FastifyInstan
       return reply.status(403).send({ error: 'Only workspace administrators can remove members' });
     }
 
-    const workspace = await prisma.workspace.findUnique({
-      where: { id: workspaceId },
-      select: { ownerId: true },
-    });
-
-    if (workspace?.ownerId === memberUserId) {
-      return reply.status(400).send({ error: 'Cannot remove the workspace owner' });
+    if (memberUserId === callerId) {
+      return reply.status(400).send({ error: 'You cannot remove yourself from a workspace' });
     }
 
-    await prisma.workspaceMember.deleteMany({
-      where: { workspaceId, userId: memberUserId },
-    });
-
-    // Remove from non-DIRECT channels of that workspace (preserve DM channels and history)
-    const channels = await prisma.channel.findMany({
-      where: {
-        workspaceId,
-        type: { not: 'DIRECT' },
-      },
-      select: { id: true },
-    });
-
-    await prisma.channelMember.deleteMany({
-      where: {
-        userId: memberUserId,
-        channelId: { in: channels.map((c) => c.id) },
-      },
-    });
-
-    // ...and from the workspace's user groups, so @group never reaches (or adds) someone who is no longer in it.
-    await prisma.userGroupMember.deleteMany({ where: { userId: memberUserId, group: { workspaceId } } });
-
-    if (fastify.io) {
-      fastify.io.in(`user:${memberUserId}`).socketsLeave(availabilityViewersRoom(workspaceId));
-      // Notify the removed member so their client redirects or clears the workspace
-      fastify.io.to(`user:${memberUserId}`).emit('workspace:kicked', {
-        workspaceId,
-        message: 'You have been removed from this workspace by an administrator.',
-      });
-      // Notify the workspace that a member was removed
-      fastify.io.to(`workspace:${workspaceId}`).emit('workspace:member_removed', {
-        workspaceId,
-        userId: memberUserId,
-      });
+    try {
+      await removeFromWorkspace(memberUserId, workspaceId, { request, io: fastify.io, actorId: callerId });
+    } catch (err) {
+      if (err instanceof OffboardingError) return reply.status(err.status).send({ error: err.message });
+      throw err;
     }
-
-    audit(request, { action: 'workspace.member_remove', actorId: callerId, workspaceId, targetType: 'user', targetId: memberUserId });
     return reply.send({ success: true, removedUserId: memberUserId });
   });
 

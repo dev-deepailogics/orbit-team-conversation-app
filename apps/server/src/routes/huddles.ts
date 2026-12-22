@@ -143,8 +143,11 @@ export const huddleRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
 
     const roomName = `orbit-huddle-${channel.id}`;
     // The name other people see in the call is the display name, not the username
-    const me = await prisma.user.findUnique({ where: { id: userPayload.id }, select: { displayName: true } });
-    const token = await LiveKitService.createToken(roomName, userPayload.id, me?.displayName || userPayload.username);
+    const me = await prisma.user.findUnique({ where: { id: userPayload.id }, select: { displayName: true, avatarUrl: true } });
+    // The profile picture travels as participant metadata, so every tile in the call can show it
+    const token = await LiveKitService.createToken(roomName, userPayload.id, me?.displayName || userPayload.username, {
+      avatarUrl: me?.avatarUrl ?? null,
+    });
 
     return reply.send({
       token,
