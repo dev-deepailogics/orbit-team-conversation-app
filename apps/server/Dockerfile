@@ -30,7 +30,7 @@ FROM node:22.22-alpine3.24 AS runner
 # apk upgrade applies Alpine security fixes newer than the base image (musl, zlib, openssl); npm is pinned to the latest
 # 10.x patch, which carries fixed copies of its bundled tools (tar, etc.). Same Node and npm major versions as before.
 RUN apk upgrade --no-cache \
- && apk add --no-cache openssl su-exec \
+ && apk add --no-cache openssl su-exec ffmpeg \
  && npm install -g npm@10.9.11 \
  && npm cache clean --force
 WORKDIR /app
