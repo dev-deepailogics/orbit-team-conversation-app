@@ -2,7 +2,9 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { api } from "../../lib/api";
+import { Avatar } from "../project/projectViewUtils";
 import { BotSettings } from "../settings/BotSettings";
+import { InviteSettings } from "../settings/InviteSettings";
 import { CheckboxBox, ModalShell, PrimaryButton, SUCCESS } from "../channel/modalKit";
 import { getSocket } from "../../lib/socket";
 import {
@@ -1570,16 +1572,19 @@ export const OrganizationControlView: React.FC<
                         className="flex items-center justify-between gap-3 px-4 py-2.5"
                         style={{ borderColor: "var(--theme-border)" }}
                       >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold truncate">
-                            {m.user.displayName}
-                          </p>
-                          <p
-                            className="text-[11px] truncate"
-                            style={{ color: "var(--theme-text-muted)" }}
-                          >
-                            @{m.user.username}
-                          </p>
+                        <div className="min-w-0 flex items-center gap-3">
+                          <Avatar name={m.user.displayName} src={m.user.avatarUrl} size={32} />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold truncate">
+                              {m.user.displayName}
+                            </p>
+                            <p
+                              className="text-[11px] truncate"
+                              style={{ color: "var(--theme-text-muted)" }}
+                            >
+                              @{m.user.username}
+                            </p>
+                          </div>
                         </div>
                         {locked ? (
                           <span
@@ -1634,36 +1639,36 @@ export const OrganizationControlView: React.FC<
 
         {/* Members Detail Panel */}
         {selectedModule === "members" && (
-          <div
-            className="p-6 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-            style={{
-              backgroundColor: "var(--theme-bg-surface)",
-              borderColor: "var(--theme-border)",
-            }}
-          >
-            <div>
+          canManageMembers ? (
+            <div
+              className="rounded-2xl border overflow-hidden flex flex-col"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
+              <InviteSettings
+                workspace={workspace}
+                currentUser={currentUser}
+                onMemberAdded={loadTeamAvailability}
+              />
+            </div>
+          ) : (
+            <div
+              className="p-6 rounded-2xl border"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
               <h4 className="text-base font-bold text-[var(--theme-text)]">
-                Team Roster & Invitations
+                Members & Invites
               </h4>
-              <p
-                className="text-xs mt-1"
-                style={{ color: "var(--theme-text-muted)" }}
-              >
-                Invite teammates to {workspace.name} or manage existing
-                privileges.
+              <p className="text-xs mt-1" style={{ color: "var(--theme-text-muted)" }}>
+                Only workspace owners and admins can add people to {workspace.name}.
               </p>
             </div>
-            {onOpenAddMembers && (
-              <button
-                onClick={onOpenAddMembers}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm flex items-center gap-2 hover:opacity-90 transition"
-                style={{ backgroundColor: "var(--theme-primary)" }}
-              >
-                <UserCheck size={14} />
-                <span>Invite New Members</span>
-              </button>
-            )}
-          </div>
+          )
         )}
       </div>
 

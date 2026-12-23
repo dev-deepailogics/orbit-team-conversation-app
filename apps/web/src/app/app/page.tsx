@@ -1859,7 +1859,6 @@ export default function AppDashboard() {
           channels={channels}
           resetKey={orgControlResetKey}
           onClose={() => setShowOrgControl(false)}
-          onOpenAddMembers={() => setShowAddMembers(true)}
           onOpenBotPortal={handleOpenBots}
           onOpenProjectBoard={(project) => {
             setShowOrgControl(false);
