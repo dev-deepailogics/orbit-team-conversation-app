@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { api } from "../../lib/api";
+import { BotSettings } from "../settings/BotSettings";
 import { CheckboxBox, ModalShell, PrimaryButton, SUCCESS } from "../channel/modalKit";
 import { getSocket } from "../../lib/socket";
 import {
@@ -15,6 +16,7 @@ import {
   hasWorkspacePermission,
 } from "@orbit/types";
 import {
+  Bot,
   Building2,
   Users,
   Clock,
@@ -148,6 +150,7 @@ export const OrganizationControlView: React.FC<
       setShowProjectsPage(subview === "projects");
       setShowReportsPage(subview === "reports");
       setShowMediaManagementPage(subview === "media");
+      if (subview === "bots") setSelectedModule("integrations");
     }
   };
 
@@ -1042,6 +1045,54 @@ export const OrganizationControlView: React.FC<
               </div>
             </div>
             )}
+
+            {/* 5. Bots & Integrations (Owner/Admin) */}
+            {canManageMembers && (
+            <div
+              onClick={() => setSelectedModule("integrations")}
+              className={`p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm ${
+                selectedModule === "integrations"
+                  ? "ring-2 ring-blue-500 shadow-md"
+                  : "hover:border-blue-500/50"
+              }`}
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor:
+                  selectedModule === "integrations"
+                    ? "#0091FF"
+                    : "var(--theme-border)",
+              }}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-700 dark:text-indigo-400">
+                      <Bot size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--theme-text)]">
+                        Bots & Integrations
+                      </h3>
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 inline-block mt-0.5">
+                        Bot apps & tokens
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={17}
+                    className="text-[var(--theme-text-muted)] group-hover:translate-x-0.5 transition"
+                  />
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  Create bot apps, manage their tokens and connect external
+                  services to this workspace.
+                </p>
+              </div>
+            </div>
+            )}
           </div>
         </div>
 
@@ -1352,6 +1403,19 @@ export const OrganizationControlView: React.FC<
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Bots & Integrations Detail Panel */}
+        {selectedModule === "integrations" && canManageMembers && (
+          <div
+            className="rounded-2xl border overflow-hidden flex flex-col h-[calc(100vh-220px)] min-h-[420px]"
+            style={{
+              backgroundColor: "var(--theme-bg-surface)",
+              borderColor: "var(--theme-border)",
+            }}
+          >
+            <BotSettings workspace={workspace} />
           </div>
         )}
 
