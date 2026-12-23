@@ -7,7 +7,8 @@ app.name = 'Orbit';
 let mainWindow: BrowserWindow | null = null;
 
 const isDev = process.env.NODE_ENV !== 'production' && !app.isPackaged;
-const DEFAULT_PROD_URL = 'https://orbit.wondercraftz.com';
+// Not orbit.wondercraftz.com: it doesn't route /socket.io, so realtime (online status, live messages) never connects there.
+const DEFAULT_PROD_URL = 'https://zerorbits.com';
 const WEB_URL = process.env.ORBIT_WEB_URL || (isDev ? 'http://localhost:3000' : DEFAULT_PROD_URL);
 const ICON_PATH = path.join(__dirname, '../resources/icon.png');
 
@@ -44,9 +45,8 @@ function createWindow() {
   // Open external marketing/auth links in system browser, keep Orbit web routes inside the desktop app
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http:') || url.startsWith('https:')) {
-      const isInternalOrbit =
-        url.includes('orbit.wondercraftz.com') ||
-        url.includes('localhost:3000');
+      // Same host as the loaded app (exact match: a substring check would also let in e.g. evil.com/?zerorbits.com)
+      const isInternalOrbit = new URL(url).host === new URL(WEB_URL).host;
 
       if (!isInternalOrbit) {
         shell.openExternal(url);
