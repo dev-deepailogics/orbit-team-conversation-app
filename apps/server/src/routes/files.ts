@@ -2,7 +2,7 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { prisma } from '@orbit/db';
 import { SOCKET_EVENTS, UPLOAD_LIMITS, uploadRejectionReason } from '@orbit/types';
 import path from 'path';
-import { storageDriver, classifyFileType, formatBytes, StorageUnavailableError, storageTargetOf, STORAGE_LABELS } from '../services/storage.js';
+import { storageDriver, classifyFileType, formatBytes, StorageUnavailableError, STORAGE_LABELS } from '../services/storage.js';
 import { uploadTarget } from '../services/workspaceStorage.js';
 import { deleteUnusedFiles } from '../services/storedFiles.js';
 import { verifyChannelAccess } from '../utils/security.js';
@@ -10,6 +10,7 @@ import { audit } from '../services/audit.js';
 import { canReadAttachment, canReadUntrackedFile, isSharedRecordingKey, resolveRequesterId } from '../services/fileAccess.js';
 import { uploadProgressReporter } from '../services/uploadProgress.js';
 import { setStoredFileHeaders, wantsDownload } from '../services/fileResponse.js';
+import { prepareAudioUpload } from '../services/audioConvert.js';
 import { requireProject } from '../utils/projectAccess.js';
 
 export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -141,12 +142,22 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       }
     }
 
+    let cleanupAudio = async () => {};
     try {
-      const originalFileName = data.filename || 'attachment';
-      const mimeType = data.mimetype || 'application/octet-stream';
+      const fileName = data.filename || 'attachment';
+      const fileType = data.mimetype || 'application/octet-stream';
+      // Voice clips (?voice=1, set by the web recorder) recorded as WebM/Ogg become .m4a so iOS can play them.
+      // Every other upload is stored exactly as sent.
+      const audio =
+        (request.query as any)?.voice === '1'
+          ? await prepareAudioUpload(data.file, fileName, fileType)
+          : { stream: data.file, fileName, mimeType: fileType, cleanup: async () => {} };
+      cleanupAudio = audio.cleanup;
+      const originalFileName = audio.fileName;
+      const mimeType = audio.mimeType;
 
       const uploadResult = await storageDriver.uploadFile({
-        stream: data.file,
+        stream: audio.stream,
         fileName: originalFileName,
         mimeType,
         workspaceId,
@@ -242,6 +253,8 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       }
       fastify.log.error(err, 'Failed to upload file');
       return reply.status(500).send({ error: 'Failed to process file upload' });
+    } finally {
+      await cleanupAudio();
     }
   });
 
@@ -618,17 +631,15 @@ export const fileRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       color: data.color,
     }));
 
-    // Where the files really are comes from their keys, so a channel moved between MEGA, Drive and the server
-    // reports what it holds now. An empty channel reports where its next upload will go.
-    const targets = new Set(attachments.map((att) => storageTargetOf(att.fileKey)));
-    if (targets.size === 0) targets.add(await uploadTarget(access.channel.workspaceId, channelId));
-    const storageProviders = [...targets].map((t) => STORAGE_LABELS[t]);
+    // A channel has ONE storage provider: the one an admin selected on the Media Management board (where its next
+    // upload goes). Older files keep working from wherever they were stored, but are not part of this label.
+    const storageProvider = STORAGE_LABELS[await uploadTarget(access.channel.workspaceId, channelId)];
 
     return reply.send({
       totalBytes,
       formattedTotal: formatBytes(totalBytes),
       fileCount: attachments.length,
-      storageProviders,
+      storageProvider,
       categories,
       files: attachments,
     });

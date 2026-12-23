@@ -358,8 +358,8 @@ export interface StorageStats {
   totalBytes: number;
   formattedTotal: string;
   fileCount: number;
-  /** Where the files are kept, e.g. ['MEGA S4']; several when a channel was moved. Channel storage only. */
-  storageProviders?: string[];
+  /** The one provider this channel stores to (its card on the Media Management board). */
+  storageProvider?: string;
   categories: StorageCategoryStat[];
   recentFiles?: Attachment[];
 }

@@ -4,8 +4,12 @@ import { VOICE_MESSAGE_LIMITS } from '@orbit/types';
  * Pure helpers for voice messages (no browser APIs at import time, so they run anywhere and are unit-tested).
  */
 
-/** Formats best first: Chrome/Edge/Firefox record Opus in WebM or Ogg, Safari records AAC in MP4. */
-const MIME_PREFERENCE = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4'];
+/**
+ * Formats best first. AAC in MP4 first because iOS can't play WebM/Ogg at all; Safari and recent Chrome/Edge can record it.
+ * Firefox (and Chrome without an AAC encoder) fall back to Opus in WebM/Ogg, which the server converts to .m4a on upload.
+ * Bare `audio/mp4` is last: Chrome accepts it but puts Opus inside, which iOS plays unreliably and the server won't convert.
+ */
+const MIME_PREFERENCE = ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
 
 /** The best recording format this browser can produce, or '' to let it choose its own default. */
 export function pickRecorderMimeType(isSupported: (type: string) => boolean): string {

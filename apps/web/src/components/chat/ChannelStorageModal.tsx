@@ -53,7 +53,7 @@ export const ChannelStorageModal: React.FC<ChannelStorageModalProps> = ({
         totalBytes: res.data.totalBytes,
         formattedTotal: res.data.formattedTotal,
         fileCount: res.data.fileCount,
-        storageProviders: res.data.storageProviders,
+        storageProvider: res.data.storageProvider,
         categories: res.data.categories,
       });
       setFiles(res.data.files || []);
@@ -388,7 +388,7 @@ export const ChannelStorageModal: React.FC<ChannelStorageModalProps> = ({
 
         {/* Modal Footer */}
         <div className="p-4 border-t border-[var(--theme-border)] bg-[var(--theme-bg-app)] flex items-center justify-between text-xs text-[var(--theme-text-muted)]">
-          <span>Storage Provider: <strong className="text-[var(--theme-text)]">{stats?.storageProviders?.join(' + ') || '…'}</strong></span>
+          <span>Storage Provider: <strong className="text-[var(--theme-text)]">{stats?.storageProvider || '…'}</strong></span>
           <button
             onClick={onClose}
             className="px-4 py-1.5 bg-[var(--theme-bg-surface-hover)] hover:bg-[var(--theme-bg-surface-hover)] text-[var(--theme-text)] rounded-xl transition font-medium"

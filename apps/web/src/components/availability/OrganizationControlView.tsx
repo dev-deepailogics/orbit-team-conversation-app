@@ -2,6 +2,10 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { api } from "../../lib/api";
+import { Avatar } from "../project/projectViewUtils";
+import { BotSettings } from "../settings/BotSettings";
+import { InviteSettings } from "../settings/InviteSettings";
+import { CheckboxBox, ModalShell, PrimaryButton, SUCCESS } from "../channel/modalKit";
 import { getSocket } from "../../lib/socket";
 import {
   SOCKET_EVENTS,
@@ -11,10 +15,10 @@ import {
   WorkspaceRole,
   ASSIGNABLE_WORKSPACE_ROLES,
   WORKSPACE_ROLE_LABELS,
-  WORKSPACE_ROLE_DESCRIPTIONS,
   hasWorkspacePermission,
 } from "@orbit/types";
 import {
+  Bot,
   Building2,
   Users,
   Clock,
@@ -148,6 +152,7 @@ export const OrganizationControlView: React.FC<
       setShowProjectsPage(subview === "projects");
       setShowReportsPage(subview === "reports");
       setShowMediaManagementPage(subview === "media");
+      if (subview === "bots") setSelectedModule("integrations");
     }
   };
 
@@ -200,7 +205,12 @@ export const OrganizationControlView: React.FC<
   const [canViewTeam, setCanViewTeam] = useState<boolean>(false);
   const [myRole, setMyRole] = useState<WorkspaceRole | null>(null);
   const [roleError, setRoleError] = useState<string | null>(null);
+  const [roleNotice, setRoleNotice] = useState<string | null>(null);
   const [roleSearch, setRoleSearch] = useState("");
+  // Empty = all roles.
+  const [roleFilter, setRoleFilter] = useState<WorkspaceRole[]>([]);
+  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const roleMenuRef = useRef<HTMLDivElement>(null);
   const [savingRoleFor, setSavingRoleFor] = useState<string | null>(null);
   const canManageMembers = hasWorkspacePermission(
     myRole,
@@ -305,6 +315,27 @@ export const OrganizationControlView: React.FC<
     }
   };
 
+  const toggleRoleFilter = (r: WorkspaceRole) =>
+    setRoleFilter((prev) => (prev.includes(r) ? prev.filter((x) => x !== r) : [...prev, r]));
+
+  useEffect(() => {
+    if (!roleMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!roleMenuRef.current?.contains(e.target as Node)) setRoleMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setRoleMenuOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [roleMenuOpen]);
+
+  const showInRoles = (m: (typeof teamMembers)[number]) =>
+    (roleFilter.length === 0 || roleFilter.includes(m.role as WorkspaceRole)) &&
+    matchesSearch(`${m.user.displayName} ${m.user.username}`, roleSearch);
+
   // Remove someone from the workspace (admin action): they vanish from members, channels, groups and projects.
   const removeMember = async (userId: string, name: string) => {
     if (
@@ -315,10 +346,12 @@ export const OrganizationControlView: React.FC<
       return;
     }
     setRoleError(null);
+    setRoleNotice(null);
     setSavingRoleFor(userId);
     try {
       await api.delete(`/api/workspaces/${workspace.id}/members/${userId}`);
       setTeamMembers((prev) => prev.filter((m) => m.user.id !== userId));
+      setRoleNotice(`${name} was removed from ${workspace.name}.`);
     } catch (err: any) {
       setRoleError(err.response?.data?.error || "Failed to remove member");
     } finally {
@@ -1014,6 +1047,54 @@ export const OrganizationControlView: React.FC<
               </div>
             </div>
             )}
+
+            {/* 5. Bots & Integrations (Owner/Admin) */}
+            {canManageMembers && (
+            <div
+              onClick={() => setSelectedModule("integrations")}
+              className={`p-4 sm:p-5 rounded-2xl border cursor-pointer transition text-left flex flex-col justify-between group shadow-sm ${
+                selectedModule === "integrations"
+                  ? "ring-2 ring-blue-500 shadow-md"
+                  : "hover:border-blue-500/50"
+              }`}
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor:
+                  selectedModule === "integrations"
+                    ? "#0091FF"
+                    : "var(--theme-border)",
+              }}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-700 dark:text-indigo-400">
+                      <Bot size={19} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--theme-text)]">
+                        Bots & Integrations
+                      </h3>
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 inline-block mt-0.5">
+                        Bot apps & tokens
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={17}
+                    className="text-[var(--theme-text-muted)] group-hover:translate-x-0.5 transition"
+                  />
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: "var(--theme-text-muted)" }}
+                >
+                  Create bot apps, manage their tokens and connect external
+                  services to this workspace.
+                </p>
+              </div>
+            </div>
+            )}
           </div>
         </div>
 
@@ -1327,6 +1408,19 @@ export const OrganizationControlView: React.FC<
           </div>
         )}
 
+        {/* Bots & Integrations Detail Panel */}
+        {selectedModule === "integrations" && canManageMembers && (
+          <div
+            className="rounded-2xl border overflow-hidden flex flex-col h-[calc(100vh-220px)] min-h-[420px]"
+            style={{
+              backgroundColor: "var(--theme-bg-surface)",
+              borderColor: "var(--theme-border)",
+            }}
+          >
+            <BotSettings workspace={workspace} />
+          </div>
+        )}
+
         {/* Roles Detail Panel */}
         {selectedModule === "roles" && (
           <div
@@ -1336,49 +1430,79 @@ export const OrganizationControlView: React.FC<
               borderColor: "var(--theme-border)",
             }}
           >
-            <h4 className="text-base font-bold text-[var(--theme-text)] mb-2">
-              Workspace Roles & Permission Levels
-            </h4>
-            <p
-              className="text-xs mb-4"
-              style={{ color: "var(--theme-text-muted)" }}
-            >
-              What each role can do in {workspace.name}. Your role:{" "}
+            <p className="text-xs mb-4" style={{ color: "var(--theme-text-muted)" }}>
+              Your role in {workspace.name}:{" "}
               <span className="font-semibold">
                 {myRole ? WORKSPACE_ROLE_LABELS[myRole] : "—"}
               </span>
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {(["OWNER", ...ASSIGNABLE_WORKSPACE_ROLES] as WorkspaceRole[]).map(
-                (r) => (
-                  <div
-                    key={r}
-                    className="p-4 rounded-xl border flex flex-col justify-between"
-                    style={{
-                      backgroundColor: "var(--theme-bg-app)",
-                      borderColor:
-                        r === myRole ? "#0091FF" : "var(--theme-border)",
-                    }}
-                  >
-                    <span className="font-bold text-xs text-blue-700 dark:text-blue-400 mb-1">
-                      {WORKSPACE_ROLE_LABELS[r]}
-                    </span>
-                    <p
-                      className="text-[11px] leading-relaxed"
-                      style={{ color: "var(--theme-text-muted)" }}
-                    >
-                      {WORKSPACE_ROLE_DESCRIPTIONS[r]}
-                    </p>
-                  </div>
-                ),
-              )}
-            </div>
 
             {canManageMembers && (
-              <div className="mt-6">
-                <h5 className="text-sm font-bold text-[var(--theme-text)] mb-1">
-                  Member roles
-                </h5>
+              <div>
+                <div className="flex items-center justify-between gap-3 mb-1">
+                  <h5 className="text-sm font-bold text-[var(--theme-text)]">
+                    Member roles
+                  </h5>
+                  <div className="relative" ref={roleMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setRoleMenuOpen((o) => !o)}
+                      aria-haspopup="listbox"
+                      aria-expanded={roleMenuOpen}
+                      className="h-8 pl-3 pr-2 rounded-lg border text-xs font-semibold flex items-center gap-2 transition hover:bg-[var(--theme-fill-hover)]"
+                      style={{
+                        borderColor: "var(--theme-border)",
+                        backgroundColor: "var(--theme-bg-app)",
+                        color: "var(--theme-text)",
+                      }}
+                    >
+                      {roleFilter.length === 0
+                        ? "All roles"
+                        : roleFilter.length === 1
+                          ? WORKSPACE_ROLE_LABELS[roleFilter[0]]
+                          : `${roleFilter.length} roles`}
+                      <ChevronDown size={14} style={{ color: "var(--theme-text-muted)" }} />
+                    </button>
+                    {roleMenuOpen && (
+                      <div
+                        role="listbox"
+                        aria-multiselectable="true"
+                        className="absolute right-0 top-full mt-1 z-30 w-52 rounded-xl border p-1 shadow-lg"
+                        style={{ borderColor: "var(--theme-border)", backgroundColor: "var(--theme-bg-app)" }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setRoleFilter([])}
+                          className="w-full h-8 px-2 rounded-lg flex items-center justify-between text-xs font-semibold hover:bg-[var(--theme-fill-hover)]"
+                          style={{ color: "var(--theme-text)" }}
+                        >
+                          All roles
+                          <span style={{ color: "var(--theme-text-muted)" }}>{teamMembers.length}</span>
+                        </button>
+                        {(["OWNER", ...ASSIGNABLE_WORKSPACE_ROLES] as WorkspaceRole[]).map((r) => {
+                          const on = roleFilter.includes(r);
+                          return (
+                            <button
+                              key={r}
+                              type="button"
+                              role="option"
+                              aria-selected={on}
+                              onClick={() => toggleRoleFilter(r)}
+                              className="w-full h-8 px-2 rounded-lg flex items-center gap-2 text-xs font-semibold hover:bg-[var(--theme-fill-hover)]"
+                              style={{ color: "var(--theme-text)" }}
+                            >
+                              <CheckboxBox checked={on} />
+                              <span className="flex-1 text-left">{WORKSPACE_ROLE_LABELS[r]}</span>
+                              <span style={{ color: "var(--theme-text-muted)" }}>
+                                {teamMembers.filter((m) => m.role === r).length}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
                 <p
                   className="text-xs mb-3"
                   style={{ color: "var(--theme-text-muted)" }}
@@ -1390,6 +1514,30 @@ export const OrganizationControlView: React.FC<
                   <p className="text-xs font-semibold text-red-600 mb-2">
                     {roleError}
                   </p>
+                )}
+                {roleNotice && (
+                  <ModalShell
+                    width={400}
+                    title="Member removed"
+                    icon={
+                      <span
+                        className="w-9 h-9 shrink-0 rounded-full flex items-center justify-center"
+                        style={{ backgroundColor: `color-mix(in srgb, ${SUCCESS} 15%, transparent)`, color: SUCCESS }}
+                      >
+                        <CheckCircle2 size={20} />
+                      </span>
+                    }
+                    onClose={() => setRoleNotice(null)}
+                    footer={
+                      <PrimaryButton type="button" autoFocus onClick={() => setRoleNotice(null)}>
+                        OK
+                      </PrimaryButton>
+                    }
+                  >
+                    <p className="text-sm leading-5" style={{ color: "var(--theme-text)" }}>
+                      {roleNotice}
+                    </p>
+                  </ModalShell>
                 )}
                 <div
                   className="h-9 mb-2 px-3 rounded-xl flex items-center gap-2 border"
@@ -1409,11 +1557,9 @@ export const OrganizationControlView: React.FC<
                   className="border rounded-xl divide-y"
                   style={{ borderColor: "var(--theme-border)" }}
                 >
-                  {teamMembers.every(
-                    (m) => !matchesSearch(`${m.user.displayName} ${m.user.username}`, roleSearch),
-                  ) && <NoMatches />}
+                  {teamMembers.every((m) => !showInRoles(m)) && <NoMatches />}
                   {teamMembers
-                    .filter((m) => matchesSearch(`${m.user.displayName} ${m.user.username}`, roleSearch))
+                    .filter(showInRoles)
                     .map((m) => {
                     const locked =
                       m.role === "OWNER" ||
@@ -1426,16 +1572,19 @@ export const OrganizationControlView: React.FC<
                         className="flex items-center justify-between gap-3 px-4 py-2.5"
                         style={{ borderColor: "var(--theme-border)" }}
                       >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold truncate">
-                            {m.user.displayName}
-                          </p>
-                          <p
-                            className="text-[11px] truncate"
-                            style={{ color: "var(--theme-text-muted)" }}
-                          >
-                            @{m.user.username}
-                          </p>
+                        <div className="min-w-0 flex items-center gap-3">
+                          <Avatar name={m.user.displayName} src={m.user.avatarUrl} size={32} />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold truncate">
+                              {m.user.displayName}
+                            </p>
+                            <p
+                              className="text-[11px] truncate"
+                              style={{ color: "var(--theme-text-muted)" }}
+                            >
+                              @{m.user.username}
+                            </p>
+                          </div>
                         </div>
                         {locked ? (
                           <span
@@ -1490,36 +1639,36 @@ export const OrganizationControlView: React.FC<
 
         {/* Members Detail Panel */}
         {selectedModule === "members" && (
-          <div
-            className="p-6 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-            style={{
-              backgroundColor: "var(--theme-bg-surface)",
-              borderColor: "var(--theme-border)",
-            }}
-          >
-            <div>
+          canManageMembers ? (
+            <div
+              className="rounded-2xl border overflow-hidden flex flex-col"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
+              <InviteSettings
+                workspace={workspace}
+                currentUser={currentUser}
+                onMemberAdded={loadTeamAvailability}
+              />
+            </div>
+          ) : (
+            <div
+              className="p-6 rounded-2xl border"
+              style={{
+                backgroundColor: "var(--theme-bg-surface)",
+                borderColor: "var(--theme-border)",
+              }}
+            >
               <h4 className="text-base font-bold text-[var(--theme-text)]">
-                Team Roster & Invitations
+                Members & Invites
               </h4>
-              <p
-                className="text-xs mt-1"
-                style={{ color: "var(--theme-text-muted)" }}
-              >
-                Invite teammates to {workspace.name} or manage existing
-                privileges.
+              <p className="text-xs mt-1" style={{ color: "var(--theme-text-muted)" }}>
+                Only workspace owners and admins can add people to {workspace.name}.
               </p>
             </div>
-            {onOpenAddMembers && (
-              <button
-                onClick={onOpenAddMembers}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm flex items-center gap-2 hover:opacity-90 transition"
-                style={{ backgroundColor: "var(--theme-primary)" }}
-              >
-                <UserCheck size={14} />
-                <span>Invite New Members</span>
-              </button>
-            )}
-          </div>
+          )
         )}
       </div>
 

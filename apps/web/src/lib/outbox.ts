@@ -77,6 +77,7 @@ async function deliver(pending: PendingMessage) {
       const uploaded = await uploadFile(local.localFile, {
         workspaceId: local.workspaceId || undefined,
         channelId: pending.channelId,
+        voice: local.isVoiceMessage,
         onProgress: (percent) => setProgress(pending.clientId, i, percent),
       });
       releaseLocalFile(local);

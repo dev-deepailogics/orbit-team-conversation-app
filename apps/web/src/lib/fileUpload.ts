@@ -27,6 +27,8 @@ export interface UploadOptions {
   /** 0-100, called as bytes are sent. */
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
+  /** A recorded voice clip: the server converts WebM/Ogg to .m4a so iOS can play it. */
+  voice?: boolean;
 }
 
 /**
@@ -131,6 +133,7 @@ async function uploadSingle(file: File, opts: UploadOptions): Promise<UploadedFi
   const query = new URLSearchParams();
   if (opts.workspaceId) query.set('workspaceId', opts.workspaceId);
   if (opts.channelId) query.set('channelId', opts.channelId);
+  if (opts.voice) query.set('voice', '1');
   const progress = twoLegProgress(opts);
   query.set('progressId', progress.progressId);
   const qs = query.toString();

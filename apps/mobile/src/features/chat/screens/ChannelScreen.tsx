@@ -13,7 +13,11 @@ import { useCallStore } from '@/features/calls/store';
 import { useSettingsStore } from '@/features/settings/store';
 import { markChannelRead } from '@/features/workspaces/services/workspaceApi';
 import { useWorkspaceStore } from '@/features/workspaces/store';
-import { channelLabel, channelPrefix, isDirect } from '@/features/workspaces/utils';
+import { channelLabel, channelPrefix, dmAvatarUrl, dmPeerId, isDirect } from '@/features/workspaces/utils';
+import { Avatar } from '@/components/Avatar';
+import { OnlineDot } from '@/features/availability/components/PresenceAvatar';
+import { useAvailabilityStore } from '@/features/availability/store';
+import { peerStatusLabel } from '@/features/availability/utils';
 import { getErrorMessage } from '@/lib/api';
 import { useTheme } from '@/lib/theme';
 import { EVENTS, getSocket } from '@/lib/socket';
@@ -55,6 +59,11 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const callLive = useCallStore(s => !!s.live[channelId]);
   const joiningCall = useCallStore(s => s.joining);
   const joinCall = useCallStore(s => s.join);
+  // 1:1 DM: the other person's online dot and check-in status in the header (group DMs have no single peer).
+  const peerId = channel ? dmPeerId(channel, me?.id) : undefined;
+  const peerOnline = useAvailabilityStore(s => !!(peerId && s.online[peerId]));
+  const peerPresence = useAvailabilityStore(s => (peerId && s.team[peerId]) || 'off');
+  const peerBreak = useAvailabilityStore(s => (peerId ? s.breakReasons[peerId] : undefined));
 
   // People's messages (Messages tab) and bots' (Bots tab) are shown apart.
   useEffect(() => {
@@ -177,8 +186,22 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
     <SafeAreaView className="flex-1 bg-background" edges={['top', 'bottom']}>
       <ScreenHeader
         title={title}
-        subtitle={direct ? undefined : memberCount === 1 ? '1 member' : `${memberCount} members`}
+        subtitle={
+          direct
+            ? peerId && peerStatusLabel(peerOnline, peerPresence, peerBreak)
+            : memberCount === 1
+              ? '1 member'
+              : `${memberCount} members`
+        }
         onBack={navigation.goBack}
+        leading={
+          peerId && (
+            <View>
+              <Avatar name={label} url={dmAvatarUrl(channel, me?.id)} className="h-8 w-8" />
+              <OnlineDot userId={peerId} className="absolute -bottom-0.5 -right-0.5 h-3 w-3 border-2 border-background" />
+            </View>
+          )
+        }
         right={
           <>
             {!direct && (

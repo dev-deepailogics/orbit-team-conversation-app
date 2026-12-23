@@ -38,7 +38,6 @@ import { QuickTodos } from "@/components/layout/QuickTodos";
 import { HuddleModal } from "@/components/huddle/HuddleModal";
 import { IncomingCallDialog } from "@/components/huddle/IncomingCallDialog";
 import { AddMembersDialog } from "@/components/channel/AddMembersDialog";
-import { BotPortalDialog } from "@/components/bot/BotPortalDialog";
 import { SearchMessagesDialog } from "@/components/chat/SearchMessagesDialog";
 import { ProjectBoardView } from "@/components/project/ProjectBoardView";
 import { CreateProjectModal } from "@/components/project/CreateProjectModal";
@@ -204,7 +203,6 @@ export default function AppDashboard() {
   const [members, setMembers] = useState<any[]>([]);
   // Whether each member is actually connected to Orbit right now (a live socket).
   const liveStatus = useLiveUserStatus(members);
-  const [showBotPortal, setShowBotPortal] = useState(false);
   const [showAddMembers, setShowAddMembers] = useState(false);
   const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
   const [showOrgControl, setShowOrgControl] = useState(false);
@@ -594,6 +592,17 @@ export default function AppDashboard() {
     setShowVideoLibrary(false);
     setCurrentProject(null);
     setOrgControlResetKey((prev) => prev + 1);
+  };
+
+  // Bots & integrations live in Organization Control (Owner/Admin).
+  const handleOpenBots = () => {
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("view", "org-control");
+      url.searchParams.set("subview", "bots");
+      window.history.pushState(null, "", url.toString());
+    }
+    handleOpenOrgControl();
   };
 
   // 4d. Canvas creation and deletion handlers
@@ -1462,7 +1471,7 @@ export default function AppDashboard() {
     members,
     onOpenBotPortal: () => {
       setIsMobileSidebarOpen(false);
-      setShowBotPortal(true);
+      handleOpenBots();
     },
     onLogout: logout,
     activeFeature: showMailHub
@@ -1586,7 +1595,7 @@ export default function AppDashboard() {
                 }}
                 onOpenBotPortal={() => {
                   setIsMobileSidebarOpen(false);
-                  setShowBotPortal(true);
+                  handleOpenBots();
                 }}
                 onStartHuddle={(ch) => {
                   setIsMobileSidebarOpen(false);
@@ -1675,7 +1684,7 @@ export default function AppDashboard() {
               setChannels([...channels, ch]);
               handleSelectChannel(ch);
             }}
-            onOpenBotPortal={() => setShowBotPortal(true)}
+            onOpenBotPortal={handleOpenBots}
             onStartHuddle={handleStartHuddle}
             presence={presence}
             breakReasons={breakReasons}
@@ -1850,8 +1859,7 @@ export default function AppDashboard() {
           channels={channels}
           resetKey={orgControlResetKey}
           onClose={() => setShowOrgControl(false)}
-          onOpenAddMembers={() => setShowAddMembers(true)}
-          onOpenBotPortal={() => setShowBotPortal(true)}
+          onOpenBotPortal={handleOpenBots}
           onOpenProjectBoard={(project) => {
             setShowOrgControl(false);
             handleSelectProject(project);
@@ -2059,14 +2067,6 @@ export default function AppDashboard() {
               setMembers(res.data.members || []);
             }
           }}
-        />
-      )}
-
-      {/* 8. Bot Developer Portal Dialog */}
-      {showBotPortal && currentWorkspace && (
-        <BotPortalDialog
-          workspace={currentWorkspace}
-          onClose={() => setShowBotPortal(false)}
         />
       )}
 

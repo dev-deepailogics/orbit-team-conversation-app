@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import type { Channel, Message, UserAvailabilityRecord, Project, ProjectColumn, Reaction, Ticket } from '@orbit/types';
+import type { Channel, Message, UserAvailabilityRecord, UserStatus, Project, ProjectColumn, Reaction, Ticket } from '@orbit/types';
 import { useAuthStore } from '@/features/auth/store';
 import { useWorkspaceStore } from '@/features/workspaces/store';
 import { connectSocket, disconnectSocket, EVENTS } from '@/lib/socket';
@@ -38,8 +38,11 @@ export function useRealtime() {
 
     // Channel rooms (typing, reactions, thread replies) are lost on reconnect; rejoin the open one.
     // Team presence too: refetch on every (re)connect so updates missed while offline don't leave stale dots.
+    // We're online exactly while our own socket is connected; the team fetch can race the server marking us ONLINE.
+    const setMeOnline = (on: boolean) => myId && useAvailabilityStore.getState().setOnline(myId, on ? 'ONLINE' : 'OFFLINE');
     socket.on('connect', () => {
-      useAvailabilityStore.getState().loadTeam(workspaceId);
+      setMeOnline(true);
+      useAvailabilityStore.getState().loadTeam(workspaceId).then(() => setMeOnline(socket.connected));
       const open = chat().channelId;
       if (open) socket.emit(EVENTS.JOIN_CHANNEL, open);
     });
@@ -107,6 +110,13 @@ export function useRealtime() {
       const availability = useAvailabilityStore.getState();
       availability.setPresence(p.userId, p.availability);
       if (p.userId === myId) availability.setRecord(p.availability);
+    });
+
+    socket.on('disconnect', () => setMeOnline(false));
+
+    // Someone opened or left Orbit (any device): the online dots.
+    socket.on(EVENTS.USER_STATUS_CHANGE, (p: { userId?: string; status?: UserStatus }) => {
+      if (p?.userId && p.status) useAvailabilityStore.getState().setOnline(p.userId, p.status);
     });
 
     return () => {

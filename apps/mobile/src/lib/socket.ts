@@ -32,6 +32,7 @@ export const EVENTS = {
   HUDDLE_JOINED: 'huddle:joined',
   HUDDLE_LEFT: 'huddle:left',
   AVAILABILITY_UPDATE: 'availability:update',
+  USER_STATUS_CHANGE: 'user:status_change',
 } as const;
 
 let socket: Socket | null = null;
