@@ -24,13 +24,20 @@ export const PresenceAvatar: React.FC<{
   inOrbit?: boolean;
   dot?: number;
 }> = ({ name, src, size, presence, inOrbit, dot = Math.round(size * 0.36) }) => (
-  <span className="relative shrink-0" style={{ width: size, height: size }}>
+  // Layout comes from inline styles (not only classes): a plain inline <span> ignores width/height, which
+  // let the badge drift above the picture on some machines.
+  <span
+    className="relative shrink-0"
+    style={{ position: 'relative', display: 'inline-block', width: size, height: size, lineHeight: 0, verticalAlign: 'middle' }}
+  >
     <Avatar name={name} src={src} size={size} />
     {inOrbit !== undefined && (
       <span
         title={inOrbit ? 'In Orbit right now' : 'Not in Orbit'}
         className="absolute rounded-full"
         style={{
+          position: 'absolute',
+          borderRadius: '9999px',
           right: 0,
           bottom: 0,
           width: dot,
@@ -44,6 +51,7 @@ export const PresenceAvatar: React.FC<{
       <span
         className="absolute rounded-full flex items-center justify-center"
         style={{
+          position: 'absolute',
           width: dot + 2,
           height: dot + 2,
           left: size - dot + 1,
