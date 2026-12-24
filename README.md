@@ -43,7 +43,7 @@ orbit-beta/
 ## 💻 Quick Start (Local Development)
 
 ### 1. Prerequisites
-- [Node.js](https://nodejs.org/) (v20+ or v22+)
+- [Node.js](https://nodejs.org/) (v24 — see `.nvmrc`)
 - [Docker](https://www.docker.com/) & Docker Compose
 
 ### 2. Clone & Install Dependencies

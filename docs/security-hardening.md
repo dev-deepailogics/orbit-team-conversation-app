@@ -15,7 +15,7 @@ Settings added for production deployments. Existing deployments need the first t
 
 ## What changed in the containers
 
-- Base images and services are pinned to exact versions (Node 22.22 / Alpine 3.24, PostgreSQL 16.16, Redis 7.4.12,
+- Base images and services are pinned to exact versions (Node 24.24 / Alpine 3.24, PostgreSQL 16.16, Redis 7.4.12,
   LiveKit v1.13.11). Update them deliberately, not by tag drift.
 - The API and web containers run as the unprivileged `node` user with all Linux capabilities dropped and
   `no-new-privileges`. The API entrypoint keeps only CHOWN/SETUID/SETGID, long enough to fix ownership of an existing

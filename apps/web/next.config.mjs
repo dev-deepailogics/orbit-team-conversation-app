@@ -1,9 +1,4 @@
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const isDev = process.env.NODE_ENV !== 'production';
+﻿const isDev = process.env.NODE_ENV !== 'production';
 
 /** `scheme://host[:port]` of a URL, or null when it's missing or invalid. */
 function originOf(url) {
@@ -72,6 +67,9 @@ const nextConfig = {
   // Don't advertise the framework (DAST-007).
   poweredByHeader: false,
   transpilePackages: ['@orbit/types'],
+  // Next 16's dev server refuses HMR / dev scripts from any origin but localhost, which leaves pages unhydrated (dead
+  // buttons) when the app is opened by 127.0.0.1 or a LAN IP. Dev only; production builds ignore this.
+  allowedDevOrigins: ['127.0.0.1', '192.168.*.*', '10.*.*.*', '172.*.*.*'],
   images: {
     remotePatterns: [
       {
@@ -79,13 +77,6 @@ const nextConfig = {
         hostname: 'api.dicebear.com',
       },
     ],
-  },
-  webpack: (config) => {
-    config.resolve.alias = {
-      ...(config.resolve.alias || {}),
-      '@': path.resolve(__dirname, 'src'),
-    };
-    return config;
   },
   async headers() {
     // Baseline security headers for every page. Camera, microphone and screen capture are allowed for the app itself

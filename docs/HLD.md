@@ -55,7 +55,7 @@ A monorepo using npm workspaces.
 |---|---|---|
 | Web client | Next.js 14 (App Router), React 18, Tailwind, Radix UI, Zustand, React Query | `apps/web` |
 | Mobile client | React Native 0.88, NativeWind, React Navigation (separate from workspaces) | `apps/mobile` |
-| API server | Node 22, Fastify 4, zod validation | `apps/server` |
+| API server | Node 24, Fastify 4, zod validation | `apps/server` |
 | Realtime | Socket.IO 4 with Redis adapter | `apps/server/src/socket` |
 | Database | PostgreSQL 16 via Prisma 5 | `packages/db` |
 | Shared types | TS models and `SOCKET_EVENTS` constants | `packages/types` |

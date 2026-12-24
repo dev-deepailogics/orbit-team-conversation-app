@@ -4,7 +4,7 @@ import { Check, Copy } from '@/components/ui/icons';
 /** Message toolbar button: copies the whole message text, then shows a tick for a moment. */
 export const CopyMessageButton: React.FC<{ text: string; size?: number; title?: string }> = ({ text, size = 14, title = 'Copy message' }) => {
   const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const copy = async () => {
