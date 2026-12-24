@@ -36,6 +36,7 @@ interface TeamMemberItem {
     avatarUrl?: string;
     status?: string;
     role?: string;
+    jobTitle?: string | null;
   };
   role: string;
   availability: UserAvailabilityRecord | null;
@@ -486,7 +487,9 @@ export const UserAvailabilityView: React.FC<UserAvailabilityViewProps> = ({
                             : todayRecord?.offTime
                               ? "Shift Concluded"
                               : "Offline"}{" "}
-                        • {selectedMember.user.role || "Software Developer"}
+                        {selectedMember.user.jobTitle
+                          ? ` • ${selectedMember.user.jobTitle}`
+                          : ""}
                       </span>
                     </div>
                   </div>

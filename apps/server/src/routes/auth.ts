@@ -78,6 +78,8 @@ const updateProfileSchema = z.object({
   displayName: z.string().trim().min(1).max(50).optional(),
   username: z.string().min(3).max(30).regex(/^[a-zA-Z0-9_-]+$/, 'Username may only contain letters, numbers, _ and -').optional(),
   avatarUrl: avatarUrlSchema.nullable().optional(),
+  // Blank clears it
+  jobTitle: z.string().trim().max(60).transform((v) => v || null).nullable().optional(),
 });
 
 const changePasswordSchema = z.object({
@@ -100,6 +102,7 @@ const publicUser = (user: DbUser, provider?: string) => ({
   status: user.status,
   customStatusText: user.customStatusText,
   customStatusEmoji: user.customStatusEmoji,
+  jobTitle: user.jobTitle,
   createdAt: user.createdAt.toISOString(),
   updatedAt: user.updatedAt.toISOString(),
   canChangePassword: !!user.passwordHash && !provider && !isDemoEmail(user.email),

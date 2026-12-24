@@ -67,6 +67,8 @@ model User {
   status            UserStatus   @default(OFFLINE)
   customStatusText  String?
   customStatusEmoji String?
+  // Shown on the Availability page; set by the person in their profile, nothing is shown until they do
+  jobTitle          String?
   
   // Organization, Leave & Integration Fields
   role                  String?      @default("employee")

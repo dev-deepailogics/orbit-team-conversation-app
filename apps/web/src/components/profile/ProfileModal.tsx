@@ -86,6 +86,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   // Profile edit
   const [displayName, setDisplayName] = useState(user.displayName);
   const [username, setUsername] = useState(user.username);
+  const [jobTitle, setJobTitle] = useState(user.jobTitle ?? '');
   // null = no photo (initials are shown)
   const [avatarUrl, setAvatarUrl] = useState<string | null>(user.avatarUrl ?? null);
   const [isUploading, setIsUploading] = useState(false);
@@ -122,6 +123,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     // Start from the saved profile, not a draft left by an earlier Cancel
     setDisplayName(user.displayName);
     setUsername(user.username);
+    setJobTitle(user.jobTitle ?? '');
     setAvatarUrl(user.avatarUrl ?? null);
     setTab('overview');
     setEditing(true);
@@ -157,7 +159,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     resetMessages();
     setIsSaving(true);
     try {
-      const res = await api.patch('/api/auth/me', { displayName, username, avatarUrl });
+      const res = await api.patch('/api/auth/me', { displayName, username, avatarUrl, jobTitle });
       setAuth(res.data.user, res.data.accessToken);
       setSuccess('Profile updated');
       setEditing(false);
@@ -418,6 +420,20 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     pattern="[a-zA-Z0-9_\-]+"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
+                    className={inputClass}
+                    style={inputStyle}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="profile-job-title" className={fieldLabel} style={{ color: 'var(--theme-text-muted)' }}>
+                    Job title <span className="font-normal">(optional, shown on Availability)</span>
+                  </label>
+                  <input
+                    id="profile-job-title"
+                    maxLength={60}
+                    value={jobTitle}
+                    onChange={(e) => setJobTitle(e.target.value)}
+                    placeholder="e.g. Software Developer"
                     className={inputClass}
                     style={inputStyle}
                   />
