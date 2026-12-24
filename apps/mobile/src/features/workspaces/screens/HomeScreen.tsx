@@ -41,6 +41,8 @@ export function HomeScreen({ navigation }: TabScreenProps<'Home'>) {
   );
   const current = useWorkspaceStore(s => s.current);
   const unread = useWorkspaceStore(s => s.unread);
+  const activity = useWorkspaceStore(s => s.activity);
+  const sidebarSort = useWorkspaceStore(s => s.sidebarSort);
   const isLoading = useWorkspaceStore(s => s.isLoading);
   const error = useWorkspaceStore(s => s.error);
   const load = useWorkspaceStore(s => s.load);
@@ -57,7 +59,11 @@ export function HomeScreen({ navigation }: TabScreenProps<'Home'>) {
   const isFocused = useIsFocused();
 
   const rows = useMemo<Row[]>(() => {
-    const { channels, dms } = splitChannels(current?.channels ?? [], myId, current?.members);
+    const { channels, dms } = splitChannels(current?.channels ?? [], myId, current?.members, {
+      sort: sidebarSort,
+      unread,
+      activity,
+    });
     return [
       {
         kind: 'header',
@@ -72,7 +78,7 @@ export function HomeScreen({ navigation }: TabScreenProps<'Home'>) {
       },
       ...dms.map(channel => ({ kind: 'channel' as const, channel })),
     ];
-  }, [current?.channels, current?.members, myId, navigation]);
+  }, [current?.channels, current?.members, myId, navigation, sidebarSort, unread, activity]);
 
   const createSheet = canCreateWorkspace && (
     <CreateWorkspaceSheet

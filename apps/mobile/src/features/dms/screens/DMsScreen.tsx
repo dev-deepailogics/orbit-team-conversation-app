@@ -22,8 +22,13 @@ export function DMsScreen({ navigation }: TabScreenProps<'DMs'>) {
   const members = useWorkspaceStore(s => s.current?.members);
   const openChannel = useOpenChannel();
   const unread = useWorkspaceStore(s => s.unread);
+  const activity = useWorkspaceStore(s => s.activity);
+  const sort = useWorkspaceStore(s => s.sidebarSort);
   const hasWorkspace = useWorkspaceStore(s => !!s.current);
-  const dms = useMemo(() => splitChannels(channels ?? [], myId, members).dms, [channels, members, myId]);
+  const dms = useMemo(
+    () => splitChannels(channels ?? [], myId, members, { sort, unread, activity }).dms,
+    [channels, members, myId, sort, unread, activity],
+  );
 
   return (
     <SafeAreaView className="flex-1 bg-background" edges={['top']}>

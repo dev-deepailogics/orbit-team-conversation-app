@@ -18,6 +18,19 @@ export async function getUnread(workspaceId: string): Promise<Record<string, num
   return res.data;
 }
 
+// channelId → when it last had a top-level message (epoch ms), for "recent" sorting.
+export async function getActivity(workspaceId: string): Promise<Record<string, number>> {
+  const res = await api.get<Record<string, number>>(`/api/channels/workspaces/${workspaceId}/activity`);
+  return res.data;
+}
+
+// The caller's own per-workspace settings; the server merges the patch. Chained so quick changes land in order.
+let settingsQueue: Promise<unknown> = Promise.resolve();
+export function saveMemberSettings(workspaceId: string, patch: Record<string, unknown>): Promise<unknown> {
+  settingsQueue = settingsQueue.then(() => api.patch(`/api/workspaces/${workspaceId}/member-settings`, patch)).catch(() => {});
+  return settingsQueue;
+}
+
 export async function markChannelRead(channelId: string): Promise<void> {
   await api.post(`/api/channels/${channelId}/read`);
 }

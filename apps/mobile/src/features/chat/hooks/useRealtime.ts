@@ -49,6 +49,8 @@ export function useRealtime() {
 
     socket.on(EVENTS.MESSAGE_NEW, (m: Message) => {
       chat().receiveMessage(m);
+      // Any new top-level message (ours too) makes the conversation the most recent one.
+      if (!m.parentMessageId) ws().bumpActivity(m.channelId, Date.parse(m.createdAt) || Date.now());
       const unseen = !m.parentMessageId && m.channelId !== chat().channelId && !isMine(m, myId);
       // Open channel: keep the server's lastReadAt current so a kill mid-chat doesn't resurrect these as unread.
       if (!m.parentMessageId && m.channelId === chat().channelId && !isMine(m, myId)) {

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Linking, Pressable, ScrollView, Switch, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Bell, Bot, Building2, ChevronRight, LogOut, Palette, Plus, ShieldCheck, type LucideIcon } from '@/components/icons';
+import { Bell, Bot, Building2, ChevronRight, ListOrdered, LogOut, Palette, Plus, ShieldCheck, type LucideIcon } from '@/components/icons';
 import { Text } from '@/components/ui/text';
 import { CreateWorkspaceSheet } from '@/features/admin/components/CreateWorkspaceSheet';
 import { ROLE_LABELS } from '@/features/admin/utils';
@@ -12,9 +12,11 @@ import { PresenceAvatar } from '@/features/availability/components/PresenceAvata
 import { useServerNow } from '@/features/availability/hooks/useServerNow';
 import { useAvailabilityStore } from '@/features/availability/store';
 import { presenceLabel } from '@/features/availability/utils';
+import { SidebarSortSheet } from '@/features/settings/components/SidebarSortSheet';
 import { ThemeSheet } from '@/features/settings/components/ThemeSheet';
 import { THEME_OPTIONS, useSettingsStore } from '@/features/settings/store';
 import { useWorkspaceStore } from '@/features/workspaces/store';
+import { SIDEBAR_SORT_OPTIONS } from '@/features/workspaces/utils';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import type { TabScreenProps } from '@/navigation/types';
@@ -27,12 +29,15 @@ export function MoreScreen({ navigation }: TabScreenProps<'More'>) {
   const logout = useAuthStore(s => s.logout);
   const loadWorkspaces = useWorkspaceStore(s => s.load);
   const theme = useSettingsStore(s => s.theme);
+  const hasWorkspace = useWorkspaceStore(s => !!s.current);
+  const sidebarSort = useWorkspaceStore(s => s.sidebarSort);
   const botsInMessages = useSettingsStore(s => s.botsInMessages);
   const setBotsInMessages = useSettingsStore(s => s.setBotsInMessages);
   const availability = useAvailabilityStore(s => s.record);
   const now = useServerNow(useIsFocused());
   const [showCreate, setShowCreate] = useState(false);
   const [showTheme, setShowTheme] = useState(false);
+  const [showSort, setShowSort] = useState(false);
   const [showStatus, setShowStatus] = useState(false);
 
   if (!user) return null;
@@ -78,6 +83,14 @@ export function MoreScreen({ navigation }: TabScreenProps<'More'>) {
             value={THEME_OPTIONS.find(o => o.value === theme)?.label}
             onPress={() => setShowTheme(true)}
           />
+          {hasWorkspace && (
+            <MenuRow
+              Icon={ListOrdered}
+              label="Sort conversations"
+              value={SIDEBAR_SORT_OPTIONS.find(o => o.value === sidebarSort)?.label}
+              onPress={() => setShowSort(true)}
+            />
+          )}
           {/* Bot messages always have their own Bots tab; this also mixes them into Messages, as before. */}
           <View className="min-h-[52px] flex-row items-center gap-4 px-4">
             <Bot size={22} color={colors.foreground} strokeWidth={1.75} />
@@ -118,6 +131,7 @@ export function MoreScreen({ navigation }: TabScreenProps<'More'>) {
 
       <AvailabilitySheet visible={showStatus} onClose={() => setShowStatus(false)} />
       <ThemeSheet visible={showTheme} onClose={() => setShowTheme(false)} />
+      <SidebarSortSheet visible={showSort} onClose={() => setShowSort(false)} />
       {canCreateWorkspace && (
         <CreateWorkspaceSheet
           visible={showCreate}

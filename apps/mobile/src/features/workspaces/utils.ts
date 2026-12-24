@@ -44,11 +44,49 @@ function pendingDMs(dms: Channel[], members: WorkspaceMember[], myId: string | u
     .map(m => ({ id: PENDING_DM + m.userId, workspaceId: m.workspaceId, name: '', type: 'DIRECT', members: [m] }) as Channel);
 }
 
-export function splitChannels(channels: Channel[], myId: string | undefined, members: WorkspaceMember[] = []) {
-  const byLabel = (a: Channel, b: Channel) => channelLabel(a, myId).localeCompare(channelLabel(b, myId));
+// Same as web's sidebar setting (member settings key "sidebarSort"), so the choice follows the user across devices.
+export type SidebarSort = 'recent' | 'alphabetical';
+export const isSidebarSort = (v: unknown): v is SidebarSort => v === 'recent' || v === 'alphabetical';
+export const SIDEBAR_SORT_OPTIONS: { value: SidebarSort; label: string; hint: string }[] = [
+  { value: 'recent', label: 'Recent activity', hint: 'Conversations with the newest messages first' },
+  { value: 'alphabetical', label: 'Alphabetical', hint: 'Channels, groups and people from A to Z' },
+];
+
+export interface ChannelOrder {
+  sort: SidebarSort;
+  unread: Record<string, number>;
+  // channelId → last top-level message time (epoch ms)
+  activity: Record<string, number>;
+}
+
+const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+// Unread first (newest first) in either mode, then the chosen order; a read conversation drops back to its place.
+function orderChannels(list: Channel[], myId: string | undefined, { sort, unread, activity }: ChannelOrder): Channel[] {
+  return list
+    .map(c => ({
+      c,
+      name: channelLabel(c, myId),
+      at: activity[c.id] ?? (Date.parse(c.createdAt ?? '') || 0),
+      unread: (unread[c.id] ?? 0) > 0,
+    }))
+    .sort((a, b) => {
+      if (a.unread !== b.unread) return a.unread ? -1 : 1;
+      if ((a.unread || sort === 'recent') && a.at !== b.at) return b.at - a.at;
+      return collator.compare(a.name, b.name);
+    })
+    .map(d => d.c);
+}
+
+export function splitChannels(
+  channels: Channel[],
+  myId: string | undefined,
+  members: WorkspaceMember[] = [],
+  order: ChannelOrder = { sort: 'alphabetical', unread: {}, activity: {} },
+) {
   const dms = channels.filter(isDirect);
   return {
-    channels: channels.filter(c => !isDirect(c) && !c.isArchived).sort(byLabel),
-    dms: [...dms, ...pendingDMs(dms, members, myId)].sort(byLabel),
+    channels: orderChannels(channels.filter(c => !isDirect(c) && !c.isArchived), myId, order),
+    dms: orderChannels([...dms, ...pendingDMs(dms, members, myId)], myId, order),
   };
 }

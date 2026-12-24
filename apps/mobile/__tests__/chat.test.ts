@@ -28,6 +28,16 @@ test('DM labels name the other people, or "(you)" for a self-DM', () => {
   expect(dms.map(c => c.id)).toEqual(['2']);
 });
 
+test('unread conversations sort first in either mode, then recent activity or A-Z', () => {
+  const list = [chan({ id: 'a', name: 'alpha' }), chan({ id: 'b', name: 'beta' }), chan({ id: 'z', name: 'zeta' })];
+  const unread = { z: 2 };
+  const activity = { a: 1, b: 3, z: 2 };
+  const ids = (sort: 'recent' | 'alphabetical') =>
+    splitChannels(list, 'me', [], { sort, unread, activity }).channels.map(c => c.id);
+  expect(ids('recent')).toEqual(['z', 'b', 'a']);
+  expect(ids('alphabetical')).toEqual(['z', 'a', 'b']);
+});
+
 test('every workspace member gets a DM row; existing DMs are not duplicated', () => {
   const members = [member('me', 'Me'), member('u2', 'Bo'), member('u3', 'Al')];
   const existing = chan({ id: 'd1', type: 'DIRECT', members: [members[0], members[1]] });

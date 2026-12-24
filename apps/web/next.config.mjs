@@ -54,7 +54,8 @@ function contentSecurityPolicy() {
     'media-src': ["'self'", 'blob:', ...api, ...devOnly],
     'connect-src': ["'self'", ...withSocketTwin(apiOrigin), ...livekit, ...extra, ...devOnly],
     'worker-src': ["'self'", 'blob:'],
-    'frame-src': ["'self'"],
+    // blob: for the PDF preview, which frames a blob: URL of the fetched file (FilePreviewModal).
+    'frame-src': ["'self'", 'blob:'],
     'object-src': ["'none'"],
     'base-uri': ["'self'"],
     'form-action': ["'self'", ...api],
