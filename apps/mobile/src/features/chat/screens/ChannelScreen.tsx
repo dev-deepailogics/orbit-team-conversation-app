@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Switch, View } from 'react-native';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Bot, Headphones, Phone, UserPlus } from '@/components/icons';
+import { Bell, BellOff, Bot, Headphones, Phone, UserPlus } from '@/components/icons';
 import type { Message } from '@orbit/types';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { TabButton } from '@/components/TabButton';
@@ -13,7 +13,7 @@ import { useCallStore } from '@/features/calls/store';
 import { useSettingsStore } from '@/features/settings/store';
 import { markChannelRead } from '@/features/workspaces/services/workspaceApi';
 import { useWorkspaceStore } from '@/features/workspaces/store';
-import { channelLabel, channelPrefix, dmAvatarUrl, dmPeerId, isDirect } from '@/features/workspaces/utils';
+import { channelLabel, channelPrefix, dmAvatarUrl, dmPeerId, isDirect, notificationPreferenceOf } from '@/features/workspaces/utils';
 import { Avatar } from '@/components/Avatar';
 import { OnlineDot } from '@/features/availability/components/PresenceAvatar';
 import { useAvailabilityStore } from '@/features/availability/store';
@@ -23,6 +23,7 @@ import { useTheme } from '@/lib/theme';
 import { EVENTS, getSocket } from '@/lib/socket';
 import type { ScreenProps } from '@/navigation/types';
 import { AddChannelMembersSheet } from '@/features/workspaces/components/AddChannelMembersSheet';
+import { ChannelNotificationsSheet } from '@/features/workspaces/components/ChannelNotificationsSheet';
 import { Composer } from '../components/Composer';
 import { MessageActionsSheet } from '../components/MessageActionsSheet';
 import { MessageItem } from '../components/MessageItem';
@@ -56,6 +57,7 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const setReactions = useChatStore(s => s.setReactions);
   const [actionTarget, setActionTarget] = useState<Message | null>(null);
   const [showAddPeople, setShowAddPeople] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
   const callLive = useCallStore(s => !!s.live[channelId]);
   const joiningCall = useCallStore(s => s.joining);
   const joinCall = useCallStore(s => s.join);
@@ -179,6 +181,9 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
   const direct = isDirect(channel);
   const title = direct ? label : `${channelPrefix(channel)} ${label}`;
   const memberCount = channel.members?.length ?? 0;
+  // The bell shows muted when the open tab's setting is (a DM's Bots tab is its bot setting too)
+  const notificationTab = from === 'bots' ? 'bots' : 'messages';
+  const muted = notificationPreferenceOf(channel, me?.id, notificationTab) === 'MUTED';
   const typingText = typingLabel(Object.values(typing));
   const where = direct ? `in your conversation with ${label}` : `in ${channelPrefix(channel)}${label}`;
 
@@ -204,6 +209,14 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
         }
         right={
           <>
+            <Button
+              variant="ghost"
+              size="icon"
+              onPress={() => setShowNotifications(true)}
+              accessibilityLabel={muted ? 'Notifications (muted)' : 'Notifications'}
+            >
+              {muted ? <BellOff size={20} color={colors.mutedForeground} /> : <Bell size={20} color={colors.foreground} />}
+            </Button>
             {!direct && (
               <Button variant="ghost" size="icon" onPress={() => setShowAddPeople(true)} accessibilityLabel="Add people">
                 <UserPlus size={21} color={colors.foreground} />
@@ -310,6 +323,12 @@ export function ChannelScreen({ route, navigation }: ScreenProps<'Channel'>) {
         />
       </KeyboardAvoidingView>
 
+      <ChannelNotificationsSheet
+        visible={showNotifications}
+        channel={channel}
+        tab={notificationTab}
+        onClose={() => setShowNotifications(false)}
+      />
       {!direct && (
         <AddChannelMembersSheet visible={showAddPeople} channel={channel} onClose={() => setShowAddPeople(false)} />
       )}

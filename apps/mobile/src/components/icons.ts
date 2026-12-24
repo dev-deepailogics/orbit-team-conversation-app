@@ -5,6 +5,7 @@ export type { LucideIcon } from 'lucide-react-native';
 export { default as ArrowRight } from 'lucide-react-native/icons/arrow-right';
 export { default as AtSign } from 'lucide-react-native/icons/at-sign';
 export { default as Bell } from 'lucide-react-native/icons/bell';
+export { default as BellOff } from 'lucide-react-native/icons/bell-off';
 export { default as Bold } from 'lucide-react-native/icons/letter-b';
 export { default as Bot } from 'lucide-react-native/icons/bot';
 export { default as Building2 } from 'lucide-react-native/icons/building-complex';

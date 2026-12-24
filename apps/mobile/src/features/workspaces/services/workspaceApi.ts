@@ -31,6 +31,18 @@ export function saveMemberSettings(workspaceId: string, patch: Record<string, un
   return settingsQueue;
 }
 
+export type NotificationPreference = 'ALL' | 'MENTIONS' | 'MUTED';
+// 'messages' is the conversation's own setting; 'bots' the separate one for what bots post in it.
+export type NotificationScope = 'messages' | 'bots';
+
+export async function setNotificationPreference(
+  channelId: string,
+  preference: NotificationPreference,
+  scope: NotificationScope,
+): Promise<void> {
+  await api.post(`/api/channels/${channelId}/notifications`, { preference, scope });
+}
+
 export async function markChannelRead(channelId: string): Promise<void> {
   await api.post(`/api/channels/${channelId}/read`);
 }

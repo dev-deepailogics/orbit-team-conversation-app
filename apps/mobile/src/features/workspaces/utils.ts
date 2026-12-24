@@ -90,3 +90,13 @@ export function splitChannels(
     dms: orderChannels([...dms, ...pendingDMs(dms, members, myId)], myId, order),
   };
 }
+
+// This person's notification setting for a conversation: its messages' or its bots' (ALL until they choose).
+export function notificationPreferenceOf(
+  channel: Channel,
+  myId: string | undefined,
+  scope: 'messages' | 'bots',
+): 'ALL' | 'MENTIONS' | 'MUTED' {
+  const mine = channel.members?.find(m => m.userId === myId);
+  return (scope === 'bots' ? mine?.botNotificationPreference : mine?.notificationPreference) ?? 'ALL';
+}
