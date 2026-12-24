@@ -87,6 +87,7 @@ import { UserHoverCard } from "./UserHoverCard";
 import { Presence, PRESENCE_STYLE } from "../availability/useTeamPresence";
 import { StatusEmoji } from "../availability/StatusEmoji";
 import { isLiveOnline } from "../channel/useLiveUserStatus";
+import { userStatusLabel } from "../availability/userStatusLabel";
 import { useTimeFormat, formatMessageTime } from "../../lib/timeFormat";
 import { ForwardMessageDialog } from "./ForwardMessageDialog";
 import { PollCard } from "./PollCard";
@@ -1158,7 +1159,35 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 style={{ color: "var(--theme-text-muted)" }}
               >
                 {isDirect
-                  ? dmPeer?.customStatusText || null
+                  ? (() => {
+                      const id = (dmPeer ?? currentUser)?.id || "";
+                      const p = presence[id] || "offline";
+                      return (
+                        <>
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{
+                              backgroundColor:
+                                p === "offline"
+                                  ? "transparent"
+                                  : PRESENCE_COLOR[p],
+                              border:
+                                p === "offline"
+                                  ? `1.5px solid ${PRESENCE_COLOR.offline}`
+                                  : undefined,
+                            }}
+                          />
+                          {userStatusLabel(
+                            p,
+                            isLiveOnline(liveStatus[id]),
+                            breakReasons[id],
+                          )}
+                          {dmPeer?.customStatusText
+                            ? ` · ${dmPeer.customStatusText}`
+                            : ""}
+                        </>
+                      );
+                    })()
                   : channel.isAnonymous
                     ? channel.description ||
                       channel.topic ||
