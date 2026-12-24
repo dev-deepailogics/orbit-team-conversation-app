@@ -1437,7 +1437,8 @@ export const OrganizationControlView: React.FC<
               </span>
             </p>
 
-            {canManageMembers && (
+            {/* Everyone can see the roles; only people allowed to manage members can change them */}
+            {(
               <div>
                 <div className="flex items-center justify-between gap-3 mb-1">
                   <h5 className="text-sm font-bold text-[var(--theme-text)]">
@@ -1507,8 +1508,9 @@ export const OrganizationControlView: React.FC<
                   className="text-xs mb-3"
                   style={{ color: "var(--theme-text-muted)" }}
                 >
-                  Change what each member can access. The owner&apos;s role and
-                  your own role can&apos;t be changed here.
+                  {canManageMembers
+                    ? "Change what each member can access. The owner's role and your own role can't be changed here."
+                    : "Everyone's role in this workspace. Only owners and admins can change roles or remove members."}
                 </p>
                 {roleError && (
                   <p className="text-xs font-semibold text-red-600 mb-2">
@@ -1598,14 +1600,15 @@ export const OrganizationControlView: React.FC<
                           <div className="flex items-center gap-2">
                           <select
                             value={m.role}
-                            disabled={savingRoleFor === m.user.id}
+                            disabled={!canManageMembers || savingRoleFor === m.user.id}
+                            title={canManageMembers ? undefined : "Only owners and admins can change roles"}
                             onChange={(e) =>
                               changeMemberRole(
                                 m.user.id,
                                 e.target.value as WorkspaceRole,
                               )
                             }
-                            className="text-xs rounded-lg border px-2 py-1.5 outline-none"
+                            className="text-xs rounded-lg border px-2 py-1.5 outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                             style={{
                               backgroundColor: "var(--theme-bg-app)",
                               borderColor: "var(--theme-border)",
@@ -1620,9 +1623,10 @@ export const OrganizationControlView: React.FC<
                           </select>
                             <button
                               type="button"
-                              disabled={savingRoleFor === m.user.id}
+                              disabled={!canManageMembers || savingRoleFor === m.user.id}
+                              title={canManageMembers ? undefined : "Only owners and admins can remove members"}
                               onClick={() => removeMember(m.user.id, m.user.displayName)}
-                              className="text-xs font-semibold rounded-lg px-2 py-1.5 text-red-500 hover:bg-red-500/10 disabled:opacity-40"
+                              className="text-xs font-semibold rounded-lg px-2 py-1.5 text-red-500 hover:bg-red-500/10 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                             >
                               Remove
                             </button>
