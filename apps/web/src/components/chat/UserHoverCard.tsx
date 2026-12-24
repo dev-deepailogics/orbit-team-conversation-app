@@ -30,7 +30,7 @@ const CARD_WIDTH = 320;
 /** Slack-style profile card shown while hovering a message author's avatar or name. */
 export const UserHoverCard: React.FC<UserHoverCardProps> = ({ user, presence, isSelf, onMessage, onHuddle, className = 'inline-flex', children }) => {
   const triggerRef = useRef<HTMLSpanElement>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [pos, setPos] = useState<React.CSSProperties | null>(null);
 
   const schedule = (fn: () => void, ms: number) => {
