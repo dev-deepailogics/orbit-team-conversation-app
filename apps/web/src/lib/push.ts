@@ -12,9 +12,10 @@ export async function registerPush(): Promise<void> {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
   if (Notification.permission !== 'granted') return;
   try {
+    // Registered even when web push is off: the worker also draws the notification buttons (Mute / Unmute)
+    const reg = await navigator.serviceWorker.register('/sw.js');
     const { data } = await api.get('/api/push/public-key');
     if (!data?.enabled || !data.publicKey) return;
-    const reg = await navigator.serviceWorker.register('/sw.js');
     await navigator.serviceWorker.ready;
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {

@@ -374,21 +374,31 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   // Only private channels take explicit invites; public ones are open for anyone in the workspace to join
   const canAddMembers = channel.type === "PRIVATE" && !!onOpenAddMembers;
 
+  // Messages bots post here have their own setting (Bots tab), same choices as the conversation's
+  const botNotificationPreference =
+    channel.members?.find((m) => m.userId === currentUser?.id)
+      ?.botNotificationPreference || "ALL";
+
+  // On a group conversation's Bots tab the menu sets the bot setting; on Messages, people's
+  const onBotsTab = messagesFrom === "bots";
+
   const handleSetNotificationPreference = async (
     preference: "ALL" | "MENTIONS" | "MUTED",
+    scope: "messages" | "bots" = "messages",
   ) => {
-    if (preference === notificationPreference) return;
+    const field =
+      scope === "bots" ? "botNotificationPreference" : "notificationPreference";
+    if (preference === (scope === "bots" ? botNotificationPreference : notificationPreference)) return;
     setIsSavingNotifPref(true);
     try {
       await api.post(`/api/channels/${channel.id}/notifications`, {
         preference,
+        scope,
       });
       useChatStore.getState().updateChannel({
         ...channel,
         members: (channel.members || []).map((m) =>
-          m.userId === currentUser?.id
-            ? { ...m, notificationPreference: preference }
-            : m,
+          m.userId === currentUser?.id ? { ...m, [field]: preference } : m,
         ),
       });
     } catch (err) {
@@ -1303,56 +1313,82 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     borderColor: "var(--theme-border)",
                   }}
                 >
-                  {isDirect ? (
-                    // A 1:1 DM has no wider audience to filter, so it's a plain mute toggle
-                    <MenuItem
-                      icon={
-                        isMuted ? <Bell size={14} /> : <BellOff size={14} />
-                      }
-                      label={
-                        isMuted ? "Unmute notifications" : "Mute notifications"
-                      }
-                      disabled={isSavingNotifPref}
-                      onClick={() => {
-                        setShowMoreMenu(false);
-                        handleSetNotificationPreference(
-                          isMuted ? "ALL" : "MUTED",
-                        );
-                      }}
-                    />
-                  ) : (
-                    <>
-                      <p
-                        className="px-3.5 pt-1.5 pb-1 text-[11px] font-bold tracking-[0.6px]"
-                        style={{ color: "var(--theme-text-muted)" }}
-                      >
-                        NOTIFICATIONS
-                      </p>
-                      {(
-                        [
-                          { value: "ALL", label: "All new posts", Icon: Bell },
-                          {
-                            value: "MENTIONS",
-                            label: "Mentions only",
-                            Icon: AtSign,
-                          },
-                          { value: "MUTED", label: "Mute", Icon: BellOff },
-                        ] as const
-                      ).map(({ value, label, Icon }) => (
+                  {/* Messages and bot messages each have their own setting. With tabs, the open tab's; in a DM, both. */}
+                  {(messagesFrom == null
+                    ? (["messages", "bots"] as const)
+                    : ([onBotsTab ? "bots" : "messages"] as const)
+                  ).map((scope) => {
+                    const isBots = scope === "bots";
+                    const current = isBots
+                      ? botNotificationPreference
+                      : notificationPreference;
+                    // A 1:1 DM has no wider audience to filter, so each is a plain mute toggle
+                    if (isDirect) {
+                      const muted = current === "MUTED";
+                      return (
                         <MenuItem
-                          key={value}
-                          icon={<Icon size={14} />}
-                          label={label}
-                          selected={notificationPreference === value}
+                          key={scope}
+                          icon={muted ? <Bell size={14} /> : <BellOff size={14} />}
+                          label={
+                            isBots
+                              ? muted
+                                ? "Unmute bot messages"
+                                : "Mute bot messages"
+                              : muted
+                                ? "Unmute messages"
+                                : "Mute messages"
+                          }
                           disabled={isSavingNotifPref}
                           onClick={() => {
                             setShowMoreMenu(false);
-                            handleSetNotificationPreference(value);
+                            handleSetNotificationPreference(
+                              muted ? "ALL" : "MUTED",
+                              scope,
+                            );
                           }}
                         />
-                      ))}
-                    </>
-                  )}
+                      );
+                    }
+                    return (
+                      <div key={scope}>
+                        <p
+                          className="px-3.5 pt-1.5 pb-1 text-[11px] font-bold tracking-[0.6px]"
+                          style={{ color: "var(--theme-text-muted)" }}
+                        >
+                          {isBots
+                            ? "BOT MESSAGE NOTIFICATIONS"
+                            : "MESSAGE NOTIFICATIONS"}
+                        </p>
+                        {(
+                          [
+                            { value: "ALL", label: "All new posts", Icon: Bell },
+                            {
+                              value: "MENTIONS",
+                              label: "Mentions only",
+                              Icon: AtSign,
+                            },
+                            {
+                              value: "MUTED",
+                              label: isBots ? "Mute bot messages" : "Mute messages",
+                              Icon: BellOff,
+                            },
+                          ] as const
+                        ).map(({ value, label, Icon }) => (
+                          <MenuItem
+                            key={value}
+                            icon={<Icon size={14} />}
+                            label={label}
+                            selected={current === value}
+                            disabled={isSavingNotifPref}
+                            onClick={() => {
+                              setShowMoreMenu(false);
+                              handleSetNotificationPreference(value, scope);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })}
                   <div
                     className="h-px my-1"
                     style={{ backgroundColor: "var(--theme-border)" }}
@@ -1559,7 +1595,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   </button>
                 </div>
               )}
-
               {/* Message List */}
               <div
                 ref={scrollContainerRef}

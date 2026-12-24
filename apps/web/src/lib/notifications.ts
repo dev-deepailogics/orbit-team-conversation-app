@@ -41,10 +41,64 @@ export class DesktopNotifier {
     return this.pending;
   }
 
-  static send(title: string, body: string, icon?: string, onClick?: () => void) {
+  /** Click handlers of notifications shown through the service worker (which can't hold a closure), by id. */
+  private static clicks = new Map<string, () => void>();
+  private static listening = false;
+
+  private static listen() {
+    if (this.listening || !('serviceWorker' in navigator)) return;
+    this.listening = true;
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type !== 'notification-click') return;
+      const handler = this.clicks.get(e.data.id);
+      this.clicks.delete(e.data.id);
+      // Page was reloaded since the notification appeared: fall back to opening its conversation
+      if (handler) handler();
+      else if (e.data.url) window.location.href = e.data.url;
+    });
+  }
+
+  /**
+   * `channel` adds a Mute / Unmute button to the notification (needs the service worker; browsers without
+   * notification buttons simply show it without). The button is handled in sw.js and applied in the app page.
+   */
+  static send(
+    title: string,
+    body: string,
+    icon?: string,
+    onClick?: () => void,
+    channel?: { id: string; muted: boolean; bots?: boolean },
+  ) {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     if (Notification.permission !== 'granted') return;
 
+    if (channel && 'serviceWorker' in navigator) {
+      this.listen();
+      navigator.serviceWorker.getRegistration().then(
+        (reg) => {
+          if (!reg) return this.showInPage(title, body, icon, onClick);
+          const clickId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          if (onClick) {
+            this.clicks.set(clickId, onClick);
+            if (this.clicks.size > 50) this.clicks.delete(this.clicks.keys().next().value as string);
+          }
+          reg
+            .showNotification(title, {
+              body: toPlainText(body),
+              icon: icon || '/api/avatar/identicon/svg?seed=orbit',
+              silent: true, // We use our sound manager for audio
+              data: { url: `/?channelId=${channel.id}`, clickId },
+            } as NotificationOptions)
+            .catch(() => this.showInPage(title, body, icon, onClick));
+        },
+        () => this.showInPage(title, body, icon, onClick),
+      );
+      return;
+    }
+    this.showInPage(title, body, icon, onClick);
+  }
+
+  private static showInPage(title: string, body: string, icon?: string, onClick?: () => void) {
     try {
       const notif = new Notification(title, {
         body: toPlainText(body),

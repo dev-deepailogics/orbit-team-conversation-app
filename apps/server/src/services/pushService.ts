@@ -203,11 +203,13 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
   // Thread replies only notify people in the thread (parent author + earlier repliers), like Slack. Either way, anyone
   // @mentioned is always notified, even in a muted channel; MENTIONS and MUTED members only then.
   const content = msg.content || '';
+  // Messages bots post follow each member's separate bot setting, in DMs too
+  const botSetting = !!msg.botAppId;
   const memberIds = override
     ? override.userIds
     : msg.parentMessageId
       ? await getThreadAlertRecipientIds(msg.parentMessageId, msg.channelId, msg.userId, content)
-      : await getAlertRecipientIds(msg.channelId, content, msg.userId);
+      : await getAlertRecipientIds(msg.channelId, content, msg.userId, undefined, false, botSetting);
   if (memberIds.length === 0) {
     console.log('Push fan-out: no recipients want this notification');
     return;
@@ -267,6 +269,20 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
     distinct: ['userId'],
   });
 
+  // Each person's own setting for this conversation decides whether the notification offers Mute or Unmute.
+  const mutedUserIds = new Set(
+    (
+      await prisma.channelMember.findMany({
+        where: {
+          channelId: msg.channelId,
+          userId: { in: subscribed.map((s) => s.userId) },
+          [botSetting ? 'botNotificationPreference' : 'notificationPreference']: 'MUTED',
+        },
+        select: { userId: true },
+      })
+    ).map((m) => m.userId),
+  );
+
   for (const { userId } of subscribed) {
     // Skip users with a live socket: they already get an in-app notification
     try {
@@ -281,6 +297,7 @@ async function notifyMessage(io: any, messageId: string, override?: PushOverride
       url,
       tag,
       channelId: msg.channelId,
+      muted: mutedUserIds.has(userId),
     });
   }
 }

@@ -945,6 +945,10 @@ export default function AppDashboard() {
     const alertForMessage = (msg: any) => {
       sounds.playMessageSound();
       const sender = msg.user?.displayName || msg.bot?.name || "New Message";
+      // Mute / Unmute button on the notification, by this person's own setting for the conversation
+      const alertChannel = useChatStore.getState().channels.find((c) => c.id === msg.channelId);
+      const mine = alertChannel?.members?.find((m) => m.userId === user.id);
+      const botSetting = !!msg.bot; // bots have their own setting, in DMs too
       DesktopNotifier.send(
         msg.parentMessageId ? `${sender} replied in a thread` : sender,
         msg.notifyBody ?? msg.content,
@@ -960,6 +964,11 @@ export default function AppDashboard() {
           // A top-level message opens on its tab (a bot's on Bots)
           await openChannel(targetChannel, msg.parentMessageId ? undefined : msg.id);
           if (msg.parentMessageId) openThreadById(msg.parentMessageId);
+        },
+        {
+          id: msg.channelId,
+          bots: botSetting,
+          muted: (botSetting ? mine?.botNotificationPreference : mine?.notificationPreference) === "MUTED",
         },
       );
     };

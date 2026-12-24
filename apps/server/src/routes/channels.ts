@@ -470,7 +470,11 @@ export const channelRoutes: FastifyPluginAsync = async (
       const userId = (request.user as { id: string }).id;
 
       const parseResult = z
-        .object({ preference: z.enum(["ALL", "MENTIONS", "MUTED"]) })
+        .object({
+          preference: z.enum(["ALL", "MENTIONS", "MUTED"]),
+          // "bots": the separate setting for messages bots post here (the Bots tab)
+          scope: z.enum(["messages", "bots"]).optional(),
+        })
         .safeParse(request.body);
       if (!parseResult.success) {
         return reply
@@ -494,9 +498,11 @@ export const channelRoutes: FastifyPluginAsync = async (
           });
       }
 
+      const field =
+        parseResult.data.scope === "bots" ? "botNotificationPreference" : "notificationPreference";
       const { count } = await prisma.channelMember.updateMany({
         where: { channelId, userId },
-        data: { notificationPreference: parseResult.data.preference },
+        data: { [field]: parseResult.data.preference },
       });
       if (count === 0) {
         return reply

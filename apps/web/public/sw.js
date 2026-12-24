@@ -21,12 +21,16 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || '/';
+  const d = event.notification.data || {};
+  const url = d.url || '/';
+
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const c of clients) {
         if ('focus' in c) {
-          c.navigate(url).catch(() => {});
+          // Notifications the open page raised itself are opened by that page (it knows the exact message / thread)
+          if (d.clickId) c.postMessage({ type: 'notification-click', id: d.clickId, url });
+          else c.navigate(url).catch(() => {});
           return c.focus();
         }
       }

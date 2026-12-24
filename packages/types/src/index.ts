@@ -171,6 +171,7 @@ export interface WorkspaceMember {
   // Only present when this object is actually a ChannelMember (Channel.members
   // reuses this type) — this user's notification preference for that channel.
   notificationPreference?: "ALL" | "MENTIONS" | "MUTED";
+  botNotificationPreference?: "ALL" | "MENTIONS" | "MUTED";
 }
 
 // ==========================================

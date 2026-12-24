@@ -21,7 +21,10 @@ export async function getAlertRecipientIds(
   excludeUserId: string | null,
   among?: string[],
   followers = false,
+  fromBot = false,
 ): Promise<string[]> {
+  // Messages bots post follow each member's separate bot setting (the Bots tab), people's follow the conversation's own.
+  const prefKey = fromBot ? 'botNotificationPreference' : 'notificationPreference';
   const scope = among?.filter((id) => id !== excludeUserId);
   const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { type: true, workspaceId: true } });
   const hasMentions = channel?.type !== 'DIRECT' && extractMentionTokens(content).length > 0;
@@ -37,11 +40,12 @@ export async function getAlertRecipientIds(
       ? { channelId, ...notAuthor }
       : {
           channelId,
-          notificationPreference: { in: [...inScopePreferences] },
+          [prefKey]: { in: [...inScopePreferences] },
           ...(scope ? { userId: { in: scope } } : notAuthor),
         },
     select: {
       notificationPreference: true,
+      botNotificationPreference: true,
       user: { select: { id: true, username: true, displayName: true } },
     },
   });
@@ -51,12 +55,13 @@ export async function getAlertRecipientIds(
   const channelWide = mentionsChannel(content);
   const groupMembers = channel ? groupMemberIds(await findMentionedGroups(channel.workspaceId, content)) : new Set<string>();
   const inScope = scope ? new Set(scope) : null;
+  const prefOf = (m: (typeof members)[number]) => m[prefKey];
   return members
     .filter(
       (m) =>
         mentioned.has(m.user.id) ||
-        ((channelWide || groupMembers.has(m.user.id)) && m.notificationPreference !== 'MUTED') ||
-        (wantsAlert(m.notificationPreference) && (!inScope || inScope.has(m.user.id))),
+        ((channelWide || groupMembers.has(m.user.id)) && prefOf(m) !== 'MUTED') ||
+        (wantsAlert(prefOf(m)) && (!inScope || inScope.has(m.user.id))),
     )
     .map((m) => m.user.id);
 }
