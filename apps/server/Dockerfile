@@ -1,4 +1,4 @@
-FROM node:22.22-alpine3.24 AS builder
+FROM node:24.24-alpine3.24 AS builder
 # Prisma needs OpenSSL to pick and run its engine
 RUN apk add --no-cache openssl
 
@@ -25,13 +25,12 @@ RUN npm run generate --workspace=@orbit/db
 RUN npm run build --workspace=@orbit/db
 RUN npm run build --workspace=@orbit/server
 
-FROM node:22.22-alpine3.24 AS runner
+FROM node:24.24-alpine3.24 AS runner
 # su-exec: the entrypoint fixes upload-volume ownership as root, then runs the app as the unprivileged "node" user.
-# apk upgrade applies Alpine security fixes newer than the base image (musl, zlib, openssl); npm is pinned to the latest
-# 10.x patch, which carries fixed copies of its bundled tools (tar, etc.). Same Node and npm major versions as before.
+# apk upgrade applies Alpine security fixes newer than the base image (musl, zlib, openssl). Node 24 already ships
+# npm 11 with current bundled tools (tar etc.), so npm is no longer pinned to 10.x here.
 RUN apk upgrade --no-cache \
  && apk add --no-cache openssl su-exec ffmpeg \
- && npm install -g npm@10.9.11 \
  && npm cache clean --force
 WORKDIR /app
 ENV NODE_ENV=production

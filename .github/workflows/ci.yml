@@ -34,7 +34,7 @@ defaults:
     shell: bash
 
 env:
-  NODE_VERSION: "22.22"
+  NODE_VERSION: "24.24"
   NEXT_TELEMETRY_DISABLED: "1"
   SEMGREP_IMAGE: semgrep/semgrep:1.187.0
   GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1

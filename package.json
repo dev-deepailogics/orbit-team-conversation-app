@@ -35,5 +35,8 @@
   },
   "overrides": {
     "react-is": "^19.0.0"
+  },
+  "engines": {
+    "node": ">=24 <25"
   }
 }
